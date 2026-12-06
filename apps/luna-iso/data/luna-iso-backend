@@ -1,0 +1,1044 @@
+#!/usr/bin/env python3
+# luna-iso-backend — buduje live ISO własnej dystrybucji opartej na PaganOS.
+#
+# Kontrakt:
+#   luna-iso-backend --plan /path/plan.json
+#   luna-iso-backend --plan /path/plan.json --check
+#
+# Plan (JSON) zapisuje luna-iso. Backend wypisuje na stdout:
+#   STEP: opis
+#   PROGRESS: 0..100
+#   ISO-OK: /ścieżka/do.iso
+# a błędy na stdout jako:
+#   ERROR: opis
+#
+# Wymaga roota (pkexec). Nie modyfikuje systemu gospodarza: pracuje w kopii
+# w katalogu roboczym i tylko zapisuje gotowy plik ISO pod wskazaną ścieżkę.
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
+
+TARGET_TOOLS = ["rsync", "mksquashfs", "grub-mkrescue", "xorriso", "mtools", "tar", "chroot"]
+BASE_EXCLUDES = [
+    "/proc/*", "/sys/*", "/dev/*", "/run/*", "/mnt/*", "/media/*",
+    "/cdrom/*", "/live/*", "/sysroot/*", "/isodevice/*",
+    "/lost+found", "/tmp/*", "/var/tmp/*", "/var/cache/*", "/var/log/*",
+    "/home/*", "/root/*", "/swapfile", "/swap/*",
+    "/.pag_snapshots/*", "/.deployments/*", "/.pag_staging/*",
+    "/var/lib/pag/files.db*", "/var/lib/pag/pag.lock",
+    "/boot/efi/*",
+    "/etc/NetworkManager/system-connections/*",
+    "/var/lib/NetworkManager/*",
+    "/etc/ssh/ssh_host_*",
+    "/var/lib/systemd/random-seed",
+]
+GROUPS = ["sudo", "wheel", "video", "render", "input", "audio",
+          "networkmanager", "lp", "scanner", "bluetooth"]
+
+
+class Failure(Exception):
+    pass
+
+
+def say(message):
+    print(message, flush=True)
+
+
+def step(message):
+    print("STEP: " + message, flush=True)
+
+
+def progress(value):
+    print("PROGRESS: %d" % max(0, min(100, int(value))), flush=True)
+
+
+def fail(message):
+    print("ERROR: " + str(message), flush=True)
+    raise Failure(str(message))
+
+
+def run(cmd, timeout=None, check=True, cwd=None, env=None):
+    say("+ " + " ".join(str(part) for part in cmd))
+    try:
+        result = subprocess.run(
+            [str(part) for part in cmd],
+            capture_output=True, text=True, timeout=timeout, cwd=cwd, env=env,
+        )
+    except FileNotFoundError:
+        if check:
+            fail("missing program: %s" % cmd[0])
+        return None
+    except subprocess.TimeoutExpired:
+        if check:
+            fail("timeout: %s" % " ".join(str(part) for part in cmd))
+        return None
+    if check and result.returncode != 0:
+        detail = (result.stderr or result.stdout or "").strip().splitlines()
+        fail("%s failed: %s" % (cmd[0], detail[-1] if detail else result.returncode))
+    return result
+
+
+def in_path(name):
+    return shutil.which(name) is not None
+
+
+def read_json(path):
+    with open(path, "r", encoding="utf-8") as handle:
+        return json.load(handle)
+
+
+def write_json(path, value):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    temp = path + ".tmp"
+    with open(temp, "w", encoding="utf-8") as handle:
+        json.dump(value, handle, indent=2, ensure_ascii=False)
+    os.replace(temp, path)
+
+
+def write_text(path, text, mode=0o644):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as handle:
+        handle.write(text)
+    os.chmod(path, mode)
+
+
+def ensure_dir(path, mode=0o755):
+    os.makedirs(path, exist_ok=True)
+    os.chmod(path, mode)
+
+
+def sha256_file(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def format_size(value):
+    value = float(value)
+    for unit in ("B", "KiB", "MiB", "GiB", "TiB"):
+        if value < 1024.0 or unit == "TiB":
+            return "%.1f %s" % (value, unit) if unit != "B" else "%d B" % value
+        value /= 1024.0
+    return "%.1f TiB" % value
+
+
+def version_key(value):
+    parts = re.split(r"[^0-9A-Za-z]+", value or "")
+    return [(0, int(part)) if part.isdigit() else (1, part.lower()) for part in parts]
+
+
+def newer(a, b):
+    return version_key(a) > version_key(b)
+
+
+def slug(value):
+    value = re.sub(r"[^A-Za-z0-9._-]+", "-", value or "luna")
+    return value.strip("-._") or "luna"
+
+
+# ---------------------------------------------------------------------------
+# Plan i narzędzia
+# ---------------------------------------------------------------------------
+
+def load_plan(path):
+    try:
+        plan = read_json(path)
+    except Exception as error:
+        fail("cannot read plan: %s" % error)
+    for key in ("identity", "repositories", "packages", "style", "build"):
+        if key not in plan:
+            fail("plan is missing '%s'" % key)
+    return plan
+
+
+def missing_tools():
+    return [tool for tool in TARGET_TOOLS if not in_path(tool)]
+
+
+def check_mode(plan):
+    missing = missing_tools()
+    for tool in TARGET_TOOLS:
+        print("CHECK: %s %s" % (tool, "missing" if tool in missing else "ok"), flush=True)
+    if not in_path("gpg"):
+        print("CHECK: gpg warning (repo signatures will be accepted only with --allow-unsigned)", flush=True)
+    return 1 if missing else 0
+
+
+# ---------------------------------------------------------------------------
+# Kopia systemu bazowego
+# ---------------------------------------------------------------------------
+
+def copy_base(plan, rootfs, work):
+    source = plan.get("base_source") or "/"
+    if not os.path.isdir(source):
+        fail("base source does not exist: %s" % source)
+    if os.path.abspath(source) == os.path.abspath(rootfs):
+        fail("base source and target rootfs are the same directory")
+
+    step("Copying the base system from %s" % source)
+    args = ["rsync", "-aHAX", "--numeric-ids", "--delete"]
+    for pattern in BASE_EXCLUDES:
+        args.extend(["--exclude", pattern])
+    output = os.path.abspath(plan["build"]["output"])
+    if output.startswith(os.path.abspath(source) + os.sep):
+        args.extend(["--exclude", "/" + os.path.relpath(output, source)])
+    if os.path.abspath(work).startswith(os.path.abspath(source) + os.sep):
+        args.extend(["--exclude", "/" + os.path.relpath(work, source)])
+    args.extend([source.rstrip("/") + "/", rootfs.rstrip("/") + "/"])
+    run(args, timeout=3600)
+
+    for directory, mode in [
+        ("proc", 0o555), ("sys", 0o555), ("dev", 0o755), ("run", 0o755),
+        ("tmp", 0o1777), ("var/tmp", 0o1777), ("home", 0o755), ("root", 0o700),
+        ("boot", 0o755), ("var/mail", 0o755), ("var/spool/mail", 0o755),
+    ]:
+        ensure_dir(os.path.join(rootfs, directory), mode)
+
+    # Live ISO nie może próbować montować dysków gospodarza.
+    write_text(os.path.join(rootfs, "etc/fstab"),
+               "# Live ISO — montowania systemu gospodarza celowo pominięte.\n"
+               "tmpfs /tmp tmpfs defaults,nosuid,nodev 0 0\n")
+    for path in ("etc/crypttab", "var/lib/dbus/machine-id",
+                 "var/lib/pag/snapshots.json", "var/lib/pag/history.json",
+                 "var/lib/pag/deployments.json", "var/lib/pag/pag.lock",
+                 "etc/passwd-", "etc/shadow-", "etc/group-", "etc/gshadow-",
+                 "etc/subuid", "etc/subgid"):
+        try:
+            os.remove(os.path.join(rootfs, path))
+        except OSError:
+            pass
+    write_text(os.path.join(rootfs, "etc/machine-id"), "")
+
+
+# ---------------------------------------------------------------------------
+# Tożsamość, region, repozytoria
+# ---------------------------------------------------------------------------
+
+def os_release_text(identity):
+    pretty = identity.get("pretty_name") or ("%s %s" % (identity["name"], identity["version"]))
+    lines = [
+        'NAME="%s"' % identity["name"],
+        'VERSION="%s"' % identity["version"],
+        "ID=%s" % identity["id"],
+        "ID_LIKE=pagan",
+        'VERSION_ID="%s"' % identity["version_id"],
+        'PRETTY_NAME="%s"' % pretty,
+        'VERSION_CODENAME="custom"',
+        'HOME_URL="%s"' % identity.get("homepage", ""),
+        'DOCUMENTATION_URL="%s"' % identity.get("homepage", ""),
+        'LOGO=%s' % (identity.get("logo") or "paganlinux"),
+        'ANSI_COLOR="1;32"',
+        "",
+    ]
+    return "\n".join(lines)
+
+
+def write_identity(rootfs, plan):
+    step("Writing distribution identity")
+    identity = plan["identity"]
+    release = os_release_text(identity)
+    write_text(os.path.join(rootfs, "etc/os-release"), release)
+    write_text(os.path.join(rootfs, "usr/lib/os-release"), release)
+    write_text(os.path.join(rootfs, "etc/luna-release"), release)
+    write_text(os.path.join(rootfs, "etc/pagan-release"),
+               "%s %s\nKanał: custom\nŚrodowisko: LUNA\nKernel: rolling\n" %
+               (identity["name"], identity["version"]))
+    write_text(os.path.join(rootfs, "etc/hostname"), identity["hostname"] + "\n")
+    write_text(os.path.join(rootfs, "etc/hosts"),
+               "127.0.0.1 localhost\n127.0.1.1 %s\n::1 localhost ip6-localhost ip6-loopback\n" %
+               identity["hostname"])
+    write_text(os.path.join(rootfs, "etc/locale.conf"),
+               "LANG=%s\n" % identity["locale"])
+    write_text(os.path.join(rootfs, "etc/locale.gen"),
+               "%s UTF-8\n" % identity["locale"])
+    write_text(os.path.join(rootfs, "etc/timezone"), identity["timezone"] + "\n")
+    zone = os.path.join(rootfs, "usr/share/zoneinfo", identity["timezone"])
+    localtime = os.path.join(rootfs, "etc/localtime")
+    try:
+        os.remove(localtime)
+    except OSError:
+        pass
+    try:
+        if os.path.exists(zone):
+            os.symlink("/usr/share/zoneinfo/" + identity["timezone"], localtime)
+    except OSError:
+        pass
+    write_text(os.path.join(rootfs, "etc/default/keyboard"),
+               'XKBMODEL="%s"\nXKBLAYOUT="%s"\nXKBVARIANT="%s"\nXKBOPTIONS=""\n'
+               'BACKSPACE="guess"\n' % (
+                   identity["keyboard_model"], identity["keyboard_layout"],
+                   identity["keyboard_variant"]))
+    write_text(os.path.join(rootfs, "etc/vconsole.conf"),
+               "KEYMAP=%s\nFONT=\n" % identity["keyboard_layout"])
+    write_text(os.path.join(rootfs, "etc/X11/xorg.conf.d/00-keyboard.conf"),
+               'Section "InputClass"\n'
+               '    Identifier "system-keyboard"\n'
+               '    MatchIsKeyboard "on"\n'
+               '    Option "XkbLayout" "%s"\n'
+               '    Option "XkbModel" "%s"\n'
+               '    Option "XkbVariant" "%s"\n'
+               "EndSection\n" % (
+                   identity["keyboard_layout"], identity["keyboard_model"],
+                   identity["keyboard_variant"]))
+    step("Marking the image as a Luna live session")
+    write_text(os.path.join(rootfs, "etc/luna/live"), "")
+    info = {key: value for key, value in plan.items() if not key.startswith("_")}
+    write_json(os.path.join(rootfs, "etc/luna/iso-info.json"), info)
+    # Instalator musi być w obrazie — inaczej ISO nie zainstaluje się na PC.
+    installer_targets = ("usr/bin/luna-installer", "usr/local/bin/luna-installer")
+    if not any(os.path.isfile(os.path.join(rootfs, path)) for path in installer_targets):
+        source = plan["build"].get("installer_bin") or ""
+        if source and os.path.isfile(source):
+            target = os.path.join(rootfs, "usr/bin/luna-installer")
+            ensure_dir(os.path.dirname(target))
+            shutil.copy2(source, target)
+            os.chmod(target, 0o755)
+            say("Bundled luna-installer from %s" % source)
+    if not any(os.path.isfile(os.path.join(rootfs, path)) for path in installer_targets):
+        fail("luna-installer is required in the base system")
+    backend_targets = ("usr/libexec/luna/luna-install-backend",
+                       "usr/lib/luna/luna-install-backend",
+                       "usr/local/libexec/luna/luna-install-backend")
+    if not any(os.path.isfile(os.path.join(rootfs, path)) for path in backend_targets):
+        source = plan["build"].get("installer_backend") or ""
+        if source and os.path.isfile(source):
+            target = os.path.join(rootfs, "usr/libexec/luna/luna-install-backend")
+            ensure_dir(os.path.dirname(target))
+            shutil.copy2(source, target)
+            os.chmod(target, 0o755)
+            say("Bundled luna-install-backend from %s" % source)
+    if not any(os.path.isfile(os.path.join(rootfs, path)) for path in backend_targets):
+        fail("luna-install-backend is required in the base system")
+    desktop = os.path.join(rootfs, "usr/share/applications/eu.luna.Installer.desktop")
+    if not os.path.isfile(desktop):
+        write_text(desktop,
+                   "[Desktop Entry]\n"
+                   "Type=Application\n"
+                   "Name=Install %s\n"
+                   "Comment=Install this system on the computer\n"
+                   "Exec=luna-installer\n"
+                   "Icon=system-software-install\n"
+                   "Terminal=false\n"
+                   "Categories=System;Settings;\n" % identity["name"])
+
+
+def write_repositories(rootfs, plan):
+    step("Writing PAG repositories")
+    write_text(os.path.join(rootfs, "etc/pag/repos.conf"),
+               "# %s — repozytoria PAG\n" % plan["identity"]["name"])
+    ensure_dir(os.path.join(rootfs, "etc/pag/repos"))
+    for repo in plan["repositories"]:
+        if not repo.get("include_in_system", True):
+            continue
+        line = repo["url"].rstrip("/")
+        if repo.get("fingerprint"):
+            line += " " + repo["fingerprint"].strip().lower()
+        with open(os.path.join(rootfs, "etc/pag/repos.conf"), "a",
+                  encoding="utf-8") as handle:
+            handle.write(line + "\n")
+        if not repo.get("builtin"):
+            write_text(os.path.join(rootfs, "etc/pag/repos",
+                                    slug(repo["id"]) + ".conf"),
+                       line + "\n")
+
+
+# ---------------------------------------------------------------------------
+# Użytkownicy live
+# ---------------------------------------------------------------------------
+
+def chroot_run(rootfs, command, check=True, timeout=1800, env=None):
+    base_env = {
+        "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+        "HOME": "/root", "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8",
+        "TERM": "dumb", "DEBIAN_FRONTEND": "noninteractive",
+    }
+    if env:
+        base_env.update(env)
+    return run(["chroot", rootfs, "/bin/sh", "-c", command],
+               check=check, timeout=timeout, env=base_env)
+
+
+def sanitize_users(rootfs, plan):
+    step("Preparing the live user")
+    identity = plan["identity"]
+    keep = plan["build"].get("keep_existing_users", False)
+    passwd = os.path.join(rootfs, "etc/passwd")
+    shadow = os.path.join(rootfs, "etc/shadow")
+    group = os.path.join(rootfs, "etc/group")
+    gshadow = os.path.join(rootfs, "etc/gshadow")
+
+    removed_gids = set()
+    if not keep:
+        kept = []
+        with open(passwd, "r", encoding="utf-8", errors="replace") as handle:
+            for line in handle:
+                fields = line.rstrip("\n").split(":")
+                if len(fields) >= 4 and fields[2].isdigit() and int(fields[2]) >= 1000 \
+                        and int(fields[2]) != 65534:
+                    removed_gids.add(fields[3])
+                    continue
+                kept.append(line)
+        write_text(passwd, "".join(kept))
+        for path in (shadow, gshadow):
+            if not os.path.exists(path):
+                continue
+            kept = []
+            names = set()
+            with open(passwd, "r", encoding="utf-8", errors="replace") as handle:
+                names = {line.split(":", 1)[0] for line in handle if line.strip()}
+            with open(path, "r", encoding="utf-8", errors="replace") as handle:
+                for line in handle:
+                    if line.split(":", 1)[0] in names:
+                        kept.append(line)
+            write_text(path, "".join(kept), 0o640 if path.endswith("shadow") else 0o640)
+        if os.path.exists(group):
+            kept = []
+            with open(group, "r", encoding="utf-8", errors="replace") as handle:
+                for line in handle:
+                    fields = line.rstrip("\n").split(":")
+                    if len(fields) >= 3 and (fields[2] in removed_gids) \
+                            and fields[2].isdigit() and int(fields[2]) >= 1000:
+                        continue
+                    kept.append(line)
+            write_text(group, "".join(kept))
+        for entry in os.listdir(os.path.join(rootfs, "home")):
+            path = os.path.join(rootfs, "home", entry)
+            if os.path.isdir(path) and not os.path.islink(path):
+                shutil.rmtree(path, ignore_errors=True)
+            else:
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
+        for spool in ("var/mail", "var/spool/mail", "var/lib/AccountsService/users"):
+            directory = os.path.join(rootfs, spool)
+            if os.path.isdir(directory):
+                for entry in os.listdir(directory):
+                    path = os.path.join(directory, entry)
+                    if os.path.isdir(path) and not os.path.islink(path):
+                        shutil.rmtree(path, ignore_errors=True)
+                    else:
+                        try:
+                            os.remove(path)
+                        except OSError:
+                            pass
+
+    user = identity["live_user"]
+    groups = []
+    for candidate in GROUPS:
+        result = chroot_run(rootfs, "getent group %s" % candidate, check=False, timeout=30)
+        if result is not None and result.returncode == 0:
+            groups.append(candidate)
+    exists = chroot_run(rootfs, "id -u %s" % user, check=False, timeout=30)
+    if exists is None or exists.returncode != 0:
+        shell = "/bin/bash" if os.path.exists(os.path.join(rootfs, "bin/bash")) else "/bin/sh"
+        command = "useradd -m -s %s -c %s" % (shell, shell_quote(identity["live_full_name"]))
+        if groups:
+            command += " -G " + ",".join(groups)
+        command += " " + user
+        chroot_run(rootfs, command, timeout=120)
+    chroot_run(rootfs, "passwd -l %s" % user, check=False, timeout=30)
+    home = os.path.join(rootfs, "home", user)
+    ensure_dir(home, 0o700)
+    for entry in os.listdir(os.path.join(rootfs, "etc/skel")):
+        source = os.path.join(rootfs, "etc/skel", entry)
+        target = os.path.join(home, entry)
+        if not os.path.exists(target):
+            if os.path.isdir(source):
+                shutil.copytree(source, target, symlinks=True)
+            else:
+                shutil.copy2(source, target)
+    chroot_run(rootfs, "chown -R %s:%s /home/%s" % (user, user, user),
+               check=False, timeout=120)
+
+    if identity.get("live_sudo", True):
+        write_text(os.path.join(rootfs, "etc/sudoers.d/90-luna-live"),
+                   "%s ALL=(ALL) NOPASSWD: ALL\n" % user, 0o440)
+        visudo = chroot_run(rootfs, "command -v visudo", check=False, timeout=30)
+        if visudo is None or visudo.returncode != 0:
+            say("visudo not available — sudoers.d entry left as-is")
+        else:
+            check = chroot_run(rootfs, "visudo -cf /etc/sudoers.d/90-luna-live",
+                               check=False, timeout=60)
+            if check is None or check.returncode != 0:
+                os.remove(os.path.join(rootfs, "etc/sudoers.d/90-luna-live"))
+
+    greetd = os.path.join(rootfs, "etc/greetd/config.toml")
+    if os.path.isfile(greetd):
+        text = open(greetd, "r", encoding="utf-8", errors="replace").read()
+        text = re.sub(r"(?ms)^\[initial_session\].*?(?=^\[|\Z)", "", text)
+        text = text.rstrip() + "\n\n[initial_session]\ncommand = \"luna-session\"\nuser = \"%s\"\n" % user
+        write_text(greetd, text)
+
+
+def shell_quote(value):
+    return "'" + str(value).replace("'", "'\\''") + "'"
+
+
+# ---------------------------------------------------------------------------
+# Styl / branding
+# ---------------------------------------------------------------------------
+
+def find_theme(theme_id):
+    if not theme_id:
+        return ""
+    for directory in (
+        "/usr/share/luna/themes", "/usr/local/share/luna/themes",
+        "/usr/share/themes", "/usr/local/share/themes",
+    ):
+        path = os.path.join(directory, theme_id + ".theme")
+        if os.path.isfile(path):
+            return path
+    return ""
+
+
+def apply_style(rootfs, plan):
+    step("Applying branding and style")
+    style = plan["style"]
+    identity = plan["identity"]
+    if not style.get("clone_current", True):
+        return
+    wallpaper = style.get("wallpaper") or ""
+    if wallpaper and os.path.isfile(wallpaper):
+        ext = os.path.splitext(wallpaper)[1] or ".png"
+        target = "/usr/share/backgrounds/%s-wallpaper%s" % (slug(identity["id"]), ext)
+        ensure_dir(os.path.join(rootfs, "usr/share/backgrounds"))
+        shutil.copy2(wallpaper, os.path.join(rootfs, target.lstrip("/")))
+        write_text(os.path.join(rootfs, "etc/skel/.config/luna/wallpaper.conf"),
+                   "# Tapeta pulpitu — %s\npath=%s\n" % (identity["name"], target))
+        home = os.path.join(rootfs, "home", identity["live_user"], ".config/luna")
+        ensure_dir(home, 0o755)
+        write_text(os.path.join(home, "wallpaper.conf"),
+                   "# Tapeta pulpitu — %s\npath=%s\n" % (identity["name"], target))
+    logo = style.get("logo_path") or ""
+    if logo and os.path.isfile(logo):
+        ext = os.path.splitext(logo)[1] or ".svg"
+        target = "/usr/share/icons/hicolor/scalable/apps/%s%s" % (slug(identity["logo"] or identity["id"]), ext)
+        ensure_dir(os.path.join(rootfs, "usr/share/icons/hicolor/scalable/apps"))
+        shutil.copy2(logo, os.path.join(rootfs, target.lstrip("/")))
+        ensure_dir(os.path.join(rootfs, "usr/share/pixmaps"))
+        shutil.copy2(logo, os.path.join(rootfs, "usr/share/pixmaps",
+                                        os.path.basename(target)))
+    theme_id = style.get("theme_id") or ""
+    if theme_id:
+        theme = find_theme(theme_id)
+        if theme:
+            ensure_dir(os.path.join(rootfs, "usr/share/luna/themes"))
+            shutil.copy2(theme, os.path.join(rootfs, "usr/share/luna/themes",
+                                             theme_id + ".theme"))
+    config = "preference = system\naccent = %s\n" % (style.get("accent") or "purple")
+    if theme_id:
+        config += "style = %s\n" % theme_id
+    write_text(os.path.join(rootfs, "etc/skel/.config/luna/theme.conf"), config)
+    home = os.path.join(rootfs, "home", identity["live_user"], ".config/luna")
+    ensure_dir(home, 0o755)
+    write_text(os.path.join(home, "theme.conf"), config)
+
+
+# ---------------------------------------------------------------------------
+# Repozytoria i pakiety
+# ---------------------------------------------------------------------------
+
+def download(url, target, timeout=120):
+    os.makedirs(os.path.dirname(target), exist_ok=True)
+    request = urllib.request.Request(url, headers={"User-Agent": "luna-iso/0.1"})
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        with open(target, "wb") as handle:
+            shutil.copyfileobj(response, handle)
+    return target
+
+
+def gpg_verify(signature, data, home=None):
+    command = ["gpg"]
+    if home:
+        command.extend(["--homedir", home])
+    command.extend(["--status-fd=1", "--verify", signature, data])
+    result = subprocess.run(command, capture_output=True, text=True)
+    if result.returncode != 0:
+        return False, ""
+    match = re.search(r"VALIDSIG ([0-9A-Fa-f]{40})", result.stdout)
+    return True, (match.group(1).upper() if match else "")
+
+
+def verify_repo_index(repo, url, signature, index, allow_unsigned):
+    ok, fingerprint = gpg_verify(signature, index)
+    if not ok:
+        # TOFU jak w pag: klucz repo bywa tylko w keyringu roota, a my
+        # możemy działać z innego keyringu. Importujmy go do tymczasowego
+        # katalogu i spróbujmy jeszcze raz.
+        if in_path("gpg") and not url.startswith("file://"):
+            home = tempfile.mkdtemp(prefix="luna-iso-gpg-")
+            try:
+                key = os.path.join(home, "paganos.asc")
+                try:
+                    download(url + "/paganos.asc", key)
+                except Exception:
+                    key = ""
+                if key and os.path.isfile(key):
+                    os.chmod(home, 0o700)
+                    subprocess.run(["gpg", "--homedir", home, "--import", key],
+                                   capture_output=True, text=True)
+                    ok, fingerprint = gpg_verify(signature, index, home)
+            finally:
+                shutil.rmtree(home, ignore_errors=True)
+    if not ok:
+        if not allow_unsigned:
+            fail("repository %s is not signed correctly (or its key is unavailable); "
+                 "import the key with 'pag key-add' or enable unsigned repositories" % url)
+        say("WARNING: accepting unsigned/failed signature for %s" % url)
+        return
+    pinned = (repo.get("fingerprint") or "").replace(" ", "").upper()
+    if pinned and fingerprint and pinned != fingerprint:
+        fail("repository %s signing key changed (expected %s, got %s)" %
+             (url, pinned, fingerprint))
+    if fingerprint:
+        say("Repository %s signed by %s" % (url, fingerprint))
+
+
+def fetch_index(repo, directory, allow_unsigned):
+    url = repo["url"].rstrip("/")
+    ident = slug(repo["id"])
+    index = os.path.join(directory, ident + ".json")
+    sig = ""
+    if url.startswith("file://"):
+        source = os.path.join(url[len("file://"):], "repo.json")
+        if not os.path.isfile(source):
+            fail("local repository has no repo.json: %s" % source)
+        shutil.copy2(source, index)
+    else:
+        download(url + "/repo.json", index)
+        for ext in (".asc", ".sig"):
+            candidate = os.path.join(directory, ident + ".json" + ext)
+            try:
+                download(url + "/repo.json" + ext, candidate)
+                sig = candidate
+                break
+            except Exception:
+                continue
+    if sig and in_path("gpg"):
+        verify_repo_index(repo, url, sig, index, allow_unsigned)
+    elif not allow_unsigned and not url.startswith("file://"):
+        fail("no GPG signature for repository %s (gnupg missing or repo unsigned)" % url)
+    try:
+        data = read_json(index)
+    except Exception as error:
+        fail("invalid repo.json for %s: %s" % (url, error))
+    packages = data.get("packages", [])
+    for package in packages:
+        package["_repo"] = url
+    return packages
+
+
+def merge_catalog(packages):
+    by_name = {}
+    provides = {}
+    for package in packages:
+        name = package.get("name", "")
+        if not name:
+            continue
+        existing = by_name.get(name)
+        if existing is None or newer(package.get("version", ""), existing.get("version", "")):
+            by_name[name] = package
+    for package in by_name.values():
+        for provided in package.get("provides", []) or []:
+            key = str(provided).split("=", 1)[0].strip()
+            if key:
+                provides.setdefault(key, package["name"])
+    return by_name, provides
+
+
+def dep_name(dependency):
+    return re.split(r"[<>=~ ]", str(dependency), 1)[0].strip()
+
+
+def resolve_packages(plan, rootfs):
+    repos = [repo for repo in plan["repositories"] if repo.get("url")]
+    if not repos:
+        fail("no repositories selected")
+    cache = os.path.join(plan["_work"], "repos")
+    ensure_dir(cache)
+    all_packages = []
+    for repo in repos:
+        step("Fetching repository %s" % repo.get("name", repo["url"]))
+        all_packages.extend(fetch_index(repo, cache, plan["build"].get("allow_unsigned_repos", False)))
+    by_name, provides = merge_catalog(all_packages)
+
+    installed = {}
+    installed_path = os.path.join(rootfs, "var/lib/pag/installed.json")
+    try:
+        installed = read_json(installed_path)
+    except Exception:
+        installed = {}
+
+    selected = [dep_name(name) for name in plan.get("packages", []) if name]
+    order = []
+    seen = set()
+
+    def resolve(name, explicit):
+        name = dep_name(name)
+        if not name or name in seen:
+            return
+        package = by_name.get(name)
+        if package is None and name in provides:
+            package = by_name.get(provides[name])
+        if package is None:
+            if name in installed:
+                return
+            if explicit:
+                fail("package not found in selected repositories: %s" % name)
+            fail("dependency not found in selected repositories: %s" % name)
+        seen.add(name)
+        if not explicit and package["name"] in installed:
+            return
+        for dependency in package.get("depends", []) or []:
+            resolve(dependency, False)
+        order.append(package)
+
+    for name in selected:
+        resolve(name, True)
+
+    step("Resolved %d packages to install" % len(order))
+    return order
+
+
+def download_packages(packages, plan, rootfs):
+    cache = os.path.join(plan["_work"], "packages")
+    ensure_dir(cache)
+    installed_path = os.path.join(rootfs, "var/lib/pag/installed.json")
+    try:
+        installed = read_json(installed_path)
+    except Exception:
+        installed = {}
+    world_path = os.path.join(rootfs, "var/lib/pag/world")
+    world = []
+    if os.path.isfile(world_path):
+        world = [line.strip() for line in open(world_path, "r", encoding="utf-8") if line.strip()]
+    explicit = {dep_name(name) for name in plan.get("packages", [])}
+
+    total = len(packages)
+    for index, package in enumerate(packages, 1):
+        progress(35 + int(25 * index / max(1, total)))
+        name = package["name"]
+        filename = package.get("filename") or "%s-%s.pag" % (name, package.get("version", ""))
+        target = os.path.join(cache, filename)
+        url = package["_repo"].rstrip("/") + "/" + filename
+        if not os.path.isfile(target):
+            step("Downloading %s" % name)
+            if url.startswith("file://"):
+                source = os.path.join(url[len("file://"):])
+                if not os.path.isfile(source):
+                    fail("package file missing: %s" % source)
+                shutil.copy2(source, target)
+            else:
+                try:
+                    download(url, target)
+                except Exception as error:
+                    fail("cannot download %s: %s" % (url, error))
+        expected = package.get("sha256", "")
+        if expected and sha256_file(target) != expected:
+            fail("SHA256 mismatch for %s" % filename)
+        extract_package(target, rootfs, package, plan)
+        installed[name] = {
+            "version": package.get("version", ""),
+            "release": package.get("release", ""),
+            "description": package.get("description", ""),
+            "dependencies": package.get("depends", []) or [],
+            "size_bytes": package.get("size", 0),
+            "sha256": expected,
+            "installed_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+            "repo": package["_repo"],
+            "provides": package.get("provides", []) or [],
+            "provides_so": package.get("provides_so", []) or [],
+            "requires_so": package.get("requires_so", []) or [],
+        }
+        if name in explicit and name not in world:
+            world.append(name)
+
+    write_json(installed_path, installed)
+    write_text(world_path, "\n".join(sorted(world)) + ("\n" if world else ""))
+
+
+def extract_package(package_path, rootfs, package, plan):
+    step("Installing %s-%s" % (package["name"], package.get("version", "")))
+    temp = os.path.join(plan["_work"], "extract")
+    shutil.rmtree(temp, ignore_errors=True)
+    os.makedirs(temp)
+    run(["tar", "-xJf", package_path, "-C", temp], timeout=600)
+    data = os.path.join(temp, "data.tar.xz")
+    if not os.path.isfile(data):
+        fail("package %s has no data.tar.xz" % package["name"])
+    args = ["tar", "-xJpf", data, "-C", rootfs, "--numeric-owner", "--xattrs"]
+    result = run(args, check=False, timeout=1200)
+    if result is None or result.returncode != 0:
+        run(["tar", "-xJpf", data, "-C", rootfs, "--numeric-owner"], timeout=1200)
+    if plan["build"].get("run_hooks", False):
+        hooks = os.path.join(temp, "hooks")
+        if os.path.isdir(hooks):
+            target = os.path.join(rootfs, "tmp/.luna-iso-hooks", package["name"])
+            shutil.rmtree(target, ignore_errors=True)
+            shutil.copytree(hooks, target)
+            for hook in os.listdir(target):
+                path = os.path.join(target, hook)
+                os.chmod(path, 0o755)
+                env = {
+                    "PKG_NAME": package["name"],
+                    "PKG_VERSION": package.get("version", ""),
+                    "PKG_ACTION": hook,
+                    "PKG_HOOK_API": "1",
+                }
+                chroot_run(rootfs, "cd /tmp/.luna-iso-hooks/%s && ./%s" %
+                           (package["name"], hook), check=False, env=env)
+            shutil.rmtree(os.path.join(rootfs, "tmp/.luna-iso-hooks"), ignore_errors=True)
+    shutil.rmtree(temp, ignore_errors=True)
+
+
+# ---------------------------------------------------------------------------
+# Montowania i chroot
+# ---------------------------------------------------------------------------
+
+def mount_targets(rootfs):
+    for source, target in [
+        ("/dev", "dev"), ("/dev/pts", "dev/pts"), ("/proc", "proc"),
+        ("/sys", "sys"), ("/run", "run"),
+    ]:
+        destination = os.path.join(rootfs, target)
+        ensure_dir(destination)
+        if not os.path.ismount(destination):
+            run(["mount", "--bind", source, destination], check=False)
+
+
+def umount_targets(rootfs):
+    for target in ("run", "sys", "proc", "dev/pts", "dev"):
+        destination = os.path.join(rootfs, target)
+        if os.path.ismount(destination):
+            subprocess.run(["umount", "-R", destination], capture_output=True)
+    for target in ("swap", "boot/efi", "home"):
+        destination = os.path.join(rootfs, target)
+        if os.path.ismount(destination):
+            subprocess.run(["umount", "-R", destination], capture_output=True)
+
+
+def post_process(rootfs, plan):
+    step("Post-processing the installed packages")
+    mount_targets(rootfs)
+    try:
+        chroot_run(rootfs, "command -v ldconfig >/dev/null 2>&1 && ldconfig || true", check=False)
+        chroot_run(rootfs, "command -v depmod >/dev/null 2>&1 && depmod -a || true", check=False)
+        chroot_run(rootfs, "command -v fc-cache >/dev/null 2>&1 && fc-cache -f || true", check=False)
+        chroot_run(rootfs, "command -v update-desktop-database >/dev/null 2>&1 && "
+                    "update-desktop-database -q /usr/share/applications || true", check=False)
+        chroot_run(rootfs, "command -v update-mime-database >/dev/null 2>&1 && "
+                    "update-mime-database /usr/share/mime || true", check=False)
+        chroot_run(rootfs, "command -v locale-gen >/dev/null 2>&1 && locale-gen || true", check=False)
+        chroot_run(rootfs, "for d in /usr/share/icons/*; do "
+                    "command -v gtk-update-icon-cache >/dev/null 2>&1 && "
+                    "gtk-update-icon-cache -f -q \"$d\" 2>/dev/null || true; done", check=False)
+    finally:
+        umount_targets(rootfs)
+
+
+# ---------------------------------------------------------------------------
+# Live initramfs + squashfs + ISO
+# ---------------------------------------------------------------------------
+
+def kernel_version(rootfs):
+    boot = os.path.join(rootfs, "boot")
+    kernels = sorted(
+        [name for name in os.listdir(boot)
+         if name.startswith("vmlinuz-") and name != "vmlinuz-linux"],
+        key=version_key,
+    )
+    if kernels:
+        name = kernels[-1]
+        return name[len("vmlinuz-"):], name
+    # Dystrybucje z jednym `vmlinuz-linux`: weź wersję z /usr/lib/modules.
+    modules = os.path.join(rootfs, "usr/lib/modules")
+    if os.path.isdir(modules):
+        versions = sorted(os.listdir(modules), key=version_key)
+        for version in reversed(versions):
+            for candidate in ("vmlinuz-" + version, "vmlinuz-linux", "vmlinuz"):
+                if os.path.isfile(os.path.join(boot, candidate)):
+                    return version, candidate
+    fail("no kernel found in the base system")
+
+
+def build_live_initramfs(rootfs, plan):
+    step("Building live initramfs (dracut + dmsquash-live)")
+    version, kernel_file = kernel_version(rootfs)
+    write_text(os.path.join(rootfs, "etc/dracut.conf.d/90-luna-live.conf"),
+               'add_dracutmodules+=" dmsquash-live overlayfs "\n')
+    mount_targets(rootfs)
+    try:
+        check = chroot_run(rootfs, "command -v dracut", check=False, timeout=60)
+        if check is None or check.returncode != 0:
+            fail("dracut is required in the base system for a bootable live ISO")
+        chroot_run(rootfs, "dracut --force --no-hostonly --add 'dmsquash-live overlayfs' "
+                   "/boot/initramfs-live.img %s" % version, timeout=3600)
+    finally:
+        umount_targets(rootfs)
+    path = os.path.join(rootfs, "boot/initramfs-live.img")
+    if not os.path.isfile(path) or os.path.getsize(path) < 1024 * 1024:
+        fail("dracut did not produce /boot/initramfs-live.img")
+    return version, kernel_file, path
+
+
+def build_squashfs(rootfs, plan, target):
+    step("Creating squashfs")
+    compression = plan["build"].get("compression", "zstd")
+    args = ["mksquashfs", rootfs, target, "-noappend", "-wildcards"]
+    if compression == "none":
+        args.extend(["-noI", "-noD", "-noF", "-noX"])
+    else:
+        args.extend(["-comp", compression])
+    for pattern in ("proc/*", "sys/*", "dev/*", "run/*", "tmp/*", "var/tmp/*",
+                    "swap/*", "swapfile", ".pag_snapshots/*", ".deployments/*",
+                    ".pag_staging/*"):
+        args.extend(["-e", pattern])
+    run(args, timeout=3600)
+
+
+def write_grub_cfg(iso_dir, plan, label):
+    identity = plan["identity"]
+    pretty = identity.get("pretty_name") or ("%s %s" % (identity["name"], identity["version"]))
+    cfg = """set default=0
+set timeout=10
+insmod all_video
+
+menuentry '%(pretty)s — Live' --class pagan --class gnu-linux --class os {
+    linux /boot/vmlinuz root=live:CDLABEL=%(label)s rd.live.image rd.live.dir=LiveOS rd.live.squashimg=squashfs.img rd.live.overlay.overlayfs=1 quiet splash
+    initrd /boot/initramfs.img
+}
+
+menuentry '%(pretty)s — Live (safe graphics)' --class pagan --class gnu-linux --class os {
+    linux /boot/vmlinuz root=live:CDLABEL=%(label)s rd.live.image rd.live.dir=LiveOS rd.live.squashimg=squashfs.img rd.live.overlay.overlayfs=1 nomodeset quiet
+    initrd /boot/initramfs.img
+}
+""" % {"pretty": pretty.replace("'", ""), "label": label}
+    write_text(os.path.join(iso_dir, "boot/grub/grub.cfg"), cfg)
+
+
+def build_iso(plan, rootfs, work):
+    label = plan["build"]["volume_label"]
+    iso_dir = os.path.join(work, "iso")
+    shutil.rmtree(iso_dir, ignore_errors=True)
+    ensure_dir(os.path.join(iso_dir, "boot/grub"))
+    ensure_dir(os.path.join(iso_dir, "LiveOS"))
+
+    version, kernel_file, initramfs = build_live_initramfs(rootfs, plan)
+    step("Staging ISO tree")
+    shutil.copy2(os.path.join(rootfs, "boot", kernel_file),
+                 os.path.join(iso_dir, "boot/vmlinuz"))
+    shutil.copy2(initramfs, os.path.join(iso_dir, "boot/initramfs.img"))
+    write_grub_cfg(iso_dir, plan, label)
+    for name in ("etc/os-release",):
+        source = os.path.join(rootfs, name)
+        if os.path.isfile(source):
+            shutil.copy2(source, os.path.join(iso_dir, "LiveOS/os-release"))
+    write_text(os.path.join(iso_dir, "README.txt"),
+               "%s live ISO\n\nZbudowano przez luna-iso.\nInstalator: luna-installer\n" %
+               (plan["identity"].get("pretty_name") or plan["identity"]["name"]))
+
+    build_squashfs(rootfs, plan, os.path.join(iso_dir, "LiveOS/squashfs.img"))
+
+    output = os.path.abspath(plan["build"]["output"])
+    ensure_dir(os.path.dirname(output))
+    temp_output = os.path.join(work, "output.iso")
+    step("Creating bootable ISO with GRUB")
+    result = run(["grub-mkrescue", "-o", temp_output, iso_dir, "--", "-volid", label],
+                 check=False, timeout=3600)
+    if result is None or result.returncode != 0:
+        detail = "" if result is None else ((result.stderr or result.stdout or "").strip().splitlines() or [""])[-1]
+        fail("grub-mkrescue failed: %s" % detail)
+    if not os.path.isfile(temp_output) or os.path.getsize(temp_output) < 1024 * 1024:
+        fail("grub-mkrescue did not produce an ISO")
+    shutil.move(temp_output, output)
+    return output
+
+
+# ---------------------------------------------------------------------------
+# Główny przebieg
+# ---------------------------------------------------------------------------
+
+def build(plan):
+    if os.geteuid() != 0:
+        fail("luna-iso-backend must run as root")
+    missing = missing_tools()
+    if missing:
+        fail("missing tools: " + ", ".join(missing))
+
+    identity = plan["identity"]
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    work = os.path.join(plan["build"].get("work_dir") or "/var/tmp/luna-iso",
+                        "%s-%s" % (slug(identity["id"]), stamp))
+    plan["_work"] = work
+    output = os.path.abspath(plan["build"]["output"])
+    if output.startswith(os.path.abspath(work) + os.sep):
+        fail("output ISO cannot live inside the work directory")
+    rootfs = os.path.join(work, "rootfs")
+    if os.path.exists(rootfs):
+        shutil.rmtree(rootfs)
+    ensure_dir(work)
+    ensure_dir(rootfs)
+
+    progress(2)
+    try:
+        copy_base(plan, rootfs, work)
+        progress(30)
+        write_identity(rootfs, plan)
+        write_repositories(rootfs, plan)
+        sanitize_users(rootfs, plan)
+        apply_style(rootfs, plan)
+        progress(35)
+        packages = resolve_packages(plan, rootfs)
+        download_packages(packages, plan, rootfs)
+        progress(65)
+        post_process(rootfs, plan)
+        progress(75)
+        output = build_iso(plan, rootfs, work)
+        progress(100)
+        say("ISO: %s (%s)" % (output, format_size(os.path.getsize(output))))
+        print("ISO-OK: " + output, flush=True)
+    except Failure:
+        umount_targets(rootfs)
+        say("Build failed — work directory kept for inspection: %s" % work)
+        return 1
+    except Exception as error:
+        umount_targets(rootfs)
+        say("Build failed: %s" % error)
+        say("Work directory kept for inspection: %s" % work)
+        return 1
+
+    if not plan["build"].get("keep_workdir", False):
+        umount_targets(rootfs)
+        shutil.rmtree(work, ignore_errors=True)
+    return 0
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Luna ISO backend")
+    parser.add_argument("--plan", required=True, help="path to the ISO plan JSON")
+    parser.add_argument("--check", action="store_true", help="only check required tools")
+    args = parser.parse_args()
+    try:
+        plan = load_plan(args.plan)
+        if args.check:
+            return check_mode(plan)
+        return build(plan)
+    except Failure:
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

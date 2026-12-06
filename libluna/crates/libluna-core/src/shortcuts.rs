@@ -22,6 +22,8 @@ use crate::config::{config_dir, save_atomic};
 /// Akcja pulpitu wywoływana skrótem.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ShortcutAction {
+    /// Uruchomienie terminala (domyślnie `Super+Return`).
+    Terminal,
     CloseWindow,
     Minimize,
     Maximize,
@@ -31,16 +33,26 @@ pub enum ShortcutAction {
     SnapLeft,
     SnapRight,
     Overview,
+    /// Otwiera przełącznik od razu wskazując poprzednie okno.
+    OverviewBackward,
     CycleWindows,
+    /// Poprzednie okno (przełączanie w tył).
+    PreviousWindow,
     /// Przełączenie przestrzeni (0–7); z Shift przenosi aktywne okno.
     Workspace(usize),
+    /// Otwiera/zamyka launcher Luny.
+    Launcher,
+    /// Blokuje sesję ekranem blokady.
+    LockScreen,
     Screenshot,
     Logout,
 }
 
 impl ShortcutAction {
     /// Wszystkie akcje w kolejności prezentacji w Ustawieniach.
-    pub const ALL: [ShortcutAction; 19] = [
+    pub const ALL: [ShortcutAction; 24] = [
+        ShortcutAction::Terminal,
+        ShortcutAction::Launcher,
         ShortcutAction::CloseWindow,
         ShortcutAction::Minimize,
         ShortcutAction::Maximize,
@@ -49,7 +61,9 @@ impl ShortcutAction {
         ShortcutAction::SnapLeft,
         ShortcutAction::SnapRight,
         ShortcutAction::Overview,
+        ShortcutAction::OverviewBackward,
         ShortcutAction::CycleWindows,
+        ShortcutAction::PreviousWindow,
         ShortcutAction::Workspace(0),
         ShortcutAction::Workspace(1),
         ShortcutAction::Workspace(2),
@@ -58,6 +72,7 @@ impl ShortcutAction {
         ShortcutAction::Workspace(5),
         ShortcutAction::Workspace(6),
         ShortcutAction::Workspace(7),
+        ShortcutAction::LockScreen,
         ShortcutAction::Screenshot,
         ShortcutAction::Logout,
     ];
@@ -65,6 +80,7 @@ impl ShortcutAction {
     /// Klucz w pliku konfiguracji (`None` dla akcji spoza edytora).
     pub fn id(self) -> String {
         match self {
+            ShortcutAction::Terminal => "terminal".to_owned(),
             ShortcutAction::CloseWindow => "close-window".to_owned(),
             ShortcutAction::Minimize => "minimize".to_owned(),
             ShortcutAction::Maximize => "maximize".to_owned(),
@@ -73,8 +89,12 @@ impl ShortcutAction {
             ShortcutAction::SnapLeft => "snap-left".to_owned(),
             ShortcutAction::SnapRight => "snap-right".to_owned(),
             ShortcutAction::Overview => "overview".to_owned(),
+            ShortcutAction::OverviewBackward => "overview-backward".to_owned(),
             ShortcutAction::CycleWindows => "cycle-windows".to_owned(),
+            ShortcutAction::PreviousWindow => "previous-window".to_owned(),
             ShortcutAction::Workspace(index) => format!("workspace-{}", index + 1),
+            ShortcutAction::Launcher => "launcher".to_owned(),
+            ShortcutAction::LockScreen => "lock-screen".to_owned(),
             ShortcutAction::Screenshot => "screenshot".to_owned(),
             ShortcutAction::Logout => "logout".to_owned(),
         }
@@ -83,6 +103,7 @@ impl ShortcutAction {
     /// Klucz tłumaczenia nazwy akcji (bez numeru przestrzeni).
     pub fn label_key(self) -> &'static str {
         match self {
+            ShortcutAction::Terminal => "Open terminal",
             ShortcutAction::CloseWindow => "Close window",
             ShortcutAction::Minimize => "Minimize window",
             ShortcutAction::Maximize => "Maximize or restore",
@@ -90,9 +111,13 @@ impl ShortcutAction {
             ShortcutAction::Fullscreen => "Full screen",
             ShortcutAction::SnapLeft => "Snap to the left",
             ShortcutAction::SnapRight => "Snap to the right",
-            ShortcutAction::Overview => "Window overview",
+            ShortcutAction::Overview => "Window switcher",
+            ShortcutAction::OverviewBackward => "Window switcher (backward)",
             ShortcutAction::CycleWindows => "Switch windows",
+            ShortcutAction::PreviousWindow => "Previous window",
             ShortcutAction::Workspace(_) => "Workspace",
+            ShortcutAction::Launcher => "Open launcher",
+            ShortcutAction::LockScreen => "Lock screen",
             ShortcutAction::Screenshot => "Take a screenshot",
             ShortcutAction::Logout => "Log out",
         }
@@ -100,6 +125,7 @@ impl ShortcutAction {
 
     pub fn from_id(id: &str) -> Option<Self> {
         Some(match id.trim() {
+            "terminal" => ShortcutAction::Terminal,
             "close-window" => ShortcutAction::CloseWindow,
             "minimize" => ShortcutAction::Minimize,
             "maximize" => ShortcutAction::Maximize,
@@ -108,7 +134,11 @@ impl ShortcutAction {
             "snap-left" => ShortcutAction::SnapLeft,
             "snap-right" => ShortcutAction::SnapRight,
             "overview" => ShortcutAction::Overview,
+            "overview-backward" => ShortcutAction::OverviewBackward,
             "cycle-windows" => ShortcutAction::CycleWindows,
+            "previous-window" => ShortcutAction::PreviousWindow,
+            "launcher" => ShortcutAction::Launcher,
+            "lock-screen" => ShortcutAction::LockScreen,
             "screenshot" => ShortcutAction::Screenshot,
             "logout" => ShortcutAction::Logout,
             other => {
@@ -344,6 +374,8 @@ impl ShortcutProfile {
     pub fn preset(self) -> Option<Vec<(ShortcutAction, Binding)>> {
         let table: &[(&str, &str)] = match self {
             ShortcutProfile::Luna => &[
+                ("terminal", "Super+Return"),
+                ("launcher", "Super+Tab"),
                 ("close-window", "Super+Q"),
                 ("minimize", "Super+M"),
                 ("maximize", "Super+Up"),
@@ -351,8 +383,10 @@ impl ShortcutProfile {
                 ("fullscreen", "Super+F"),
                 ("snap-left", "Super+Left"),
                 ("snap-right", "Super+Right"),
-                ("overview", "Super+Tab"),
-                ("cycle-windows", "Super+grave"),
+                ("overview", "Alt+Tab"),
+                ("overview-backward", "Alt+Shift+Tab"),
+                ("cycle-windows", "Super+Shift+grave"),
+                ("previous-window", "Super+Shift+Tab"),
                 ("workspace-1", "Super+1"),
                 ("workspace-2", "Super+2"),
                 ("workspace-3", "Super+3"),
@@ -361,8 +395,9 @@ impl ShortcutProfile {
                 ("workspace-6", "Super+6"),
                 ("workspace-7", "Super+7"),
                 ("workspace-8", "Super+8"),
+                ("lock-screen", "Super+L"),
                 ("screenshot", "Super+F12"),
-                ("logout", "Super+L"),
+                ("logout", "Super+Shift+L"),
             ],
             ShortcutProfile::Custom => return None,
         };
@@ -501,7 +536,17 @@ impl ShortcutSettings {
             settings.put(action, binding);
         }
         // Profil z nagłówka zostaje zachowany (wpisy to jego konkretyzacja).
+        // Plik „Luna” to tylko zapisany preset, więc nakładamy go ponownie, żeby
+        // nowe domyślne kombinacje (np. Alt+Tab dla przełącznika) zadziałały
+        // także u osób z istniejącym plikiem.
+        //
+        // The header profile is preserved (entries are its concretization). A
+        // "Luna" file is just the preset saved back, so re-apply it: new preset
+        // defaults (e.g. Alt+Tab for the switcher) then also reach existing files.
         if let Some(profile) = profile {
+            if matches!(profile, ShortcutProfile::Luna) {
+                settings.apply_profile(profile);
+            }
             settings.profile = profile;
         }
         settings

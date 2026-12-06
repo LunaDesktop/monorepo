@@ -60,6 +60,14 @@ pub trait Renderer {
     /// Nawet backend GPU potrzebuje metryk i rasteryzacji glifów po stronie CPU;
     /// dlatego kontrakt nie zakłada, że tekst jest renderowany przez GPU.
     fn text_engine(&self) -> &TextEngine;
+
+    /// Przeładowuje fonty po zmianie `font.conf` (Ustawienia → Wygląd).
+    ///
+    /// Domyślnie nic nie robi; backendy z własnym cache glifów muszą go wyczyścić.
+    ///
+    /// Reloads fonts after `font.conf` changed (Settings → Appearance). The
+    /// default is a no-op; backends with glyph caches must clear them.
+    fn reload_fonts(&mut self) {}
 }
 
 #[cfg(test)]

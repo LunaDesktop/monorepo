@@ -1,8 +1,31 @@
-# Selene — protokoły i droga do pełnego kompozytora
+# Selene — architektura i protokoły
 
-Selene nie używa Smithery: protokół obsługujemy własną warstwą na `wayland-server`.
-Ten plik jest **żywą listą** tego, co już działa, i tego, co jeszcze dzieli nas od
-kompozytora, na którym codzienna praca nie wymaga obejść.
+Selene jest obecnie zbudowany na **Smithayu 0.7**. Warstwa niskopoziomowa
+(DRM/KMS, GBM, EGL, libinput, libseat, winit) pochodzi z backendów Smithaya,
+protokoły Waylanda z `smithay::wayland`, a menedżer okien pływających jest
+naszą własną, cienką warstwą w `src/wm/`.
+
+## Architektura modułów
+
+| Katalog | Zawartość |
+| --- | --- |
+| `src/backends/` | `udev.rs` (DRM/KMS+GBM+EGL+libinput), `winit.rs` (nested), `drm_scanner` |
+| `src/handlers/` | handlery i delegacje: compositor, xdg-shell, seat/data-device, layer-shell, decoration |
+| `src/wm/` | pozycjonowanie i focus okien, graby move/resize, skróty, SSD |
+| `src/state.rs` | `SeleneState`, `Space<Window>`, `Seat`, konfiguracja, IPC |
+| `src/render.rs`, `src/ui.rs` | składanie klatki i punkt zaczepienia UI LunaDesktop |
+| `src/ipc.rs` | gniazdo Unix do sterowania kompozytorem |
+
+Nowe okna są wyśrodkowane w strefie roboczej aktywnego wyjścia (z kaskadowym
+przesunięciem), z poszanowaniem stref wyłącznych paneli `wlr-layer-shell`.
+Kliknięcie podnosi okno, ustawia focus klawiatury i nadaje stan `Activated`.
+Dekoracje są domyślnie serwerowe (SSD), a `Super + LPM/PPM` uruchamia
+przesuwanie/zmianę rozmiaru bez udziału klienta.
+
+> Poniższa lista protokołów opisuje również historyczną implementację na
+> `wayland-server`. Większość wymienionych mechanizmów jest dziś dostarczana
+> przez Smithaya; lista pozostaje użytecznym wykazem decyzji i przypadków
+> brzegowych.
 
 ## Działa
 

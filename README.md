@@ -97,7 +97,7 @@ luna/                        # meta-repozytorium (dev + integracja)
     templates/minimal-app/   # szablon startowy aplikacji
     tools/libluna-new.sh     # scaffolder: generuje gotowy projekt aplikacji
   luna/                      # POWŁOKA — [workspace]: panel, launcher, OSD, powiadomienia, keyring/polkit
-  selene/                    # KOMPOZYTOR — [workspace]: Wayland (bez smithay: wayland-server + własna pętla)
+  selene/                    # KOMPOZYTOR — [workspace]: Wayland na Smithayu 0.7 (DRM/KMS+GBM+EGL, winit)
   luna-greeter/              # LOGOWANIE — [workspace]: ekran logowania (frontend greetd)
   apps/                      # APLIKACJE — każda osobny [workspace]
     luna-demo/               # dokumentacja widgetów (żywe przykłady, kod, warianty HeaderBar)
@@ -110,6 +110,7 @@ luna/                        # meta-repozytorium (dev + integracja)
     luna-store/              # sklep: pacman/pag/apt/dnf/emerge/Flatpak + aktualizacje
     luna-welcome/            # powitanie, nowości i skrót do instalatora (live ISO)
     luna-installer/          # kreator instalacji systemu z obrazu live
+    luna-iso/                # kreator własnej dystrybucji / live ISO z instalatorem
     luna-terminal/           # terminal: PTY + VT100/xterm, font monospace, kolory ANSI
   de/                        # integracja sesji (wspólna dla pakietów)
     README.md                # opis środowiska, Selene i nazewnictwo

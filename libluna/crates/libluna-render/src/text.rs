@@ -69,19 +69,49 @@ pub struct TextEngine {
 
 impl TextEngine {
     /// Tworzy silnik z fontów systemowych (może działać bez nich).
+    ///
+    /// Kolejność: `font.conf` → `LUNA_FONT` → wbudowane kandydaty. Wybrana
+    /// w Ustawieniach czcionka ma więc pierwszeństwo, a brak pliku nie psuje
+    /// startu aplikacji.
+    ///
+    /// Order: `font.conf` → `LUNA_FONT` → built-in candidates. A font chosen in
+    /// Settings therefore wins, and a missing file never breaks startup.
     pub fn system() -> Self {
-        let regular = load_first(REGULAR_CANDIDATES).or_else(|| load_from_env("LUNA_FONT"));
-        let bold = load_first(BOLD_CANDIDATES).or_else(|| load_from_env("LUNA_FONT_BOLD"));
+        let configured = libluna_core::fonts::FontSettings::load();
+        let custom_regular = configured.regular.as_deref().and_then(load_font);
+        let has_custom = custom_regular.is_some();
+        let regular = custom_regular
+            .or_else(|| load_from_env("LUNA_FONT"))
+            .or_else(|| load_first(REGULAR_CANDIDATES));
+        // With a custom regular font, never mix in the system bold face: fall
+        // back to the regular face (font_for does that when bold is None).
+        //
+        // Przy własnej czcionce regularnej nie mieszamy systemowego bolda —
+        // zostawiamy None, a `font_for` użyje wtedy odmiany regularnej.
+        let bold = if has_custom {
+            configured.bold.as_deref().and_then(load_font)
+        } else {
+            load_from_env("LUNA_FONT_BOLD").or_else(|| load_first(BOLD_CANDIDATES))
+        };
         Self { regular, bold }
     }
 
     /// Silnik z fontem o **stałej szerokości** (terminal, edytor kodu).
     ///
-    /// `LUNA_FONT_MONO` / `LUNA_FONT_MONO_BOLD` pozwalają wskazać własne pliki.
+    /// `font.conf` (`mono`/`mono_bold`) ma pierwszeństwo, potem
+    /// `LUNA_FONT_MONO` / `LUNA_FONT_MONO_BOLD`.
     pub fn mono() -> Self {
-        let regular = load_first(MONO_CANDIDATES).or_else(|| load_from_env("LUNA_FONT_MONO"));
-        let bold =
-            load_first(MONO_BOLD_CANDIDATES).or_else(|| load_from_env("LUNA_FONT_MONO_BOLD"));
+        let configured = libluna_core::fonts::FontSettings::load();
+        let custom_regular = configured.mono.as_deref().and_then(load_font);
+        let has_custom = custom_regular.is_some();
+        let regular = custom_regular
+            .or_else(|| load_from_env("LUNA_FONT_MONO"))
+            .or_else(|| load_first(MONO_CANDIDATES));
+        let bold = if has_custom {
+            configured.mono_bold.as_deref().and_then(load_font)
+        } else {
+            load_from_env("LUNA_FONT_MONO_BOLD").or_else(|| load_first(MONO_BOLD_CANDIDATES))
+        };
         Self { regular, bold }
     }
 

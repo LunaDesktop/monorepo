@@ -542,6 +542,17 @@ if command -v luna-security >/dev/null 2>&1; then
     luna-security daemon >/dev/null 2>&1 &
 fi
 
+# Liczba monitorów zgłoszona przez Selene. Tyle instancji powłoki i pulpitu
+# uruchamiamy, każda z własnym `LUNA_OUTPUT`.
+output_count=1
+if [ -f "$rt/luna-outputs" ]; then
+    n="$(cat "$rt/luna-outputs" 2>/dev/null)"
+    case "$n" in
+        ''|*[!0-9]*) n=1 ;;
+    esac
+    if [ "$n" -ge 1 ]; then output_count="$n"; fi
+fi
+
 # Powłoka Luna (panel, launcher, OSD).
 #
 # Domyślnie **jeden** panel na monitorze głównym (pierwszym) — popupy (kalendarz, Wi‑Fi,
@@ -550,17 +561,9 @@ fi
 # jawnie:  LUNA_PANELS=all luna-session
 if command -v luna-shell >/dev/null 2>&1; then
     if [ "${LUNA_PANELS:-primary}" = "all" ]; then
-        nouts=1
-        if [ -f "$rt/luna-outputs" ]; then
-            n="$(cat "$rt/luna-outputs" 2>/dev/null)"
-            case "$n" in
-                ''|*[!0-9]*) n=1 ;;
-            esac
-            if [ "$n" -ge 1 ]; then nouts="$n"; fi
-        fi
-        ts "uruchamiam luna-shell x$nouts (panel na każdym monitorze)"
+        ts "uruchamiam luna-shell x$output_count (panel na każdym monitorze)"
         i=0
-        while [ "$i" -lt "$nouts" ]; do
+        while [ "$i" -lt "$output_count" ]; do
             LUNA_OUTPUT="$i" luna-shell &
             i=$((i + 1))
         done
@@ -574,11 +577,18 @@ fi
 
 # Ikony pulpitu (pliki, foldery, skróty `.desktop`). Osobny proces, bo jest
 # powierzchnią warstwową pod oknami — restart pulpitu nie restartuje paska.
+#
+# Uruchamiamy po jednej instancji na monitor. Wcześniej był tylko jeden proces
+# bez `LUNA_OUTPUT`, więc jego powierzchnia trafiała na pierwsze wyjście i na
+# dodatkowych ekranach nie było ani ikon, ani menu po prawym przycisku. Teraz
+# każda instancja dostaje własne wyjście.
 if command -v luna-desktop >/dev/null 2>&1; then
-    # Jedna instancja — ikony mają być tylko na jednym pulpicie. Uruchamianie
-    # kopii na każdym monitorze dublowałoby te same pliki na wszystkich ekranach.
-    ts "uruchamiam luna-desktop"
-    luna-desktop >/dev/null 2>&1 &
+    ts "uruchamiam luna-desktop x$output_count (pulpit na każdym monitorze)"
+    i=0
+    while [ "$i" -lt "$output_count" ]; do
+        LUNA_OUTPUT="$i" luna-desktop >/dev/null 2>&1 &
+        i=$((i + 1))
+    done
 else
     ts "brak luna-desktop w PATH"
 fi

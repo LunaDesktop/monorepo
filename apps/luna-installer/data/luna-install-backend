@@ -162,6 +162,10 @@ fi
 EFI=0
 [ "$FIRMWARE" = uefi ] && EFI=1
 
+# Czy będziemy tworzyć swapfile (a nie używać partycji swap)?
+USE_SWAPFILE=0
+if [ "$SWAP_SIZE" != "0" ] && [ -z "$SWAP_PART" ]; then USE_SWAPFILE=1; fi
+
 LIVE_ROOT=${LUNA_LIVE_ROOT:-}
 if [ -z "$LIVE_ROOT" ]; then
     for candidate in /run/live/rootfs /lib/live/mount/rootfs /run/initramfs/live/rootfs /live/rootfs; do
@@ -293,7 +297,7 @@ set_password() {
 cleanup() {
     set +e
     sync
-    for dir in sys/firmware/efi/efivars dev/pts dev proc sys run boot/efi boot home; do
+    for dir in sys/firmware/efi/efivars dev/pts dev proc sys run boot/efi boot home swap; do
         if mountpoint -q "$TARGET/$dir" 2>/dev/null; then
             umount -R "$TARGET/$dir" 2>/dev/null || umount -l "$TARGET/$dir" 2>/dev/null || true
         fi
@@ -439,12 +443,21 @@ TARGET_MOUNTED=1
 if [ "$FILESYSTEM" = btrfs ]; then
     btrfs subvolume create "$TARGET/@" >/dev/null
     btrfs subvolume create "$TARGET/@home" >/dev/null
+    if [ "$USE_SWAPFILE" = "1" ]; then
+        # Osobny subwolumen na swapfile: snapshot @ go nie obejmuje, więc
+        # btrfs nie zwróci ETXTBSY („Text file busy”) przy migawce pag.
+        btrfs subvolume create "$TARGET/@swap" >/dev/null
+    fi
     btrfs subvolume set-default "$TARGET/@" >/dev/null \
         || die "cannot set @ as the default btrfs subvolume"
     umount "$TARGET"
     mount -o "subvol=@,compress=zstd:1,noatime" "$ROOT_DEV" "$TARGET"
     mkdir -p "$TARGET/home"
     mount -o "subvol=@home,compress=zstd:1,noatime" "$ROOT_DEV" "$TARGET/home"
+    if [ "$USE_SWAPFILE" = "1" ]; then
+        mkdir -p "$TARGET/swap"
+        mount -o "subvol=@swap,compress=zstd:1,noatime" "$ROOT_DEV" "$TARGET/swap"
+    fi
 fi
 if [ -n "$BOOT_PART" ]; then
     wipe_signatures "$BOOT_PART"
@@ -479,8 +492,15 @@ step "Copying the live system (this can take a while)"
 rsync -aHAX --one-file-system \
     --exclude=/proc --exclude=/sys --exclude=/dev --exclude=/run \
     --exclude=/tmp --exclude=/mnt --exclude=/media --exclude=/lost+found \
-    --exclude=/var/tmp/* --exclude=/swapfile \
+    --exclude=/home/* --exclude=/root/* \
+    --exclude=/var/tmp/* --exclude=/swapfile --exclude=/swap \
+    --exclude=/.pag_snapshots --exclude=/.deployments --exclude=/.pag_staging \
+    --exclude=/etc/luna/live --exclude=/etc/luna/iso-info.json \
     "$LIVE_ROOT"/ "$TARGET"/
+
+# Obraz live nie może zostawić markera live w zainstalowanym systemie — inaczej
+# luna-welcome i instalator dalej uważają go za sesję live.
+rm -f "$TARGET/etc/luna/live" "$TARGET/etc/luna/iso-info.json"
 
 progress 60
 step "Preparing the new system"
@@ -498,6 +518,9 @@ ROOT_UUID=$(blkid -c /dev/null -s UUID -o value "$ROOT_DEV")
     if [ "$FILESYSTEM" = btrfs ]; then
         printf 'UUID=%s / btrfs defaults,noatime,compress=zstd:1,subvol=@ 0 1\n' "$ROOT_UUID"
         printf 'UUID=%s /home btrfs defaults,noatime,compress=zstd:1,subvol=@home 0 2\n' "$ROOT_UUID"
+        if [ "$USE_SWAPFILE" = "1" ]; then
+            printf 'UUID=%s /swap btrfs defaults,noatime,compress=zstd:1,subvol=@swap 0 2\n' "$ROOT_UUID"
+        fi
     else
         printf 'UUID=%s / %s defaults 0 1\n' "$ROOT_UUID" "$FILESYSTEM"
     fi
@@ -520,18 +543,22 @@ if [ "$ENCRYPT" = "yes" ]; then
     printf '%s UUID=%s none luks,discard\n' "$MAPPER" "$LUKS_UUID" > "$TARGET/etc/crypttab"
 fi
 
-if [ "$SWAP_SIZE" != "0" ] && [ -z "$SWAP_PART" ]; then
+if [ "$USE_SWAPFILE" = "1" ]; then
     step "Creating ${SWAP_SIZE} GiB swap file"
+    SWAPFILE_PATH="$TARGET/swapfile"
+    if [ "$FILESYSTEM" = btrfs ]; then
+        SWAPFILE_PATH="$TARGET/swap/swapfile"
+    fi
     if [ "$FILESYSTEM" = btrfs ] && command -v btrfs >/dev/null 2>&1; then
-        btrfs filesystem mkswapfile --size "${SWAP_SIZE}g" "$TARGET/swapfile" >/dev/null
+        btrfs filesystem mkswapfile --size "${SWAP_SIZE}g" "$SWAPFILE_PATH" >/dev/null
     else
-        if ! fallocate -l "${SWAP_SIZE}G" "$TARGET/swapfile" 2>/dev/null; then
-            dd if=/dev/zero of="$TARGET/swapfile" bs=1M count=$((SWAP_SIZE * 1024)) status=none
+        if ! fallocate -l "${SWAP_SIZE}G" "$SWAPFILE_PATH" 2>/dev/null; then
+            dd if=/dev/zero of="$SWAPFILE_PATH" bs=1M count=$((SWAP_SIZE * 1024)) status=none
         fi
     fi
-    chmod 600 "$TARGET/swapfile"
-    mkswap "$TARGET/swapfile" >/dev/null
-    printf '/swapfile none swap sw 0 0\n' >> "$TARGET/etc/fstab"
+    chmod 600 "$SWAPFILE_PATH"
+    mkswap "$SWAPFILE_PATH" >/dev/null
+    printf '%s none swap sw 0 0\n' "${SWAPFILE_PATH#"$TARGET"}" >> "$TARGET/etc/fstab"
 fi
 
 mkdir -p "$TARGET/usr/share/zoneinfo"
@@ -580,9 +607,27 @@ mount -t proc proc "$TARGET/proc" || die "cannot mount /proc in $TARGET"
 mount -t sysfs sys "$TARGET/sys" || die "cannot mount /sys in $TARGET"
 mount --bind /run "$TARGET/run" || die "cannot bind-mount /run into $TARGET"
 
+# efivars musi być widoczne w chroot, inaczej grub-install/efibootmgr nie
+# zapisze wpisu NVRAM. --removable i tak tworzy awaryjny BOOTX64.EFI, ale
+# montujemy efivars zawsze, gdy firmware go udostępnia.
+if [ -d /sys/firmware/efi/efivars ]; then
+    mkdir -p "$TARGET/sys/firmware/efi/efivars"
+    mount --bind /sys/firmware/efi/efivars "$TARGET/sys/firmware/efi/efivars" \
+        || die "cannot bind-mount efivars into $TARGET"
+fi
+
+# Przed wejściem w chroot upewnij się, że system docelowy jest kompletny:
+# @, @home (btrfs) oraz partycja EFI muszą być podmontowane.
+mountpoint -q "$TARGET" || die "$TARGET is not mounted"
 if [ "$FILESYSTEM" = btrfs ]; then
-    mkdir -p "$TARGET/home"
+    mountpoint -q "$TARGET/home" || die "btrfs @home is not mounted at $TARGET/home"
     btrfs subvolume list "$TARGET" >/dev/null 2>&1 || true
+else
+    mkdir -p "$TARGET/home"
+fi
+if [ "$EFI" = "1" ]; then
+    mountpoint -q "$TARGET/boot/efi" \
+        || die "EFI partition is not mounted at $TARGET/boot/efi"
 fi
 
 USER_GROUPS=""
@@ -595,6 +640,13 @@ SHELL_BIN=/bin/sh
 if [ -x "$TARGET/bin/zsh" ]; then SHELL_BIN=/bin/zsh; elif [ -x "$TARGET/bin/bash" ]; then SHELL_BIN=/bin/bash; fi
 
 step "Creating user $USERNAME"
+# useradd próbuje utworzyć plik skrzynki /var/mail/$USER. Jeśli katalog
+# nadrzędny nie istnieje, kończy się to błędem "No such file or directory".
+mkdir -p "$TARGET/var/mail"
+if [ -d "$TARGET/var/spool" ] && [ ! -e "$TARGET/var/spool/mail" ] \
+        && [ ! -L "$TARGET/var/spool/mail" ]; then
+    mkdir -p "$TARGET/var/spool/mail"
+fi
 if [ -n "$USER_GROUPS" ]; then
     chroot "$TARGET" useradd -m -s "$SHELL_BIN" -G "$USER_GROUPS" -c "$FULL_NAME" "$USERNAME"
 else
@@ -713,8 +765,10 @@ if [ "$BOOTLOADER" = "grub" ]; then
         step "Installing GRUB (UEFI)"
         chroot "$TARGET" sh -c 'command -v grub-install' >/dev/null 2>&1 \
             || die "grub-install is missing in the live system"
+        # --removable zapisuje także /boot/efi/EFI/BOOT/BOOTX64.EFI, więc
+        # system wystartuje nawet gdy wpis NVRAM (efibootmgr) się nie zapisze.
         chroot "$TARGET" grub-install --target=x86_64-efi \
-            --efi-directory=/boot/efi --bootloader-id=Luna --recheck
+            --efi-directory=/boot/efi --bootloader-id=PaganOS --recheck --removable
         if [ "$ENCRYPT" = "yes" ]; then
             [ -n "$LUKS_UUID" ] || LUKS_UUID=$(cryptsetup luksUUID "$ROOT_PART")
             CMDLINE="cryptdevice=UUID=$LUKS_UUID:$MAPPER root=/dev/mapper/$MAPPER"

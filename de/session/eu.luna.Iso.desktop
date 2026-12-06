@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Name=Create Luna ISO
+Name[pl]=Utwórz ISO Luny
+Name[de]=Luna-ISO erstellen
+Comment=Build a custom Linux distribution ISO based on PaganOS
+Comment[pl]=Zbuduj własne ISO dystrybucji Linux opartej na PaganOS
+Comment[de]=Erstelle ein eigenes Linux-Distributions-ISO auf PaganOS-Basis
+Exec=luna-iso
+Icon=application-x-cd-image
+Terminal=false
+Categories=System;Utility;
+Keywords=iso;distro;distribution;remaster;live;
+Keywords[pl]=iso;dystrybucja;remaster;live;obraz;
+Keywords[de]=ISO;Distribution;Remaster;Live;Abbild;

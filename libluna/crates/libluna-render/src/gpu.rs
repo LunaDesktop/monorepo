@@ -619,7 +619,7 @@ struct ShapeProgram {
     color: Glint,
     mode: Glint,
     radius: Glint,
-    width: Glint,
+    border: Glint,
     line: Glint,
     clip: Glint,
     round: Glint,
@@ -703,8 +703,9 @@ void main() {
         // Odcinek z zaokrąglonymi końcami: radius = połowa grubości.
         d = sd_segment(local, line.xy, line.zw) - radius;
     } else {
-        // Okrąg: rect.xy = środek, radius = promień (mode 3/4).
-        float dd = length(local - rect.xy) - radius;
+        // Okrąg: środek quada to środek okręgu (mode 3/4).
+        vec2 cc = rect.xy + rect.zw * 0.5;
+        float dd = length(local - cc) - radius;
         if (mode == 3) {
             d = dd;
         } else {
@@ -1282,7 +1283,7 @@ impl GpuRenderer {
             );
             (self.gl.uniform_1i)(p.mode, mode);
             (self.gl.uniform_1f)(p.radius, radius as f32);
-            (self.gl.uniform_1f)(p.width, border as f32);
+            (self.gl.uniform_1f)(p.border, border as f32);
             (self.gl.uniform_4f)(p.line, line[0], line[1], line[2], line[3]);
             (self.gl.uniform_4f)(
                 p.clip,
@@ -1671,8 +1672,17 @@ impl GpuRenderer {
                 continue;
             };
             if g.tw > 0 && g.th > 0 {
-                let x = pen + f64::from(g.xmin);
-                let y = baseline - f64::from(g.th as i32 + g.ymin);
+                // Glify muszą trafić na całkowite piksele: atlas jest filtrowany
+                // liniowo, a pozycja ułamkowa próbkuje go między tekselami i rozmywa
+                // napisy. `pen` dalej akumuluje dokładne `advance`, więc odstępy
+                // pozostają wierne, a bitmapa ląduje 1:1.
+                //
+                // Glyphs must land on whole pixels: the atlas is filtered linearly,
+                // so a fractional position samples between texels and blurs the
+                // text. `pen` still accumulates the exact `advance`, keeping the
+                // spacing faithful while the bitmap maps 1:1.
+                let x = (pen + f64::from(g.xmin)).round();
+                let y = (baseline - f64::from(g.th as i32 + g.ymin)).round();
                 let rect = Rect::from_xywh(x, y, f64::from(g.tw), f64::from(g.th));
                 self.draw_glyph(g, rect, color, clip, round);
             }
@@ -2213,13 +2223,21 @@ impl Renderer for GpuRenderer {
                 } => {
                     self.flush_run(&mut run, &mut run_bounds, k, &clip_stack);
                     let (clip, round) = clip_for(&clip_stack, screen);
-                    let r = radius * k;
+                    // SDF rysuje obwódkę wewnątrz podanego promienia, więc quad
+                    // obejmuje promień ścieżki powiększony o pół grubości (jak
+                    // `StrokeRoundedRect`).
+                    //
+                    // The SDF draws the band inside the given radius, so the quad
+                    // spans the path radius plus half the stroke, like
+                    // `StrokeRoundedRect`.
+                    let half = width * k * 0.5;
+                    let outer = radius * k + half;
                     let c = Point::new(center.x * k, center.y * k);
                     self.draw_shape(
-                        Rect::from_xywh(c.x - r, c.y - r, 2.0 * r, 2.0 * r),
+                        Rect::from_xywh(c.x - outer, c.y - outer, 2.0 * outer, 2.0 * outer),
                         *color,
                         4,
-                        r,
+                        outer,
                         width * k,
                         clip,
                         round,
@@ -2662,7 +2680,9 @@ impl ShapeProgram {
                 color: (gl.get_uniform_location)(id, b"color\0".as_ptr() as *const Glchar),
                 mode: (gl.get_uniform_location)(id, b"mode\0".as_ptr() as *const Glchar),
                 radius: (gl.get_uniform_location)(id, b"radius\0".as_ptr() as *const Glchar),
-                width: (gl.get_uniform_location)(id, b"width\0".as_ptr() as *const Glchar),
+                // Shader deklaruje `border` (grubość obrysu), nie `width`.
+                // The shader declares `border` (stroke width), not `width`.
+                border: (gl.get_uniform_location)(id, b"border\0".as_ptr() as *const Glchar),
                 line: (gl.get_uniform_location)(id, b"line\0".as_ptr() as *const Glchar),
                 clip: (gl.get_uniform_location)(id, b"clip\0".as_ptr() as *const Glchar),
                 round: (gl.get_uniform_location)(id, b"round\0".as_ptr() as *const Glchar),
@@ -3004,6 +3024,53 @@ mod tests {
         gpu.draw_damage(&second, 1.0, Color::BLACK, Some(Rect::ZERO));
         assert_eq!(pixel(&gpu, 8, 8), (0xff, 0x00, 0x00));
         assert_eq!(gpu.last_readback(), Some(Rect::ZERO));
+    }
+
+    /// Obrys i okrąg muszą mieć właściwą grubość i środek. Regresja: uniform
+    /// `border` nie był w ogóle wiązany (obrys miał zerową grubość), a okrąg
+    /// liczono względem lewego-górnego rogu quada zamiast jego środka.
+    ///
+    /// Stoke width and circle centre must be correct. Regression: the `border`
+    /// uniform was never bound (zero-width strokes) and the circle was placed
+    /// relative to the quad's top-left corner instead of its centre.
+    #[test]
+    fn stroke_shapes_use_border_and_center() {
+        if !available() {
+            eprintln!("pominięto: brak EGL/GPU");
+            return;
+        }
+        let mut gpu = match GpuRenderer::new(64, 64) {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("pominięto: {e}");
+                return;
+            }
+        };
+        let red = Color::from_rgba8(0xff, 0x00, 0x00, 0xff);
+
+        // Prostokąt 20×20 od (10,10), obrys 4 px: lewa krawędź zajmuje x ∈ [8,12].
+        let mut scene = Scene::new();
+        scene.stroke_rounded_rect(Rect::from_xywh(10.0, 10.0, 20.0, 20.0), 2.0, 4.0, red);
+        gpu.draw(&scene, 1.0, Color::BLACK);
+        assert_eq!(pixel(&gpu, 10, 20), (0xff, 0x00, 0x00), "obrys ma grubość");
+        assert_eq!(pixel(&gpu, 16, 20), (0, 0, 0), "wnętrze bez wypełnienia");
+        assert_eq!(pixel(&gpu, 6, 20), (0, 0, 0), "poza obrysem");
+
+        // Okrąg o środku (32,32), r=12, obrys 4 px: pierścień w odległości 10–14.
+        let mut scene = Scene::new();
+        scene.stroke_circle(Point::new(32.0, 32.0), 12.0, 4.0, red);
+        gpu.draw(&scene, 1.0, Color::BLACK);
+        assert_eq!(
+            pixel(&gpu, 20, 32),
+            (0xff, 0x00, 0x00),
+            "lewa strona okręgu"
+        );
+        assert_eq!(
+            pixel(&gpu, 44, 32),
+            (0xff, 0x00, 0x00),
+            "prawa strona okręgu"
+        );
+        assert_eq!(pixel(&gpu, 32, 32), (0, 0, 0), "środek okręgu pusty");
     }
 
     /// Tekst musi iść z atlasu glifów (bez warstwy CPU) i być widoczny także

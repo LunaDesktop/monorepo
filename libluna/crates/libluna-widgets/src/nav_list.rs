@@ -5,9 +5,31 @@
 
 use libluna_core::style::weight;
 use libluna_core::{IconTheme, Point, Rect, Theme};
+use libluna_render::TextEngine;
 
 use crate::ctx::PaintCtx;
 use crate::icon::{paint_icon, paint_icon_themed, IconName};
+
+/// Skraca etykietę do `max_w` z wielokropkiem, z zachowaniem grubości pisma.
+///
+/// Shortens a label to `max_w` with an ellipsis, keeping the font weight.
+fn ellipsize_label(text: &str, max_w: f64, size: f64, weight: u16, engine: &TextEngine) -> String {
+    if max_w <= 0.0 || engine.measure(text, size, weight).width <= max_w {
+        return text.to_owned();
+    }
+    let dots_w = engine.measure("…", size, weight).width;
+    let mut out = String::new();
+    for ch in text.chars() {
+        let mut probe = out.clone();
+        probe.push(ch);
+        if engine.measure(&probe, size, weight).width + dots_w > max_w {
+            break;
+        }
+        out = probe;
+    }
+    out.push('…');
+    out
+}
 
 /// Element menu nawigacji.
 #[derive(Debug, Clone)]
@@ -207,7 +229,14 @@ impl NavList {
                     } else {
                         weight::NORMAL
                     };
-                    ctx.label_left(label_x, item.center().y, label, body, weight, fg);
+                    // Sidebar labels used to be clipped mid-glyph ("bezpieczeństw");
+                    // ellipsize them so long translations stay readable.
+                    //
+                    // Etykiety boczne ucinały się w środku literału
+                    // („bezpieczeństw”); dodajemy wielokropek.
+                    let avail = (item.right() - label_x - 6.0).max(0.0);
+                    let label = ellipsize_label(label, avail, body, weight, ctx.text);
+                    ctx.label_left(label_x, item.center().y, &label, body, weight, fg);
                 }
             }
         }

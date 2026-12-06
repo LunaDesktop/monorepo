@@ -19,6 +19,8 @@ zbudować, przetestować i wydać niezależnie od reszty środowiska.
 | `apps/luna-clock/` | `luna-clock` | libluna | czas: zegar, minutnik, stoper i kalendarz |
 | `apps/luna-calculator/` | `luna-calculator` | libluna | kalkulator standardowy i naukowy |
 | `apps/luna-store/` | `luna-store` | libluna | sklep i aktualizacje (pacman/pag/apt/dnf/emerge/Flatpak) |
+| `apps/luna-installer/` | `luna-installer` | libluna | instalator systemu z obrazu live (backend pkexec) |
+| `apps/luna-iso/` | `luna-iso` | libluna | kreator własnej dystrybucji / live ISO z luna-installer |
 | `apps/luna-terminal/` | `luna-terminal` | libluna | terminal |
 
 `de/` nie jest pakietem Cargo — to wspólna **integracja sesji** (launcher,

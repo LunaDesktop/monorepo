@@ -20,6 +20,10 @@ pub struct SoftwareRenderer {
     pixmap: Pixmap,
     text: TextEngine,
     paths: PathCache,
+    /// Whether the text engine uses the monospace face (terminal/editor).
+    ///
+    /// Czy silnik tekstu używa fontu o stałej szerokości (terminal/edytor).
+    mono: bool,
 }
 
 impl SoftwareRenderer {
@@ -29,6 +33,7 @@ impl SoftwareRenderer {
             pixmap: Pixmap::new(width.max(1), height.max(1)).expect("buffer allocation"),
             text: TextEngine::system(),
             paths: PathCache::new(),
+            mono: false,
         }
     }
 
@@ -38,6 +43,7 @@ impl SoftwareRenderer {
             pixmap: Pixmap::new(width.max(1), height.max(1)).expect("buffer allocation"),
             text: TextEngine::mono(),
             paths: PathCache::new(),
+            mono: true,
         }
     }
 
@@ -68,6 +74,15 @@ impl SoftwareRenderer {
 
     pub fn text_engine(&self) -> &TextEngine {
         &self.text
+    }
+
+    /// Przeładowuje czcionkę z `font.conf` (bez restartu aplikacji).
+    pub fn reload_fonts(&mut self) {
+        self.text = if self.mono {
+            TextEngine::mono()
+        } else {
+            TextEngine::system()
+        };
     }
 
     /// Mierzy tekst w pikselach logicznych.
@@ -390,6 +405,10 @@ impl crate::Renderer for SoftwareRenderer {
 
     fn text_engine(&self) -> &TextEngine {
         SoftwareRenderer::text_engine(self)
+    }
+
+    fn reload_fonts(&mut self) {
+        SoftwareRenderer::reload_fonts(self);
     }
 }
 

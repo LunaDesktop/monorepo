@@ -8,6 +8,8 @@
 #   bin/luna-store (sklep: pacman/pag/apt/dnf/emerge/Flatpak + aktualizacje)
 #   bin/luna-welcome (powitanie, nowości, skrót do instalatora na live ISO)
 #   bin/luna-installer (kreator instalacji systemu Luna z obrazu live)
+#   bin/luna-iso (kreator własnej dystrybucji / live ISO z luna-installer)
+#   libexec/luna/luna-iso-backend (backend budowy ISO, pkexec)
 #   libexec/luna/luna-install-backend (referencyjny backend instalacji, pkexec)
 #   bin/luna-eq, lib/luna/libluna-eq.so (korektor graficzny: CLI + wtyczka LADSPA)
 #   bin/luna-accounts (pomocnik roota: dodawanie kont i zmiana haseł przez sudo)
@@ -96,7 +98,7 @@ Użycie: $prog [opcje]
   --user           instalacja bez roota do ~/.local (bin, share, aplikacje)
   --only NAME      tylko jeden komponent: base, selene, luna, greeter,
                    demo, settings, files, media, clock, calculator, store,
-                   welcome, installer, editor, terminal, icons
+                   welcome, installer, editor, terminal, icons, iso
   --with-demo      doinstaluj demo/galerię widgetów (luna-demo, luna-gallery,
                    luna-showcase). Domyślnie pomijane — to narzędzie dla
                    deweloperów, nie część pulpitu dla zwykłego użytkownika.
@@ -128,8 +130,8 @@ while [ $# -gt 0 ]; do
 done
 
 case "$only" in
-    ""|base|selene|luna|greeter|demo|settings|files|media|clock|calculator|store|welcome|installer|editor|terminal|icons) ;;
-    *) echo "nieznany komponent: $only (dozwolone: base, selene, luna, greeter, demo, settings, files, media, clock, calculator, store, welcome, installer, editor, terminal, icons)" >&2; exit 2 ;;
+    ""|base|selene|luna|greeter|demo|settings|files|media|clock|calculator|store|welcome|installer|editor|terminal|icons|iso) ;;
+    *) echo "nieznany komponent: $only (dozwolone: base, selene, luna, greeter, demo, settings, files, media, clock, calculator, store, welcome, installer, editor, terminal, icons, iso)" >&2; exit 2 ;;
 esac
 
 # `--only demo` jest równoważne `--with-demo` (wybór komponentu to jawna zgoda).
@@ -296,6 +298,12 @@ files() {
         emit "installer" "$root/de/session/eu.luna.Installer.desktop" "$dest/share/applications/eu.luna.Installer.desktop" "644"
         emit "installer" "$root/apps/luna-installer/data/luna-install-backend" "$dest/libexec/luna/luna-install-backend" "755"
     fi
+    # Kreator własnej dystrybucji (live ISO) + backend (pkexec).
+    if [ "$all" = "all" ] || [ -f "$lib/luna-iso" ]; then
+        emit "iso" "$lib/luna-iso" "$dest/bin/luna-iso" "755"
+        emit "iso" "$root/de/session/eu.luna.Iso.desktop" "$dest/share/applications/eu.luna.Iso.desktop" "644"
+        emit "iso" "$root/apps/luna-iso/data/luna-iso-backend" "$dest/libexec/luna/luna-iso-backend" "755"
+    fi
     emit "base"     "$root/de/session/luna-session" "$dest/bin/luna-session" "755"
     # Target sesji systemd: wciąga `graphical-session.target` zależnością
     # (`RefuseManualStart=yes` blokuje ręczny start). Usługi portali mają
@@ -417,6 +425,7 @@ EOF
             store)    build_dir "$root/apps/luna-store" ;;
             welcome)  build_dir "$root/apps/luna-welcome" ;;
             installer) build_dir "$root/apps/luna-installer" ;;
+            iso)      build_dir "$root/apps/luna-iso" ;;
             editor)   build_dir "$root/apps/luna-editor" ;;
             terminal) build_dir "$root/apps/luna-terminal" ;;
             base)     : ;;
@@ -429,7 +438,7 @@ EOF
         build_component "$only"
     else
         # Demo pomijamy domyślnie — buduje je dopiero `--with-demo`.
-        for c in selene luna greeter settings files media clock calculator store welcome installer editor terminal; do
+        for c in selene luna greeter settings files media clock calculator store welcome installer iso editor terminal; do
             build_component "$c"
         done
         if [ "$with_demo" = 1 ]; then
@@ -473,7 +482,7 @@ if [ -f "$lib/selene" ]; then
     # sprawdzamy `luna-shell`, żeby nie zgłaszać fałszywych alarmów o keyring/lock/polkit.
     check_stale "$lib/luna-shell" "$root/luna/src"
     check_stale "$lib/luna-greeter" "$root/luna-greeter/src"
-    for app in files media settings store editor terminal clock calculator welcome installer; do
+    for app in files media settings store editor terminal clock calculator welcome installer iso; do
         check_stale "$lib/luna-$app" "$root/apps/luna-$app/src"
     done
     if [ "$with_demo" = 1 ]; then
@@ -709,7 +718,7 @@ if [ "$destdir" = "" ] && [ "$(id -u)" -eq 0 ]; then
     fi
 fi
 
-managed_bins="selene luna-shell luna-desktop luna-lock luna-keyring luna-polkit luna-eq luna-accounts luna-security luna-greeter luna-greeter-config luna-demo luna-settings luna-files luna-media luna-clock luna-calculator luna-store luna-welcome luna-installer luna-editor luna-terminal luna-session luna-session-gpu"
+managed_bins="selene luna-shell luna-desktop luna-lock luna-keyring luna-polkit luna-eq luna-accounts luna-security luna-greeter luna-greeter-config luna-demo luna-settings luna-files luna-media luna-clock luna-calculator luna-store luna-welcome luna-installer luna-iso luna-editor luna-terminal luna-session luna-session-gpu"
 
 # ── Inne kopie naszych binarek w PATH ────────────────────────────────────────
 # Typowa pułapka: w /usr/bin leży stary `selene` z poprzedniej instalacji,

@@ -103,6 +103,26 @@ pub fn decode_png(bytes: &[u8]) -> Option<ImageData> {
     ))
 }
 
+/// Encodes straight RGBA8 bytes as a PNG.
+///
+/// The compositor captures an opaque framebuffer, so the alpha channel is
+/// usually 255 and `tiny-skia`'s premultiplied storage is identical to straight
+/// RGBA. Returns `None` when the buffer length does not match the dimensions.
+///
+/// Koduje proste bajty RGBA8 jako PNG. Kompozytor przechwytuje nieprzezroczysty
+/// framebuffer, więc kanał alfa to zwykle 255, a premnożone buforowanie
+/// `tiny-skia` jest wtedy identyczne ze zwykłym RGBA. Zwraca `None`, gdy długość
+/// bufora nie pasuje do wymiarów.
+pub fn encode_png_rgba(rgba: &[u8], width: u32, height: u32) -> Option<Vec<u8>> {
+    let expected = width as usize * height as usize * 4;
+    if width == 0 || height == 0 || rgba.len() != expected {
+        return None;
+    }
+    let mut pixmap = Pixmap::new(width, height)?;
+    pixmap.data_mut().copy_from_slice(rgba);
+    pixmap.encode_png().ok()
+}
+
 /// Skaluje obraz tak, by **pokrył** `w`×`h`: zachowuje proporcje, przycina nadmiar
 /// i centruje. Wynik ma dokładnie `w`×`h`, więc nadaje się do blitu 1:1.
 pub fn cover(src: &ImageData, w: u32, h: u32) -> ImageData {
@@ -164,6 +184,16 @@ mod tests {
         assert_eq!((img.width, img.height), (3, 5));
         // Niepoprawne dane → `None` (nie panikujemy).
         assert!(decode_png(b"to nie jest png").is_none());
+    }
+
+    #[test]
+    fn encode_rgba_png_roundtrip() {
+        let rgba = vec![0x40u8; 4 * 2 * 4];
+        let png = encode_png_rgba(&rgba, 4, 2).expect("encode");
+        let img = decode_png(&png).expect("decode");
+        assert_eq!((img.width, img.height), (4, 2));
+        // Zły rozmiar bufora nie może panikować.
+        assert!(encode_png_rgba(&rgba, 5, 2).is_none());
     }
 
     #[test]

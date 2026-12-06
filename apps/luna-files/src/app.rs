@@ -676,6 +676,23 @@ impl App {
     /// Okno pojawia się, gdy typ pliku jest nierozpoznany (np. `application/octet-stream`)
     /// albo system nie ma dla niego domyślnej aplikacji.
     pub fn open_file(&mut self, path: &Path) {
+        // Najpierw uruchamiamy domyślną aplikację sami. `xdg-open` wykrywa typ
+        // przez `xdg-mime query filetype`, które wymaga narzędzia `file`; bez
+        // niego gubi typ i ignoruje skojarzenia (otwiera „byle czym”).
+        //
+        // Launch the default app ourselves first. `xdg-open` resolves the type
+        // through `xdg-mime query filetype`, which needs the `file` tool; without
+        // it the type is lost and associations are ignored.
+        if let Some(app) = crate::open_with::default_app(path) {
+            if crate::open_with::launch(&app, path).is_ok() {
+                return;
+            }
+            // Skojarzenie istnieje, ale nie da się go uruchomić — pokaż wybór.
+            self.show_open_with(path.to_path_buf());
+            return;
+        }
+        // Wpis domyślny spoza naszych katalogów (np. eksport Flatpaka) zostawiamy
+        // `xdg-open`; wszystko inne trafia do „Otwórz za pomocą”.
         if crate::open_with::recognized_default(path).is_some()
             && crate::open_with::open_default(path).is_ok()
         {

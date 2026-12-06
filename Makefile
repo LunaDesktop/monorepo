@@ -14,6 +14,7 @@
 #   make install-store-user # sklep bez roota w ~/.local
 #   make install-welcome    # tylko powitanie
 #   make install-installer  # tylko instalator systemu
+#   make install-iso        # tylko kreator własnych dystrybucji (live ISO)
 #
 # Wspólny target/ sprawia, że `scripts/install.sh` widzi binarki z każdego
 # workspace'u; można go nadpisać: `make CARGO_TARGET_DIR=/tmp/t build`.
@@ -23,7 +24,7 @@ ROOT := $(CURDIR)
 CARGO_TARGET_DIR ?= $(ROOT)/target
 export CARGO_TARGET_DIR
 
-.PHONY: all build check test test-doc smoke smoke-x11 bench-render bench-gpu lock install install-terminal install-store install-store-user install-welcome install-installer icons icons-png clean fmt \
+.PHONY: all build check test test-doc smoke smoke-x11 bench-render bench-gpu lock install install-terminal install-store install-store-user install-welcome install-installer install-iso icons icons-png clean fmt \
 	web-assets web-api web-docs
 
 all: build
@@ -72,6 +73,9 @@ install-welcome:
 
 install-installer:
 	./scripts/install.sh --only installer
+
+install-iso:
+	./scripts/install.sh --only iso
 
 # Pastelowy pakiet freedesktop: PNG 16–512 px + skalowalne SVG z tego samego kodu.
 icons:

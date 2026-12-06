@@ -884,6 +884,8 @@ where
         render: Box::new(render),
         pending_events: Vec::new(),
         needs_redraw: true,
+        force_present: false,
+        motion_present: false,
         actions: WindowActions::default(),
         frame_requested: false,
         frame_deadline: None,
@@ -901,6 +903,8 @@ where
         last_tick: Instant::now(),
         last_present: Instant::now() - Duration::from_millis(100),
         maximized: false,
+        window_app_id: config.app_id.clone(),
+        window_title: config.title.clone(),
         wake,
         escape_to_exit: config.escape_to_exit,
     };
@@ -1043,6 +1047,21 @@ struct App {
     render: Box<RenderFn>,
     pending_events: Vec<Event>,
     needs_redraw: bool,
+    /// A pointer enter/leave must reach the screen even on layer surfaces where
+    /// plain motion is throttled; otherwise a hover preview could stay visible.
+    ///
+    /// Wejście/wyjście kursora musi trafić na ekran także na powierzchniach
+    /// warstwowych, gdzie zwykły ruch jest dławiony — inaczej podgląd hover
+    /// mógłby zostać na ekranie.
+    force_present: bool,
+    /// A motion event requested a frame while motion redraw was enabled. That
+    /// frame must be presented even if the callback disables motion redraw while
+    /// rendering it (e.g. the pointer just left the hovered element).
+    ///
+    /// Zdarzenie ruchu zażądało klatki przy włączonym odświeżaniu na ruch. Taką
+    /// klatkę trzeba wysłać, nawet jeśli callback wyłączy odświeżanie w trakcie
+    /// rysowania (np. kursor właśnie zjechał z elementu).
+    motion_present: bool,
     actions: WindowActions,
     /// Aplikacja poprosiła o kolejną klatkę (animacja w toku).
     frame_requested: bool,
@@ -1067,6 +1086,11 @@ struct App {
     /// Kiedy ostatnio wysłaliśmy bufor (limit klatek na ruch kursora).
     last_present: Instant,
     maximized: bool,
+    /// Last window app id and title — used by the minimize fallback.
+    ///
+    /// Ostatni `app_id` i tytuł okna — używane przez fallback minimalizacji.
+    window_app_id: String,
+    window_title: String,
     /// Uchwyt wybudzania pętli (np. z wątku D‑Bus).
     wake: WakeHandle,
     /// Czy `Escape` zamyka aplikację (patrz [`AppConfig::escape_to_exit`]).
@@ -1095,6 +1119,29 @@ impl Target {
     }
 }
 
+/// Asks Selene to minimize this window over its control socket.
+///
+/// `xdg_toplevel.set_minimized` is version 7, but Selene advertises 6, so a
+/// client-side decoration's minimize button uses this fallback instead. The
+/// compositor finds the window by app id + title and hides it.
+///
+/// Prosi Selene o minimalizację tego okna przez gniazdo sterowania. Przycisk
+/// minimalizacji w dekoracjach klienta używa tego fallbacku, bo Selene ogłasza
+/// xdg-shell 6 (bez `set_minimized` z wersji 7).
+fn luna_control_minimize(app_id: &str, title: &str) {
+    use std::io::Write;
+    let Ok(runtime) = std::env::var("XDG_RUNTIME_DIR") else {
+        return;
+    };
+    let path = std::path::Path::new(&runtime).join("luna-control");
+    let Ok(mut stream) = std::os::unix::net::UnixStream::connect(path) else {
+        return;
+    };
+    let app_id = app_id.replace(['\t', '\n', '\r'], " ");
+    let title = title.replace(['\t', '\n', '\r'], " ");
+    let _ = writeln!(stream, "minimize\t{app_id}\t{title}");
+}
+
 impl App {
     fn queue(&mut self, event: Event) {
         let is_motion = matches!(event, Event::PointerMotion { .. } | Event::PointerLeave);
@@ -1107,6 +1154,9 @@ impl App {
         // 1920x1080 i spadkowi wydajności do 1-5 FPS.
         if !(is_layer && is_motion) || self.motion_redraw {
             self.needs_redraw = true;
+            if is_layer && is_motion {
+                self.motion_present = true;
+            }
         }
     }
 
@@ -1226,7 +1276,15 @@ impl App {
         // Region wejścia ustawiamy **przed** ewentualnym wczesnym powrotem — zmiana
         // regionu (otwarcie/zamknięcie popupu) musi zostać wysłana do kompozytora.
         let input_changed = self.apply_input_region();
-        if is_layer && !self.frame_requested && !self.motion_redraw && motion_only {
+        let force_present = std::mem::take(&mut self.force_present);
+        let motion_present = std::mem::take(&mut self.motion_present);
+        if is_layer
+            && !self.frame_requested
+            && !self.motion_redraw
+            && motion_only
+            && !force_present
+            && !motion_present
+        {
             // Brak żądania nowej klatki i tylko ruchy myszy — nie wysyłaj bufora do
             // kompozytora. Gdy powłoka prosi o odświeżanie na ruch (`motion_redraw`,
             // otwarty launcher/popup), klatkę jednak wysyłamy — inaczej podświetlenie
@@ -1315,10 +1373,22 @@ impl App {
         }
         if let Target::Window(window) = &self.target {
             if let Some(title) = self.actions.title.take() {
+                self.window_title = title.clone();
                 window.set_title(&title);
             }
             if self.actions.minimize {
-                window.set_minimized();
+                // `xdg_toplevel.set_minimized` is version 7, but Selene only
+                // advertises xdg-shell 6. Sending it would be a protocol error,
+                // so ask the compositor over its control socket instead.
+                //
+                // `xdg_toplevel.set_minimized` jest z wersji 7, a Selene
+                // ogłasza xdg-shell 6. Wysłanie go byłoby błędem protokołu,
+                // więc prosimy kompozytor przez gniazdo sterowania.
+                if window.xdg_toplevel().version() >= 7 {
+                    window.set_minimized();
+                } else {
+                    luna_control_minimize(&self.window_app_id, &self.window_title);
+                }
             }
             if self.actions.toggle_maximize {
                 self.maximized = !self.maximized;
@@ -2219,9 +2289,19 @@ impl PointerHandler for App {
                         position,
                         modifiers: self.modifiers,
                     });
+                    // Hover starts here; render even if motion is throttled.
+                    //
+                    // Tu zaczyna się hover; rysuj, nawet gdy ruch jest dławiony.
+                    self.needs_redraw = true;
+                    self.force_present = true;
                 }
                 PointerEventKind::Leave { .. } => {
                     self.queue(Event::PointerLeave);
+                    // Hover must be cleared on screen (e.g. close a task preview).
+                    //
+                    // Hover trzeba wyczyścić na ekranie (np. zamknąć podgląd okna).
+                    self.needs_redraw = true;
+                    self.force_present = true;
                 }
                 PointerEventKind::Motion { .. } => {
                     self.queue(Event::PointerMotion {

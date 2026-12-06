@@ -158,14 +158,39 @@ pub fn is_unknown_mime(mime: &str) -> bool {
     mime.is_empty() || mime == "application/octet-stream"
 }
 
-/// Typ MIME pliku: najpierw `xdg-mime`, potem rozszerzenie.
+/// Typ MIME według GIO (`standard::content-type`).
+///
+/// `xdg-mime query filetype` opiera się na narzędziu `file`/`mimetype`; gdy go
+/// brak, GIO nadal potrafi rozpoznać typ z własnej bazy shared-mime-info.
+///
+/// MIME type reported by GIO. `xdg-mime query filetype` relies on the `file`
+/// or `mimetype` tool; when neither is installed, GIO can still recognise the
+/// type from its own shared-mime-info database.
+fn gio_content_type(path: &Path) -> Option<String> {
+    let file = path.display().to_string();
+    let info = run_capture("gio", &["info", "-a", "standard::content-type", &file])?;
+    info.lines()
+        .find_map(|line| line.strip_prefix("standard::content-type:"))
+        .map(|mime| mime.trim().to_owned())
+        .filter(|mime| !mime.is_empty())
+}
+
+/// Typ MIME pliku: `xdg-mime`, potem GIO, na końcu rozszerzenie.
+///
+/// File MIME type: `xdg-mime`, then GIO, then the extension.
 pub fn file_mime(path: &Path) -> Option<String> {
     let detected = mime_type(path);
-    match detected {
-        Some(mime) if !is_unknown_mime(&mime) => Some(mime),
-        Some(mime) => mime_by_extension(path).map(str::to_owned).or(Some(mime)),
-        None => mime_by_extension(path).map(str::to_owned),
+    if let Some(mime) = detected.as_deref() {
+        if !is_unknown_mime(mime) {
+            return Some(mime.to_owned());
+        }
     }
+    if let Some(mime) = gio_content_type(path) {
+        if !is_unknown_mime(&mime) {
+            return Some(mime);
+        }
+    }
+    mime_by_extension(path).map(str::to_owned).or(detected)
 }
 
 /// Aplikacja domyślna dla typu MIME (`xdg-mime query default`).
@@ -206,6 +231,36 @@ pub fn open_default(path: &Path) -> Result<(), String> {
         .spawn()
         .map(|_| ())
         .map_err(|err| format!("xdg-open: {err}"))
+}
+
+/// Domyślna, uruchamialna aplikacja dla pliku.
+///
+/// Nie korzystamy z `xdg-open`: ono ustala typ przez `xdg-mime`/`file`, a bez
+/// narzędzia `file` gubi typ i ignoruje skojarzenia. Zamiast tego uruchamiamy
+/// wpis `.desktop` bezpośrednio — tak samo jak „Otwórz za pomocą”.
+///
+/// The default, runnable application for a file. `xdg-open` resolves the type
+/// through `xdg-mime`/`file`; without the `file` tool it loses the type and
+/// ignores associations, so we launch the `.desktop` entry directly instead.
+pub fn default_app(path: &Path) -> Option<DesktopApp> {
+    // Typ z GIO/`xdg-mime`, a gdy tam nie ma skojarzenia — także typ po
+    // rozszerzeniu (starsze wpisy `mimeapps.list` mogły używać innego aliasu).
+    //
+    // The detected type, and if it has no association, also the type inferred
+    // from the extension (older `mimeapps.list` entries may use an alias).
+    let mut mimes = Vec::new();
+    if let Some(mime) = file_mime(path).filter(|mime| !is_unknown_mime(mime)) {
+        mimes.push(mime);
+    }
+    if let Some(mime) = mime_by_extension(path) {
+        if !mimes.iter().any(|have| have == mime) {
+            mimes.push(mime.to_owned());
+        }
+    }
+    let id = mimes.iter().find_map(|mime| default_app_id(mime))?;
+    scan_apps()
+        .into_iter()
+        .find(|app| app.desktop_id == id && app.available())
 }
 
 /// Czy plik ma rozpoznany typ i **działającą** domyślną aplikację.

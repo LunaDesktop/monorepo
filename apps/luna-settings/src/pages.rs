@@ -156,9 +156,9 @@ impl Page {
         match self {
             Page::Appearance => IconName::Brightness,
             Page::Login => IconName::User,
-            Page::LockScreen => IconName::Star,
-            Page::Notifications => IconName::Info,
-            Page::Security => IconName::Microphone,
+            Page::LockScreen => IconName::Lock,
+            Page::Notifications => IconName::Bell,
+            Page::Security => IconName::Shield,
             Page::Language => IconName::Globe,
             Page::Workspaces => IconName::Grid,
             Page::Users => IconName::User,
@@ -248,6 +248,8 @@ pub enum Action {
     },
     /// Usuwa zapisaną decyzję dla aplikacji.
     ClearSecurityPolicy(String),
+    /// Włącza/wyłącza systemowy monitor `luna-security` (wymaga hasła administratora).
+    SetSecurityEnabled(bool),
     SetWorkspaceCount(usize),
     EditWorkspaceName(usize),
     /// Włącza/wyłącza przełączanie przestrzeni przez dolne rogi ekranu.
@@ -1092,6 +1094,15 @@ fn security(app: &SettingsApp) -> Vec<Group> {
     }
 
     vec![
+        group(
+            tr("System protection"),
+            vec![row_sub(
+                tr("Privacy monitor"),
+                tr("Monitor and enforce app access to microphone, camera and network"),
+                Control::Switch(app.security_enabled),
+                Action::SetSecurityEnabled(!app.security_enabled),
+            )],
+        ),
         group(tr("Active permissions"), active),
         group(tr("Pending requests"), pending),
         group(tr("Saved decisions"), decisions),
@@ -2818,6 +2829,7 @@ fn shortcuts(app: &SettingsApp) -> Vec<Group> {
             libluna_core::ShortcutAction::Workspace(_) => {
                 tr("Hold Shift while pressing to move the window")
             }
+            libluna_core::ShortcutAction::Overview => tr("Same preview as the top-left corner"),
             _ => tr("Click to record a new combination"),
         };
         rows.push(row_sub(

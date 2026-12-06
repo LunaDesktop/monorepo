@@ -55,8 +55,19 @@ pub struct Picker {
     pub scroll: f64,
 }
 
+/// Cel formularza hasła administratora.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AdminPurpose {
+    /// Zapis ustawień ekranu logowania.
+    Greeter,
+    /// Włączenie/wyłączenie systemowego monitora `luna-security`.
+    SecurityEnabled(bool),
+}
+
 /// Modalny formularz hasła administratora (np. zapis ekranu logowania).
 pub struct AdminPrompt {
+    /// Co ma się stać po autoryzacji.
+    pub purpose: AdminPurpose,
     pub password: PasswordEntry,
     pub error: Option<String>,
     /// Wynik operacji z wątku tła; `None`, gdy nic nie trwa.
@@ -64,10 +75,11 @@ pub struct AdminPrompt {
 }
 
 impl AdminPrompt {
-    pub fn new() -> Self {
+    pub fn new(purpose: AdminPurpose) -> Self {
         let mut password = PasswordEntry::new(tr("Administrator password"));
         password.set_focused(true);
         Self {
+            purpose,
             password,
             error: None,
             pending: None,
@@ -708,6 +720,8 @@ pub struct SettingsApp {
     pub notification_daemon: String,
     /// Migawka `luna-security` (aktywne uprawnienia i oczekujące zgody).
     pub security: luna::security::Snapshot,
+    /// Czy systemowy monitor `luna-security` jest włączony (`/etc/luna/security.enabled`).
+    pub security_enabled: bool,
     /// Zapisane decyzje `~/.config/luna/security.conf`.
     pub security_policy: luna::security::Policy,
     /// Ostatnie wpisy `~/.local/state/luna/security.log`.
@@ -890,6 +904,7 @@ impl SettingsApp {
             info_hover: false,
             notification_daemon: String::new(),
             security: luna::security::load_snapshot(),
+            security_enabled: luna::security::system_enabled(),
             security_policy: luna::security::Policy::load(),
             security_log: luna::security::tail_log(20),
             security_next: std::time::Instant::now(),
@@ -1222,6 +1237,7 @@ impl SettingsApp {
     /// Odświeża migawkę, politykę i dziennik `luna-security`.
     pub fn refresh_security(&mut self) {
         self.security = luna::security::load_snapshot();
+        self.security_enabled = luna::security::system_enabled();
         self.security_policy = luna::security::Policy::load();
         self.security_log = luna::security::tail_log(20);
         self.security_next = std::time::Instant::now() + Duration::from_secs(2);
@@ -2889,6 +2905,7 @@ impl SettingsApp {
                 self.greeter_dirty = true;
             }
             Action::ApplyGreeter => self.apply_greeter(),
+            Action::SetSecurityEnabled(enabled) => self.request_security_toggle(enabled),
             Action::TestNotification => self.test_notification(),
             Action::RefreshSecurity => self.refresh_security(),
             Action::SecurityDecision { id, allow } => match luna::security::decide(&id, allow) {
@@ -3136,7 +3153,33 @@ impl SettingsApp {
         if self.admin.as_ref().is_some_and(AdminPrompt::is_pending) {
             return;
         }
-        self.admin = Some(AdminPrompt::new());
+        self.admin = Some(AdminPrompt::new(AdminPurpose::Greeter));
+    }
+
+    /// Otwiera formularz hasła administratora dla włącznika monitora prywatności.
+    fn request_security_toggle(&mut self, enabled: bool) {
+        // Podgląd/testy: zapis bez autoryzacji do wskazanej ścieżki.
+        if std::env::var_os("LUNA_SECURITY_FLAG").is_some() {
+            match luna::security::set_system_enabled(enabled) {
+                Ok(()) => {
+                    self.refresh_security();
+                    self.show_status(tr(if enabled {
+                        "Privacy monitor enabled"
+                    } else {
+                        "Privacy monitor disabled"
+                    }));
+                }
+                Err(err) => self.show_status(format!(
+                    "{}: {err}",
+                    tr("Could not change the privacy monitor")
+                )),
+            }
+            return;
+        }
+        if self.admin.as_ref().is_some_and(AdminPrompt::is_pending) {
+            return;
+        }
+        self.admin = Some(AdminPrompt::new(AdminPurpose::SecurityEnabled(enabled)));
     }
 
     /// Zatwierdza hasło z formularza; zapis idzie w wątku tła (sudo/PAM).
@@ -3152,10 +3195,18 @@ impl SettingsApp {
             prompt.error = Some(tr("Enter the administrator password"));
             return;
         }
+        let purpose = prompt.purpose;
         let settings = self.greeter.clone();
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
-            let result = crate::greeter_admin::save_with_password(&settings, &password);
+            let result = match purpose {
+                AdminPurpose::Greeter => {
+                    crate::greeter_admin::save_with_password(&settings, &password)
+                }
+                AdminPurpose::SecurityEnabled(enabled) => {
+                    crate::security_admin::set_enabled_with_password(enabled, &password)
+                }
+            };
             let _ = tx.send(result);
         });
         prompt.password.clear();
@@ -3180,12 +3231,26 @@ impl SettingsApp {
                 }
             }
         };
+        let purpose = self.admin.as_ref().map(|prompt| prompt.purpose);
         match result {
             Some(Ok(())) => {
                 self.admin = None;
-                self.greeter_dirty = false;
-                self.reload_greeter();
-                self.show_status(tr("Login screen updated"));
+                match purpose {
+                    Some(AdminPurpose::Greeter) => {
+                        self.greeter_dirty = false;
+                        self.reload_greeter();
+                        self.show_status(tr("Login screen updated"));
+                    }
+                    Some(AdminPurpose::SecurityEnabled(enabled)) => {
+                        self.refresh_security();
+                        self.show_status(tr(if enabled {
+                            "Privacy monitor enabled"
+                        } else {
+                            "Privacy monitor disabled"
+                        }));
+                    }
+                    None => {}
+                }
             }
             Some(Err(err)) => {
                 if let Some(prompt) = &mut self.admin {
@@ -3779,6 +3844,21 @@ mod tests {
         assert_eq!(prompt.ssid, "Ukryta");
         assert!(prompt.hidden);
         assert_eq!(prompt.device, "/dev/wifi");
+    }
+
+    #[test]
+    fn security_toggle_opens_admin_prompt() {
+        // W podglądzie (LUNA_SECURITY_FLAG) zapis idzie bez hasła — pomijamy.
+        if std::env::var_os("LUNA_SECURITY_FLAG").is_some() {
+            return;
+        }
+        let mut app = app();
+        let before = app.security_enabled;
+        app.on_action(Action::SetSecurityEnabled(false));
+        let prompt = app.admin.as_ref().expect("okno hasła administratora");
+        assert_eq!(prompt.purpose, AdminPurpose::SecurityEnabled(false));
+        // Stan zmienia się dopiero po autoryzacji.
+        assert_eq!(app.security_enabled, before);
     }
 
     #[test]

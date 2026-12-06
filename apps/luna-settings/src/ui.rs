@@ -19,7 +19,7 @@ use libluna_widgets::{
     ScrollDrag, Slider, Switch, TextClipboardCommand, TitleAlign, ViewSwitcher, WindowControl,
 };
 
-use crate::app::{AccountField, AccountForm, SettingsApp, TextPasteTarget};
+use crate::app::{AccountField, AccountForm, AdminPurpose, SettingsApp, TextPasteTarget};
 use crate::app::{WallpaperPicker, WallpaperTarget};
 use crate::pages::{self, AccentTarget, Action, Control, Group, Page, SliderKind};
 
@@ -34,7 +34,7 @@ fn row_height(theme: &Theme) -> f64 {
 /// Przewinięcie za jeden „ząbek” kółka.
 
 /// Szerokość sidebara.
-const SIDEBAR_W: f64 = 236.0;
+const SIDEBAR_W: f64 = 256.0;
 
 /// Miniatury tapet (dekodowane raz, przycięte do 16:9).
 static THUMBS: OnceLock<Mutex<HashMap<PathBuf, Option<Arc<ImageData>>>>> = OnceLock::new();
@@ -292,6 +292,40 @@ fn paint_displays_hero(app: &SettingsApp, ctx: &mut PaintCtx, hero: Rect) {
 
         let name_size = theme.typography.body.size;
         let caption = theme.typography.caption.size;
+        // Ikona monitora nad tekstem — kafelek od razu czyta się jako ekran.
+        // Rysujemy ją tylko wtedy, gdy zostaje dość miejsca na nazwę i tryb.
+        //
+        // A monitor icon above the text makes each tile read as a screen. It is
+        // drawn only when there is enough room left for the name and the mode.
+        let icon_size = (rect.height() * 0.26)
+            .clamp(16.0, 30.0)
+            .min((rect.width() - 16.0).max(0.0));
+        let show_icon =
+            icon_size >= 16.0 && rect.height() >= icon_size + name_size + caption + 30.0;
+        let text_color = if tile.selected {
+            theme.colors.accent
+        } else {
+            theme.colors.text
+        };
+        let (name_y, detail_y) = if show_icon {
+            let gap = 6.0;
+            let block_h = icon_size + gap + name_size + 6.0 + caption;
+            let top = rect.center().y - block_h / 2.0;
+            paint_icon(
+                ctx,
+                IconName::Monitor,
+                Rect::from_xywh(rect.center().x - icon_size / 2.0, top, icon_size, icon_size),
+                if tile.selected {
+                    theme.colors.accent
+                } else {
+                    theme.colors.text.scale_alpha(0.85)
+                },
+            );
+            let name_y = top + icon_size + gap + name_size / 2.0;
+            (name_y, name_y + name_size / 2.0 + 6.0 + caption / 2.0)
+        } else {
+            (rect.center().y - 8.0, rect.center().y + 12.0)
+        };
         let name = fit_text(
             &tile.name,
             rect.width() - 12.0,
@@ -301,15 +335,11 @@ fn paint_displays_hero(app: &SettingsApp, ctx: &mut PaintCtx, hero: Rect) {
         );
         ctx.label_center(
             rect.center().x,
-            rect.center().y - 8.0,
+            name_y,
             &name,
             name_size,
             weight::MEDIUM,
-            if tile.selected {
-                theme.colors.accent
-            } else {
-                theme.colors.text
-            },
+            text_color,
         );
         let detail = format!("{} × {}", tile.width.max(1), tile.height.max(1));
         let detail = fit_text(
@@ -321,7 +351,7 @@ fn paint_displays_hero(app: &SettingsApp, ctx: &mut PaintCtx, hero: Rect) {
         );
         ctx.label_center(
             rect.center().x,
-            rect.center().y + 12.0,
+            detail_y,
             &detail,
             caption,
             weight::NORMAL,
@@ -2015,10 +2045,21 @@ fn paint_admin(app: &SettingsApp, ctx: &mut PaintCtx, size: Size) {
         weight::BOLD,
         theme.colors.text,
     );
+    let subtitle = match prompt.purpose {
+        AdminPurpose::Greeter => {
+            tr("Changing the login screen requires administrator approval")
+        }
+        AdminPurpose::SecurityEnabled(true) => {
+            tr("Enabling the privacy monitor requires administrator approval")
+        }
+        AdminPurpose::SecurityEnabled(false) => {
+            tr("Disabling the privacy monitor requires administrator approval")
+        }
+    };
     ctx.label_left(
         lay.subtitle.x(),
         lay.subtitle.center().y,
-        &tr("Changing the login screen requires administrator approval"),
+        &subtitle,
         theme.typography.caption.size,
         weight::NORMAL,
         theme.colors.dim_text,
@@ -2045,8 +2086,12 @@ fn paint_admin(app: &SettingsApp, ctx: &mut PaintCtx, size: Size) {
             theme.colors.dim_text,
         );
     }
-    dialog_button(app, lay.save, tr("Apply changes"), ButtonVariant::Suggested)
-        .paint(ctx, lay.save);
+    let apply = match prompt.purpose {
+        AdminPurpose::Greeter => tr("Apply changes"),
+        AdminPurpose::SecurityEnabled(true) => tr("Turn on"),
+        AdminPurpose::SecurityEnabled(false) => tr("Turn off"),
+    };
+    dialog_button(app, lay.save, apply, ButtonVariant::Suggested).paint(ctx, lay.save);
     dialog_button(app, lay.cancel, tr("Cancel"), ButtonVariant::Default).paint(ctx, lay.cancel);
 }
 

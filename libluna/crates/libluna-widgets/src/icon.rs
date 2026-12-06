@@ -538,11 +538,15 @@ pub enum IconName {
     Microphone,
     /// Aparat — wskaźnik bezpieczeństwa (aplikacja używa kamery).
     Camera,
+    /// Kłódka — ekran blokady, prywatność.
+    Lock,
+    /// Tarcza — bezpieczeństwo i prywatność.
+    Shield,
 }
 
 impl IconName {
     /// Wszystkie ikony z pakietu (kolejność = kolejność w galerii).
-    pub const ALL: [IconName; 53] = [
+    pub const ALL: [IconName; 55] = [
         IconName::Menu,
         IconName::Search,
         IconName::Files,
@@ -596,6 +600,8 @@ impl IconName {
         IconName::Pin,
         IconName::Microphone,
         IconName::Camera,
+        IconName::Lock,
+        IconName::Shield,
     ];
 
     /// Nazwa ikony (do galerii/diagnostyki).
@@ -654,6 +660,8 @@ impl IconName {
             IconName::Pin => "Pin",
             IconName::Microphone => "Microphone",
             IconName::Camera => "Camera",
+            IconName::Lock => "Lock",
+            IconName::Shield => "Shield",
         }
     }
 }
@@ -766,6 +774,12 @@ fn external_names(name: IconName) -> &'static [&'static str] {
         IconName::Play => &["media-playback-start"],
         IconName::Pause => &["media-playback-pause"],
         IconName::Moon => &["weather-clear-night", "night-light"],
+        IconName::Lock => &["system-lock-screen", "changes-prevent"],
+        IconName::Shield => &[
+            "security-high",
+            "security-medium",
+            "preferences-system-privacy",
+        ],
         _ => &[],
     }
 }
@@ -1835,6 +1849,49 @@ pub fn paint_icon_themed(
             scene.stroke_circle(g.p(12.0, 13.2), g.d(4.2), w, color);
             scene.fill_circle(g.p(12.0, 13.2), g.d(1.3), color);
         }
+        IconName::Lock => {
+            // Kłódka: pałąk i korpus z dziurką.
+            scene.stroke_polyline(
+                &[
+                    g.p(8.0, 11.0),
+                    g.p(8.0, 8.0),
+                    g.p(9.0, 6.4),
+                    g.p(12.0, 5.8),
+                    g.p(15.0, 6.4),
+                    g.p(16.0, 8.0),
+                    g.p(16.0, 11.0),
+                ],
+                w,
+                color,
+            );
+            scene.stroke_rounded_rect(
+                Rect::from_xywh(g.p(5.0, 11.0).x, g.p(5.0, 11.0).y, g.d(14.0), g.d(9.5)),
+                g.d(2.0),
+                w,
+                color,
+            );
+            scene.fill_circle(g.p(12.0, 15.0), g.d(1.4), color);
+            scene.stroke_line(g.p(12.0, 15.8), g.p(12.0, 17.8), w, color);
+        }
+        IconName::Shield => {
+            // Tarcza bezpieczeństwa z „ptaszkiem”.
+            scene.stroke_polyline(
+                &[
+                    g.p(12.0, 3.4),
+                    g.p(19.5, 6.2),
+                    g.p(19.0, 12.0),
+                    g.p(16.8, 16.6),
+                    g.p(12.0, 20.6),
+                    g.p(7.2, 16.6),
+                    g.p(5.0, 12.0),
+                    g.p(4.5, 6.2),
+                    g.p(12.0, 3.4),
+                ],
+                w,
+                color,
+            );
+            scene.stroke_polyline(&[g.p(8.6, 11.8), g.p(11.2, 14.4), g.p(15.8, 8.8)], w, color);
+        }
     }
 }
 
@@ -2377,8 +2434,297 @@ fn paint_pastel(paint: &mut PaintCtx, name: IconName, g: &Grid) {
             p.line(12.0, 3.9, 12.0, 20.1, 1.0, PASTEL_PERIWINKLE.ink);
             p.outline(3.8, 3.8, 16.4, 16.4, 8.2, 1.2, PASTEL_PERIWINKLE.ink);
         }
+        IconName::Lock => {
+            p.stroke(
+                &[
+                    (8.0, 11.0),
+                    (8.0, 8.0),
+                    (9.0, 6.4),
+                    (12.0, 5.8),
+                    (15.0, 6.4),
+                    (16.0, 8.0),
+                    (16.0, 11.0),
+                ],
+                1.8,
+                PASTEL_PERIWINKLE.ink,
+            );
+            p.rect(5.0, 11.0, 14.0, 9.5, 2.0, PASTEL_BUTTER.base);
+            p.circle(12.0, 15.0, 1.3, PASTEL_PAPER.soft);
+        }
+        IconName::Shield => {
+            p.poly(
+                &[
+                    (12.0, 3.4),
+                    (19.5, 6.2),
+                    (19.0, 12.0),
+                    (16.8, 16.6),
+                    (12.0, 20.6),
+                    (7.2, 16.6),
+                    (5.0, 12.0),
+                    (4.5, 6.2),
+                ],
+                PASTEL_SKY.base,
+            );
+            p.stroke(
+                &[(8.6, 11.8), (11.2, 14.4), (15.8, 8.8)],
+                1.8,
+                PASTEL_PAPER.soft,
+            );
+        }
         _ => {}
     }
+}
+
+/// Shared icon heuristic for the launcher, taskbar and switcher.
+///
+/// Everything that can describe an app is fed in: `app_id`, window title, the
+/// `.desktop` icon name, categories and the command. Rules go from most specific
+/// to most generic, so “Network Settings” lands on Settings rather than Wi-Fi.
+///
+/// Wspólna heurystyka ikon dla launchera, paska zadań i przełącznika. Bierzemy
+/// wszystko, co może opisać aplikację: `app_id`, tytuł okna, nazwę ikony
+/// z `.desktop`, kategorie i polecenie. Reguły idą od najbardziej szczegółowych
+/// do ogólnych, więc „Network Settings” trafia w Ustawienia, a nie w Wi-Fi.
+pub fn icon_for_hint(
+    app_id: &str,
+    title: &str,
+    icon: Option<&str>,
+    categories: &[String],
+    exec: &str,
+) -> IconName {
+    let hay = format!(
+        "{} {} {} {} {}",
+        app_id,
+        title,
+        icon.unwrap_or_default(),
+        categories.join(" "),
+        exec
+    )
+    .to_lowercase();
+    const RULES: &[(&[&str], IconName)] = &[
+        (
+            &[
+                "terminal",
+                "console",
+                "alacritty",
+                "kitty",
+                "foot",
+                "konsole",
+                "xterm",
+                "karton",
+            ],
+            IconName::Terminal,
+        ),
+        (
+            &[
+                "filemanager",
+                "nautilus",
+                "thunar",
+                "nemo",
+                "dolphin",
+                "pcmanfm",
+                "caja",
+                "files",
+                "pliki",
+                "katalog",
+            ],
+            IconName::Files,
+        ),
+        (
+            &[
+                "browser",
+                "firefox",
+                "chromium",
+                "chrome",
+                "brave",
+                "epiphany",
+                "falkon",
+                "opera",
+                "vivaldi",
+                "zen-browser",
+            ],
+            IconName::Globe,
+        ),
+        (
+            &["mail", "thunderbird", "evolution", "geary", "outlook"],
+            IconName::Mail,
+        ),
+        (
+            &[
+                "chat",
+                "discord",
+                "slack",
+                "telegram",
+                "signal",
+                "whatsapp",
+                "element",
+                "matrix",
+                "messenger",
+            ],
+            IconName::Chat,
+        ),
+        (
+            &["zed", "vscode", "code-insiders", "code-oss", "sublime"],
+            IconName::Code,
+        ),
+        (
+            &[
+                "mousepad",
+                "gedit",
+                "kate",
+                "texteditor",
+                "editor",
+                "edytor",
+                "notepad",
+            ],
+            IconName::Edit,
+        ),
+        (
+            &[
+                "image",
+                "photo",
+                "gimp",
+                "krita",
+                "inkscape",
+                "ristretto",
+                "eog",
+                "shotwell",
+                "darktable",
+            ],
+            IconName::Image,
+        ),
+        (
+            &[
+                "video",
+                "media",
+                "multimedia",
+                "vlc",
+                "mpv",
+                "totem",
+                "celluloid",
+                "mplayer",
+                "youtube",
+            ],
+            IconName::Video,
+        ),
+        (
+            &[
+                "music",
+                "audio",
+                "spotify",
+                "rhythmbox",
+                "elisa",
+                "clementine",
+                "audacious",
+                "odtwarzacz",
+            ],
+            IconName::Music,
+        ),
+        (
+            &[
+                "document",
+                "office",
+                "writer",
+                "libreoffice",
+                "onlyoffice",
+                "evince",
+                "reader",
+                "pdf",
+            ],
+            IconName::Document,
+        ),
+        (
+            &[
+                "calculator",
+                "galculator",
+                "qalculate",
+                "kcalc",
+                "kalkulator",
+            ],
+            IconName::Calculator,
+        ),
+        (
+            &["game", "steam", "lutris", "heroic", "gry"],
+            IconName::Game,
+        ),
+        (
+            &[
+                "store",
+                "sklep",
+                "pamac",
+                "software",
+                "discover",
+                "synaptic",
+                "shop",
+                "karton-shop",
+            ],
+            IconName::Store,
+        ),
+        (
+            &[
+                "screenshot",
+                "screenshooter",
+                "flameshot",
+                "spectacle",
+                "zrzut",
+            ],
+            IconName::Screenshot,
+        ),
+        (&["printer", "print", "cups"], IconName::Printer),
+        (&["bluetooth", "blueman"], IconName::Bluetooth),
+        (
+            &[
+                "monitor",
+                "htop",
+                "btop",
+                "missioncenter",
+                "hardinfo",
+                "gparted",
+                "lmission",
+                "taskmanager",
+                "task manager",
+            ],
+            IconName::Monitor,
+        ),
+        (
+            &["archive", "file-roller", "xarchiver", "7z", "zip", "ark"],
+            IconName::Archive,
+        ),
+        (
+            &["clock", "zegar", "calendar", "kalendarz"],
+            IconName::Clock,
+        ),
+        (
+            &[
+                "settings",
+                "preferences",
+                "control",
+                "ustawienia",
+                "pavucontrol",
+                "nm-connection",
+                "luna.settings",
+                "xfce4-settings",
+            ],
+            IconName::Settings,
+        ),
+        (&["wifi", "wi-fi", "network", "nm-"], IconName::Wifi),
+        (
+            &["volume", "pipewire", "dźwięk", "dzwiek"],
+            IconName::Volume,
+        ),
+        (&["home", "katalog domowy"], IconName::Home),
+        (
+            &["help", "info", "about", "pomoc", "welcome"],
+            IconName::Info,
+        ),
+        (&["user", "account", "konta"], IconName::User),
+    ];
+    for (needles, icon) in RULES {
+        if needles.iter().any(|n| hay.contains(n)) {
+            return *icon;
+        }
+    }
+    IconName::App
 }
 
 #[cfg(test)]
