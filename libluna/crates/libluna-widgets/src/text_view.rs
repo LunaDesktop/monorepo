@@ -2,21 +2,23 @@
 //!
 //! Widget immediate: trzyma tekst (z `\n`) i indeks kursora na granicy znaku. Aplikacja
 //! dostarcza zdarzenia klawiatury wywołaniami metod (`insert_str`, `backspace`, `move_up`…)
-//! i sama decyduje o fokusie. Rysowanie nie zawija wierszy (brak mięk korekty) — to warstwa
-//! aplikacji, gdy będzie potrzebna.
+//! i sama decyduje o fokusie. Długie wiersze są zawijane do szerokości pola.
 //!
 //! [`Entry`](crate::Entry) to jednowierszowy odpowiednik.
 
 use libluna_core::style::weight;
-use libluna_core::{Rect, Theme};
+use libluna_core::{Point, Rect, Theme};
+use libluna_render::TextEngine;
+use unicode_segmentation::UnicodeSegmentation;
 
 use crate::ctx::PaintCtx;
+use crate::word::{self, WordMode};
 
 /// Wielolinijkowe pole tekstowe.
 #[derive(Debug, Clone, Default)]
 pub struct TextView {
     text: String,
-    /// Indeks bajtowy kursora (zawsze na granicy znaku).
+    /// Indeks bajtowy kursora (zawsze na granicy grafu).
     cursor: usize,
     placeholder: String,
     focused: bool,
@@ -197,6 +199,69 @@ impl TextView {
         self.cursor = next_boundary(&self.text, self.cursor);
     }
 
+    /// Ruch o słowo w lewo (Ctrl+←), z `shift` rozciąga zaznaczenie.
+    pub fn move_word_left(&mut self, shift: bool) {
+        if !shift {
+            if let Some((start, _)) = self.selection() {
+                self.anchor = None;
+                self.cursor = start;
+                return;
+            }
+        }
+        self.begin_or_clear(shift);
+        self.cursor = word::prev_word_boundary(&self.text, self.cursor, WordMode::Prose);
+    }
+
+    /// Ruch o słowo w prawo (Ctrl+→).
+    pub fn move_word_right(&mut self, shift: bool) {
+        if !shift {
+            if let Some((_, end)) = self.selection() {
+                self.anchor = None;
+                self.cursor = end;
+                return;
+            }
+        }
+        self.begin_or_clear(shift);
+        self.cursor = word::next_word_boundary(&self.text, self.cursor, WordMode::Prose);
+    }
+
+    /// Usuwa słowo przed kursorem (Ctrl+Backspace).
+    pub fn delete_word_backward(&mut self) {
+        if self.has_selection() {
+            self.delete_selection();
+            return;
+        }
+        let start = word::prev_word_boundary(&self.text, self.cursor, WordMode::Prose);
+        if start < self.cursor {
+            self.text.replace_range(start..self.cursor, "");
+            self.cursor = start;
+        }
+    }
+
+    /// Usuwa słowo za kursorem (Ctrl+Delete).
+    pub fn delete_word_forward(&mut self) {
+        if self.has_selection() {
+            self.delete_selection();
+            return;
+        }
+        let end = word::next_word_boundary(&self.text, self.cursor, WordMode::Prose);
+        if end > self.cursor {
+            self.text.replace_range(self.cursor..end, "");
+        }
+    }
+
+    /// Zaznacza słowo pod indeksem bajtowym (dwuklik).
+    pub fn select_word_at(&mut self, index: usize) -> bool {
+        match word::word_range_at(&self.text, index, WordMode::Prose) {
+            Some((start, end)) => {
+                self.anchor = Some(start);
+                self.cursor = end;
+                true
+            }
+            None => false,
+        }
+    }
+
     pub fn home(&mut self) {
         self.home_selecting(false);
     }
@@ -235,7 +300,7 @@ impl TextView {
         let col = self.cursor_col(line);
         let start = self.line_start(line - 1);
         let end = self.line_end(line - 1);
-        self.cursor = start + byte_at_char(&self.text[start..end], col);
+        self.cursor = start + byte_at_grapheme(&self.text[start..end], col);
     }
 
     pub fn move_down_selecting(&mut self, shift: bool) {
@@ -248,7 +313,7 @@ impl TextView {
         let col = self.cursor_col(line);
         let start = self.line_start(line + 1);
         let end = self.line_end(line + 1);
-        self.cursor = start + byte_at_char(&self.text[start..end], col);
+        self.cursor = start + byte_at_grapheme(&self.text[start..end], col);
     }
 
     /// Wysokość treści (wszystkie wiersze).
@@ -294,10 +359,195 @@ impl TextView {
         }
     }
 
-    /// Kolumna kursora w danym wierszu (licząc znaki).
+    /// Kolumna kursora w danym wierszu (licząc grafy).
     fn cursor_col(&self, line: usize) -> usize {
         let start = self.line_start(line);
-        self.text[start..self.cursor].chars().count()
+        self.text[start..self.cursor].graphemes(true).count()
+    }
+
+    /// Zakresy bajtowe wierszy **wizualnych** po zawinięciu do `max_width`.
+    ///
+    /// Nowa linia (`\n`) zawsze zaczyna nowy wiersz; zbyt długi fragment jest
+    /// łamany najpierw na spacji, a gdy słowo nie mieści się w całej linii —
+    /// po grafemach. Puste wiersze mają `start == end`.
+    fn visual_lines(
+        &self,
+        max_width: f64,
+        size: f64,
+        font_weight: u16,
+        text: &TextEngine,
+    ) -> Vec<(usize, usize)> {
+        let mut lines: Vec<(usize, usize)> = Vec::new();
+        if max_width <= 0.0 {
+            return lines;
+        }
+        let mut base = 0usize;
+        for logical in self.text.split('\n') {
+            if logical.is_empty() {
+                lines.push((base, base));
+            } else {
+                let mut line_start = 0usize;
+                let mut line_width = 0.0;
+                let mut last_space: Option<usize> = None;
+                let mut index = 0usize;
+                while index < logical.len() {
+                    let Some(grapheme) = logical[index..].graphemes(true).next() else {
+                        break;
+                    };
+                    let next = index + grapheme.len();
+                    if grapheme == " " {
+                        last_space = Some(index);
+                    }
+                    let grapheme_width = text.measure(grapheme, size, font_weight).width;
+                    if line_width + grapheme_width > max_width && index > line_start {
+                        let break_at = match last_space {
+                            Some(space) if space > line_start => space,
+                            _ => index,
+                        };
+                        lines.push((base + line_start, base + break_at));
+                        if break_at == index {
+                            // Bieżący graf (spacja) nie mieści się w linii —
+                            // kończy ją i nie trafia do następnej.
+                            line_start = next;
+                            line_width = 0.0;
+                            last_space = None;
+                            index = next;
+                            continue;
+                        }
+                        // Spacja kończąca wiersz nie trafia do następnego.
+                        line_start = if Some(break_at) == last_space {
+                            break_at + 1
+                        } else {
+                            break_at
+                        };
+                        // Szerokość reszty wiersza liczymy od nowego początku.
+                        line_width = logical[line_start..index]
+                            .graphemes(true)
+                            .map(|g| text.measure(g, size, font_weight).width)
+                            .sum();
+                        last_space = None;
+                    }
+                    line_width += grapheme_width;
+                    index = next;
+                }
+                lines.push((base + line_start, base + logical.len()));
+            }
+            base += logical.len() + 1;
+        }
+        lines
+    }
+
+    /// Indeks wiersza wizualnego zawierającego kursor.
+    fn caret_visual_line(&self, lines: &[(usize, usize)]) -> usize {
+        lines
+            .iter()
+            .position(|&(start, end)| self.cursor >= start && self.cursor <= end)
+            .unwrap_or_else(|| lines.len().saturating_sub(1))
+    }
+
+    /// Przesuwa kursor o `delta` wierszy **wizualnych** (po zawinięciu do
+    /// `width`), zachowując poziomą kolumnę. Używane przez strzałki góra/dół.
+    pub fn move_visual(&mut self, delta: i32, width: f64, theme: &Theme, text: &TextEngine) {
+        let body = theme.typography.body.size;
+        let lines = self.visual_lines(width, body, weight::NORMAL, text);
+        if lines.is_empty() {
+            return;
+        }
+        let current = self.caret_visual_line(&lines);
+        let target = (current as i32 + delta).clamp(0, lines.len() as i32 - 1) as usize;
+        if target == current {
+            return;
+        }
+        // Kolumnę mierzymy w pikselach, żeby przy zawinięciu nie skakała.
+        let (current_start, current_end) = lines[current];
+        let cursor = self.cursor.clamp(current_start, current_end);
+        let column = text
+            .measure(&self.text[current_start..cursor], body, weight::NORMAL)
+            .width;
+        let (start, end) = lines[target];
+        let mut best = start;
+        let mut best_distance = f64::INFINITY;
+        let boundaries = self.text[start..end]
+            .grapheme_indices(true)
+            .map(|(offset, _)| start + offset)
+            .chain(std::iter::once(end));
+        for index in boundaries {
+            let width = text
+                .measure(&self.text[start..index], body, weight::NORMAL)
+                .width;
+            let distance = (width - column).abs();
+            if distance < best_distance {
+                best_distance = distance;
+                best = index;
+            }
+        }
+        self.cursor = best;
+        self.anchor = None;
+    }
+
+    /// Ustawia kursor na podstawie kliknięcia w treść. `extend` = Shift
+    /// rozciąga zaznaczenie. Zwraca `true`, gdy punkt trafił w pole.
+    pub fn place_cursor(
+        &mut self,
+        rect: Rect,
+        theme: &Theme,
+        text: &TextEngine,
+        p: Point,
+        extend: bool,
+    ) -> bool {
+        if !rect.contains(p) {
+            return false;
+        }
+        let pad = theme.spacing.sm;
+        let inner = Rect::from_xywh(
+            rect.x() + pad,
+            rect.y() + pad,
+            (rect.width() - 2.0 * pad).max(0.0),
+            (rect.height() - 2.0 * pad).max(0.0),
+        );
+        let body = theme.typography.body.size;
+        let lh = theme.typography.body.line_height;
+        let lines = self.visual_lines(inner.width(), body, weight::NORMAL, text);
+        if lines.is_empty() {
+            self.cursor = 0;
+            return true;
+        }
+        let caret_line = self.caret_visual_line(&lines);
+        let visible = ((inner.height() / lh).floor().max(1.0)) as usize;
+        let first = if self.focused {
+            caret_line.saturating_sub(visible - 1)
+        } else {
+            0
+        };
+        let row = ((p.y - inner.y()) / lh).floor().max(0.0) as usize;
+        let (start, end) = lines[(first + row).min(lines.len() - 1)];
+        let x = (p.x - inner.x()).max(0.0);
+        let mut best = start;
+        let mut best_distance = f64::INFINITY;
+        let boundaries = self.text[start..end]
+            .grapheme_indices(true)
+            .map(|(offset, _)| start + offset)
+            .chain(std::iter::once(end));
+        for index in boundaries {
+            let width = text
+                .measure(&self.text[start..index], body, weight::NORMAL)
+                .width;
+            let distance = (width - x).abs();
+            if distance < best_distance {
+                best_distance = distance;
+                best = index;
+            }
+        }
+        let previous = self.cursor;
+        self.cursor = best;
+        if extend {
+            if self.anchor.is_none() {
+                self.anchor = Some(previous);
+            }
+        } else {
+            self.anchor = None;
+        }
+        true
     }
 
     pub fn paint(&self, ctx: &mut PaintCtx, rect: Rect) {
@@ -332,20 +582,35 @@ impl TextView {
                 weight::NORMAL,
                 colors.dim_text,
             );
+            if self.focused {
+                ctx.scene.fill_rect(
+                    Rect::from_xywh(inner.x(), inner.y() + 2.0, 1.5, (lh - 4.0).max(0.0)),
+                    colors.text,
+                );
+            }
         } else {
-            // Podświetlenie zaznaczenia (per wiersz).
+            let lines = self.visual_lines(inner.width(), body, weight::NORMAL, ctx.text);
+            let caret_line = self.caret_visual_line(&lines);
+            let visible = ((inner.height() / lh).floor().max(1.0)) as usize;
+            // Kursor zawsze widoczny: przy dłuższym tekście przewijamy wiersze.
+            let first = if self.focused {
+                caret_line.saturating_sub(visible - 1)
+            } else {
+                0
+            };
+
             if let Some((a, b)) = self.selection() {
-                let starts = self.line_starts();
-                for (i, &start) in starts.iter().enumerate() {
-                    let end = if i + 1 < starts.len() {
-                        starts[i + 1] - 1
-                    } else {
-                        self.text.len()
-                    };
+                for (i, &(start, end)) in lines.iter().enumerate() {
+                    if i < first {
+                        continue;
+                    }
+                    let y = inner.y() + (i - first) as f64 * lh;
+                    if y > inner.bottom() {
+                        break;
+                    }
                     let lo = a.max(start);
                     let hi = b.min(end);
                     if lo < hi {
-                        let y = inner.y() + i as f64 * lh;
                         let x1 =
                             inner.x() + ctx.measure(&self.text[start..lo], body, weight::NORMAL);
                         let x2 =
@@ -357,19 +622,29 @@ impl TextView {
                     }
                 }
             }
-            for (i, line) in self.lines().enumerate() {
-                let y = inner.y() + i as f64 * lh + lh / 2.0;
+            for (i, &(start, end)) in lines.iter().enumerate() {
+                if i < first {
+                    continue;
+                }
+                let y = inner.y() + (i - first) as f64 * lh + lh / 2.0;
                 if y - lh / 2.0 > inner.bottom() {
                     break;
                 }
-                ctx.label_left(inner.x(), y, line, body, weight::NORMAL, colors.text);
+                ctx.label_left(
+                    inner.x(),
+                    y,
+                    &self.text[start..end],
+                    body,
+                    weight::NORMAL,
+                    colors.text,
+                );
             }
-            if self.focused {
-                let line = self.cursor_line();
-                let start = self.line_start(line);
-                let col_x = ctx.measure(&self.text[start..self.cursor], body, weight::NORMAL);
+            if self.focused && !lines.is_empty() {
+                let (start, end) = lines[caret_line.min(lines.len() - 1)];
+                let cursor = self.cursor.clamp(start, end);
+                let col_x = ctx.measure(&self.text[start..cursor], body, weight::NORMAL);
                 let cx = inner.x() + col_x;
-                let cy = inner.y() + line as f64 * lh;
+                let cy = inner.y() + caret_line.saturating_sub(first) as f64 * lh;
                 ctx.scene.fill_rect(
                     Rect::from_xywh(cx, cy + 2.0, 1.5, (lh - 4.0).max(0.0)),
                     colors.text,
@@ -381,29 +656,48 @@ impl TextView {
 }
 
 fn prev_boundary(s: &str, i: usize) -> usize {
+    let i = clamp_boundary(s, i);
     s[..i]
-        .char_indices()
+        .grapheme_indices(true)
         .next_back()
         .map(|(j, _)| j)
         .unwrap_or(0)
 }
 
 fn next_boundary(s: &str, i: usize) -> usize {
-    s[i..].chars().next().map(|c| i + c.len_utf8()).unwrap_or(i)
+    let i = clamp_boundary(s, i);
+    s[i..]
+        .graphemes(true)
+        .next()
+        .map(|g| i + g.len())
+        .unwrap_or(i)
 }
 
-/// Indeks bajtowy `col`-tego znaku w napisie (lub długość, gdy za krótki).
-fn byte_at_char(s: &str, col: usize) -> usize {
-    s.char_indices().nth(col).map(|(i, _)| i).unwrap_or(s.len())
+fn byte_at_grapheme(s: &str, col: usize) -> usize {
+    s.grapheme_indices(true)
+        .nth(col)
+        .map(|(i, _)| i)
+        .unwrap_or(s.len())
 }
 
-/// Przybliża indeks do najbliższej granicy znaku (w dół) i do długości napisu.
+/// Przybliża indeks do najbliższej granicy grafu (w dół) i do długości napisu.
 fn clamp_boundary(s: &str, i: usize) -> usize {
-    let mut b = i.min(s.len());
-    while b > 0 && !s.is_char_boundary(b) {
-        b -= 1;
+    let limit = i.min(s.len());
+    let mut last = 0usize;
+    for (index, grapheme) in s.grapheme_indices(true) {
+        if index == limit || index + grapheme.len() == limit {
+            return limit;
+        }
+        if index > limit {
+            break;
+        }
+        last = index;
     }
-    b
+    if limit == s.len() {
+        limit
+    } else {
+        last
+    }
 }
 
 impl crate::entry::TextInput for TextView {
@@ -552,6 +846,31 @@ mod tests {
     }
 
     #[test]
+    fn grapheme_backspace_and_arrows() {
+        let mut t = TextView::new("");
+        t.set_text("e\u{301}x");
+        t.backspace();
+        assert_eq!(t.text(), "e\u{301}");
+        t.backspace();
+        assert_eq!(t.text(), "");
+        assert_eq!(t.cursor(), 0);
+    }
+
+    #[test]
+    fn vertical_navigation_counts_graphemes() {
+        let emoji = "👩\u{200d}💻";
+        let mut t = TextView::new("");
+        t.set_text(format!("{emoji}\nx"));
+        t.home();
+        t.move_up();
+        assert_eq!(t.cursor(), 0);
+        t.move_right();
+        assert_eq!(t.cursor(), emoji.len(), "kursor nie może wejść w ZWJ");
+        t.move_down();
+        assert_eq!(t.cursor(), t.text().len());
+    }
+
+    #[test]
     fn backspace_removes_selection() {
         let mut t = TextView::new("");
         t.set_text("abcdef");
@@ -559,5 +878,40 @@ mod tests {
         t.backspace();
         assert_eq!(t.text(), "aef");
         assert_eq!(t.cursor(), 1);
+    }
+
+    #[test]
+    fn word_navigation_and_selection() {
+        let mut t = TextView::new("");
+        t.set_text("jeden dwa trzy");
+        t.move_word_left(true);
+        assert_eq!(t.selection(), Some((10, 14)));
+        assert_eq!(t.selected_text(), Some("trzy"));
+        t.move_word_left(false);
+        assert_eq!(t.cursor(), 10);
+        assert!(!t.has_selection());
+        t.move_word_left(false);
+        assert_eq!(t.cursor(), 6);
+        t.move_word_right(false);
+        assert_eq!(t.cursor(), 9);
+    }
+
+    #[test]
+    fn word_deletion_keeps_undo_free_text() {
+        let mut t = TextView::new("");
+        t.set_text("alpha beta gamma");
+        t.delete_word_backward();
+        assert_eq!(t.text(), "alpha beta ");
+        t.set_selection(6, 6);
+        t.delete_word_forward();
+        assert_eq!(t.text(), "alpha  ");
+    }
+
+    #[test]
+    fn double_click_selects_word() {
+        let mut t = TextView::new("");
+        t.set_text("jeden dwa");
+        assert!(t.select_word_at(7));
+        assert_eq!(t.selected_text(), Some("dwa"));
     }
 }

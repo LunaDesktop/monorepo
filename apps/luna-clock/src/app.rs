@@ -1,5 +1,6 @@
 //! Stan aplikacji i pętla klatki.
 
+use std::collections::HashSet;
 use std::error::Error;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -12,6 +13,7 @@ use libluna_widgets::{Calendar, Entry, Toast, WindowControl};
 
 use crate::holidays;
 use crate::prefs::{self, Prefs};
+use crate::remind;
 use crate::store::{Event, EventStore};
 use crate::time::{local_at, now_unix, CivilDate, LocalTime};
 
@@ -452,6 +454,8 @@ pub struct App {
     pub modal_rect: Option<Rect>,
     /// Ostatnio zastosowany cel motywu automatycznego.
     theme_target: Option<bool>,
+    /// ID wydarzeń, o których już przypomnieliśmy (bez duplikatów).
+    reminded: HashSet<u64>,
 }
 
 impl App {
@@ -504,6 +508,7 @@ impl App {
             hits: Vec::new(),
             modal_rect: None,
             theme_target: Some(libluna_core::appearance::system_dark()),
+            reminded: HashSet::new(),
         };
         if let Some(activity) = activity {
             app.restore_activity(&activity);
@@ -714,6 +719,7 @@ impl App {
         if second_changed {
             self.refresh_clock();
             self.tick_theme(libluna_core::appearance::system_dark());
+            self.check_reminders();
         }
 
         if self.timer.tick() {
@@ -747,6 +753,17 @@ impl App {
         self.toast.set_message(message);
         self.toast.set_open_animated(true);
         self.toast_until = Some(Instant::now() + Duration::from_secs(3));
+    }
+
+    /// Wysyła przypomnienia o wydarzeniach, których pora właśnie nadeszła.
+    pub fn check_reminders(&mut self) -> usize {
+        let due = remind::due(&self.events, &self.now, &mut self.reminded);
+        let count = due.len();
+        for reminder in due {
+            self.show_toast(format!("{}: {}", tr("Reminder"), reminder.title));
+            remind::send(&reminder.title, &reminder.body);
+        }
+        count
     }
 
     pub fn set_tab(&mut self, tab: Tab) {

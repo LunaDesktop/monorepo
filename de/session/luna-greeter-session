@@ -15,17 +15,24 @@ export XDG_SESSION_TYPE=wayland
 export XDG_SESSION_DESKTOP=Luna
 export PATH="/usr/local/bin:/usr/bin:/bin:/usr/local/sbin:/usr/sbin:/sbin${PATH:+:$PATH}"
 
-# XDG_RUNTIME_DIR zwykle ustawia greetd/logind. Gdy go brak — ten sam fallback
-# co w luna-session, żeby Selene i greeter miały gdzie założyć gniazdo.
+# XDG_RUNTIME_DIR zwykle ustawia greetd/logind. Gdy go brak — nie używamy
+# przewidywalnej ścieżki w /tmp; tworzymy prywatny katalog przez `mktemp -d`.
 if [ -z "${XDG_RUNTIME_DIR:-}" ]; then
     if [ -d "/run/user/$(id -u)" ]; then
         XDG_RUNTIME_DIR="/run/user/$(id -u)"
     else
-        XDG_RUNTIME_DIR="${TMPDIR:-/tmp}/luna-greeter-runtime-$(id -u)"
-        mkdir -p "$XDG_RUNTIME_DIR" 2>/dev/null || true
+        XDG_RUNTIME_DIR=$(mktemp -d "${TMPDIR:-/tmp}/luna-greeter-runtime-XXXXXX") \
+            || { echo "luna-greeter-session: nie można utworzyć katalogu runtime" >&2; exit 1; }
         chmod 700 "$XDG_RUNTIME_DIR" 2>/dev/null || true
     fi
     export XDG_RUNTIME_DIR
+fi
+
+# Weryfikacja właściciela i uprawnień — nawet grep/logind może podać zły katalog.
+if [ ! -O "$XDG_RUNTIME_DIR" ] \
+        || [ "$(stat -c '%a' "$XDG_RUNTIME_DIR" 2>/dev/null || echo 0)" != "700" ]; then
+    echo "luna-greeter-session: XDG_RUNTIME_DIR nie jest prywatnym katalogiem użytkownika" >&2
+    exit 1
 fi
 
 : "${SELENE_BACKEND:=drm}"
@@ -35,7 +42,7 @@ export SELENE_BACKEND SELENE_INPUT
 export SELENE_NO_XWAYLAND=1
 export SELENE_NO_WALLPAPER=1
 
-rt="${XDG_RUNTIME_DIR:-/tmp}"
+rt="$XDG_RUNTIME_DIR"
 if [ ! -d "$rt" ]; then
     echo "luna-greeter-session: brak katalogu runtime: $rt" >&2
     exit 1

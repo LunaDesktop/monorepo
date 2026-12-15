@@ -7,6 +7,7 @@
 use std::error::Error;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
+use std::sync::Arc;
 use std::time::Duration;
 
 use libluna_core::accounts::UserAccount;
@@ -14,13 +15,14 @@ use libluna_core::idle::IdleSettings;
 use libluna_core::shortcuts::{Binding, ShortcutAction, ShortcutSettings};
 use libluna_core::theme_file::StyledTheme;
 use libluna_core::{
-    Accent, DisplaySettings, GreeterSettings, IconSet, IconSettings, InputSettings, LockSettings,
-    OutputMode, PanelLook, PanelSettings, Point, Rect, RegionSettings, ThemePreference,
-    ThemeSettings, WorkspaceLayout,
+    Accent, DecorationsPreference, DisplaySettings, GreeterSettings, IconSet, IconSettings,
+    InputSettings, LockSettings, OutputMode, PanelSettings, Point, Rect, RegionSettings,
+    ThemePreference, ThemeSettings, WindowSettings, WorkspaceLayout,
 };
 use libluna_i18n::{set_locale, tr, tr_args, Locale};
 use libluna_platform::{run as run_app, AppConfig, Frame};
 use libluna_render::wallpaper;
+use libluna_render::{imageops, ImageData};
 use libluna_widgets::{
     BottomSheet, Entry, EntryIcon, NavEntry, NavList, PasswordEntry, ScrollArea, Toast,
     WindowControl,
@@ -330,6 +332,15 @@ pub enum WallpaperTarget {
     Greeter,
     /// Pulpit (`~/.config/luna/wallpaper.conf`, działa od razu).
     Desktop,
+    /// Zdjęcie profilowe konta (wybór pliku, potem kadrowanie w kole).
+    Avatar,
+}
+
+/// Co zrobić po kliknięciu wpisu w wybieraku plików.
+enum PickResult {
+    None,
+    Preview(PathBuf),
+    Avatar(PathBuf),
 }
 
 /// Przeciąganie monitora na grafice układu.
@@ -551,11 +562,105 @@ fn scan_wallpaper_dir(dir: &std::path::Path) -> Vec<PathBuf> {
     out
 }
 
+/// Kadrowanie zdjęcia profilowego w kole.
+///
+/// `offset` jest znormalizowany do `-1..=1` względem maksymalnego przesunięcia
+/// przy bieżącym powiększeniu, dzięki czemu okno można skalować bez utraty kadru.
+#[derive(Debug, Clone)]
+pub struct AvatarEditor {
+    pub login: String,
+    pub source: Arc<ImageData>,
+    /// `1.0` = obraz dokładnie pokrywa koło, `4.0` = czterokrotne zbliżenie.
+    pub zoom: f64,
+    /// Przesunięcie kadru (znormalizowane `-1..=1`).
+    pub offset: Point,
+    /// Ostatnia pozycja kursora podczas przeciągania.
+    pub drag_last: Option<Point>,
+    pub error: Option<String>,
+}
+
+impl AvatarEditor {
+    pub fn new(login: String, source: Arc<ImageData>) -> Self {
+        Self {
+            login,
+            source,
+            zoom: 1.0,
+            offset: Point::new(0.0, 0.0),
+            drag_last: None,
+            error: None,
+        }
+    }
+
+    fn dims(&self) -> (f64, f64) {
+        (
+            self.source.width.max(1) as f64,
+            self.source.height.max(1) as f64,
+        )
+    }
+
+    /// Skala „cover” dla podglądu o boku `1`.
+    fn cover_unit(&self) -> f64 {
+        let (iw, ih) = self.dims();
+        (1.0 / iw).max(1.0 / ih)
+    }
+
+    /// Prostokąt obrazu w podglądzie (z zachowaniem proporcji i przesunięcia).
+    pub fn image_rect(&self, preview: Rect) -> Rect {
+        let side = preview.width().min(preview.height()).max(1.0);
+        let (iw, ih) = self.dims();
+        let scale = side * self.cover_unit() * self.zoom;
+        let (w, h) = (iw * scale, ih * scale);
+        let max_x = ((w - side) / 2.0).max(0.0);
+        let max_y = ((h - side) / 2.0).max(0.0);
+        let cx = preview.center().x + self.offset.x * max_x;
+        let cy = preview.center().y + self.offset.y * max_y;
+        Rect::from_xywh(cx - w / 2.0, cy - h / 2.0, w, h)
+    }
+
+    /// Przesuwa kadr o `delta` pikseli podglądu.
+    pub fn drag(&mut self, delta: Point, preview: Rect) {
+        let side = preview.width().min(preview.height()).max(1.0);
+        let (iw, ih) = self.dims();
+        let scale = side * self.cover_unit() * self.zoom;
+        let max_x = ((iw * scale - side) / 2.0).max(0.0);
+        let max_y = ((ih * scale - side) / 2.0).max(0.0);
+        if max_x > 0.0 {
+            self.offset.x = (self.offset.x + delta.x / max_x).clamp(-1.0, 1.0);
+        }
+        if max_y > 0.0 {
+            self.offset.y = (self.offset.y + delta.y / max_y).clamp(-1.0, 1.0);
+        }
+    }
+
+    pub fn zoom_by(&mut self, factor: f64) {
+        self.zoom = (self.zoom * factor).clamp(1.0, 4.0);
+    }
+
+    /// Kwadrat źródła `(x, y, bok)` widoczny w kole podglądu.
+    pub fn source_crop(&self) -> (f64, f64, f64) {
+        let (iw, ih) = self.dims();
+        let scale = self.cover_unit() * self.zoom;
+        let (w, h) = (iw * scale, ih * scale);
+        let max_x = ((w - 1.0) / 2.0).max(0.0);
+        let max_y = ((h - 1.0) / 2.0).max(0.0);
+        let rect_x = 0.5 + self.offset.x * max_x - w / 2.0;
+        let rect_y = 0.5 + self.offset.y * max_y - h / 2.0;
+        let side = (1.0 / scale).min(iw).min(ih).max(1.0);
+        let x = (-rect_x / scale).clamp(0.0, (iw - side).max(0.0));
+        let y = (-rect_y / scale).clamp(0.0, (ih - side).max(0.0));
+        (x, y, side)
+    }
+}
+
 /// Stan aplikacji.
 pub struct SettingsApp {
     pub page: Page,
     pub nav: NavList,
     pub nav_pages: Vec<Option<Page>>,
+    /// Pole wyszukiwania stron w sidebarze.
+    pub nav_query: Entry,
+    /// Wyniki globalnego wyszukiwania (budowane przy zmianie frazy).
+    pub search_results: Vec<pages::Group>,
     pub scroll: ScrollArea,
 
     /// Stan systemu odpytywany w tle (ta sama implementacja co w pasku Luny).
@@ -564,6 +669,8 @@ pub struct SettingsApp {
     pub user: String,
     /// Tytuł okna z nazwą systemu (np. „Ustawienia — Pagan Linux”).
     pub title: String,
+    /// Migawka zajętości dysku i pamięci RAM (strona „Pamięć”).
+    pub storage: Option<pages::StorageInfo>,
     pub volume: Option<(u8, bool)>,
     pub audio_sink: Option<String>,
     pub brightness: Option<u8>,
@@ -574,12 +681,22 @@ pub struct SettingsApp {
     pub accent: Accent,
     pub styles: Vec<StyledTheme>,
     pub style: Option<String>,
+    /// Czcionka interfejsu (`~/.config/luna/font.conf`).
+    pub font_name: String,
+    /// Rodziny fontów dla pickera (ładowane przy otwarciu, nie co klatkę).
+    pub font_families: Vec<libluna_core::fonts::FontFamily>,
+    /// Katalog przeglądarki plików fontów (instalacja z dysku).
+    pub font_dir: PathBuf,
+    /// Zawartość `font_dir` dla pickera (cache).
+    pub font_entries: Vec<PathBuf>,
     pub language: String,
     pub languages: Vec<(String, String)>,
 
     pub icons: IconSettings,
     /// Ustawienia panelu (`~/.config/luna/panel.conf`).
     pub panel: PanelSettings,
+    /// Ustawienia okien (`~/.config/luna/window.conf`).
+    pub window_settings: WindowSettings,
     /// Ustawienia ikon pulpitu (`~/.config/luna/desktop.conf`).
     pub desktop: libluna_core::desktop::DesktopSettings,
     /// Zestawy ikon freedesktop wykryte w systemie.
@@ -641,6 +758,10 @@ pub struct SettingsApp {
     pub accounts: Vec<UserAccount>,
     /// Otwarty formularz dodawania konta / zmiany hasła.
     pub account_form: Option<AccountForm>,
+    /// Bieżące zdjęcie profilowe użytkownika (jeśli jest).
+    pub avatar: Option<Arc<ImageData>>,
+    /// Otwarty edytor kadrowania nowego zdjęcia.
+    pub avatar_editor: Option<AvatarEditor>,
 
     /// Ostatnia migawka urządzeń audio (`wpctl status`).
     pub audio: AudioStatus,
@@ -716,6 +837,8 @@ pub struct SettingsApp {
     pub pointer: Option<Point>,
     /// Kursor nad przyciskiem Info w nagłówku.
     pub info_hover: bool,
+    /// Kursor nad przyciskiem „wstecz” na podstronach.
+    pub back_hover: bool,
     /// Opis działającej usługi powiadomień (albo „Nie działa”).
     pub notification_daemon: String,
     /// Migawka `luna-security` (aktywne uprawnienia i oczekujące zgody).
@@ -744,6 +867,8 @@ pub struct SettingsApp {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TextPasteTarget {
     PickerQuery,
+    /// Pole wyszukiwania stron w sidebarze.
+    NavQuery,
     EditorEntry,
     AdminPassword,
     WifiPassword,
@@ -807,6 +932,10 @@ impl SettingsApp {
             page: Page::default(),
             nav: NavList::new(Vec::new()),
             nav_pages: Vec::new(),
+            nav_query: Entry::new(tr("Search settings"))
+                .leading(EntryIcon::Search)
+                .clearable(true),
+            search_results: Vec::new(),
             scroll: ScrollArea::new(),
             system: system::spawn_light(),
             system_ready: false,
@@ -814,6 +943,7 @@ impl SettingsApp {
                 .or_else(|_| std::env::var("LOGNAME"))
                 .unwrap_or_else(|_| "?".to_owned()),
             title: app_title(),
+            storage: None,
             volume: system::read_volume(),
             audio_sink: None,
             brightness: system::read_brightness(),
@@ -823,10 +953,17 @@ impl SettingsApp {
             accent: settings.accent(),
             styles: libluna_core::theme_file::available(),
             style: settings.style().map(str::to_owned),
+            font_name: libluna_core::fonts::FontSettings::load()
+                .display_name()
+                .unwrap_or_default(),
+            font_families: Vec::new(),
+            font_dir: libluna_core::fonts::default_browse_dir(),
+            font_entries: Vec::new(),
             language,
             languages,
             icons,
             panel: PanelSettings::load(),
+            window_settings: WindowSettings::load(),
             desktop: libluna_core::desktop::DesktopSettings::load(),
             icon_sets: libluna_core::icons::external_icon_sets(),
             lock: LockSettings::load(),
@@ -863,6 +1000,8 @@ impl SettingsApp {
             idle: IdleSettings::load(),
             accounts: libluna_core::accounts::local_users(),
             account_form: None,
+            avatar: None,
+            avatar_editor: None,
             audio: AudioStatus::default(),
             audio_next: std::time::Instant::now(),
             network: Snapshot::default(),
@@ -902,6 +1041,7 @@ impl SettingsApp {
             hover_control: None,
             pointer: None,
             info_hover: false,
+            back_hover: false,
             notification_daemon: String::new(),
             security: luna::security::load_snapshot(),
             security_enabled: luna::security::system_enabled(),
@@ -914,13 +1054,8 @@ impl SettingsApp {
             paste_requested: false,
             paste_target: None,
         };
-        // Zapamiętany wcześniej wygląd macOS nie jest jeszcze obsługiwany —
-        // wracamy do Luny, żeby panel nie udawał nieukończonego docka.
-        if !app.panel.look.available() {
-            app.panel.look = PanelLook::Luna;
-            let _ = app.panel.save();
-        }
         app.rebuild_nav();
+        app.avatar = crate::avatar::current_avatar(&app.user);
         app
     }
 
@@ -937,17 +1072,32 @@ impl SettingsApp {
 
     /// Odbudowuje etykiety sidebaru (np. po zmianie języka), zachowując stronę.
     pub fn rebuild_nav(&mut self) {
-        let (mut nav, pages) = nav_entries();
-        let selected = pages
-            .iter()
-            .position(|p| *p == Some(self.page))
-            .unwrap_or(0);
-        nav.set_selected(Some(selected));
+        let query = self.nav_query.text().to_owned();
+        let results = if query.trim().is_empty() {
+            Vec::new()
+        } else {
+            pages::search_groups(self)
+        };
+        let (mut nav, pages) = nav_entries(&query);
+        if let Some(selected) = pages.iter().position(|p| *p == Some(self.page)) {
+            nav.set_selected(Some(selected));
+        }
         self.nav = nav;
         self.nav_pages = pages;
+        self.search_results = results;
     }
 
     /// Wybiera stronę i wraca na górę przewijania.
+    /// Przeładowuje `displays.conf` — tryby mogły się zmienić w innym procesie
+    /// (poprzednie Ustawienia, `luna-control`). Pomijane, gdy użytkownik właśnie
+    /// przesuwa suwak night light (wtedy w pamięci jest świeższa wartość).
+    fn reload_displays(&mut self) {
+        if self.night_light_dirty {
+            return;
+        }
+        self.displays = DisplaySettings::load();
+    }
+
     pub fn go_to(&mut self, page: Page) {
         if self.page != page {
             self.page = page;
@@ -967,7 +1117,11 @@ impl SettingsApp {
             if page == Page::Security {
                 self.refresh_security();
             }
+            if page == Page::Users {
+                self.avatar = crate::avatar::current_avatar(&self.user);
+            }
             if page == Page::Displays {
+                self.reload_displays();
                 self.monitors = pages::monitors();
                 self.selected_monitor = self
                     .selected_monitor
@@ -978,12 +1132,22 @@ impl SettingsApp {
         }
     }
 
+    /// Wraca na górę treści (np. po zmianie frazy wyszukiwania).
+    pub fn reset_scroll(&mut self) {
+        self.scroll = ScrollArea::new();
+    }
+
     /// Wczytuje dane strony z usług systemowych (poza podglądami).
     fn refresh_page(&mut self, page: Page) {
         if self.demo {
             return;
         }
         match page {
+            Page::Appearance => {
+                self.font_name = libluna_core::fonts::FontSettings::load()
+                    .display_name()
+                    .unwrap_or_default();
+            }
             Page::Bluetooth => self.refresh_bluetooth(),
             Page::Power => self.power_profiles = power_profile::snapshot(),
             Page::Network => self.vpn = vpn::snapshot(),
@@ -993,6 +1157,7 @@ impl SettingsApp {
             Page::Accessibility => self.accessibility = libluna_core::AccessibilitySettings::load(),
             Page::DefaultApps => self.defaults = default_apps::snapshot(),
             Page::Shortcuts => self.shortcuts = ShortcutSettings::load(),
+            Page::Storage => self.storage = pages::storage_usage(),
             _ => {}
         }
     }
@@ -1111,6 +1276,70 @@ impl SettingsApp {
         ));
     }
 
+    /// Otwiera wybór pliku na zdjęcie profilowe (PNG z dysku).
+    pub fn open_avatar_picker(&mut self) {
+        self.wallpaper_picker = Some(WallpaperPicker::new(WallpaperTarget::Avatar, None));
+    }
+
+    /// Ładuje wybrany plik do edytora kadrowania.
+    pub fn open_avatar_editor(&mut self, path: &Path) -> bool {
+        if !path.is_file() {
+            self.show_status(tr("The selected file does not exist"));
+            return false;
+        }
+        let Some(image) = wallpaper::load_path(path) else {
+            self.show_status(tr("Could not read the image"));
+            return false;
+        };
+        self.avatar_editor = Some(AvatarEditor::new(self.user.clone(), Arc::new(image)));
+        true
+    }
+
+    /// Zapisuje kadr jako zdjęcie profilowe konta.
+    pub fn save_avatar(&mut self) {
+        let Some(editor) = self.avatar_editor.clone() else {
+            return;
+        };
+        let (x, y, side) = editor.source_crop();
+        let cropped = imageops::crop_square(&editor.source, x, y, side, 256);
+        let Some(png) = wallpaper::encode_png_rgba(&cropped.rgba, cropped.width, cropped.height)
+        else {
+            if let Some(editor) = &mut self.avatar_editor {
+                editor.error = Some(tr("Could not prepare the picture").to_owned());
+            }
+            return;
+        };
+        match crate::avatar::save(&editor.login, &png) {
+            Ok(saved) => {
+                self.avatar = Some(Arc::new(cropped));
+                self.avatar_editor = None;
+                self.show_status(match saved {
+                    crate::avatar::Saved::System => tr("Profile picture updated"),
+                    crate::avatar::Saved::UserOnly => tr("Profile picture saved for your account"),
+                });
+            }
+            Err(err) => {
+                if let Some(editor) = &mut self.avatar_editor {
+                    editor.error = Some(err);
+                }
+            }
+        }
+    }
+
+    /// Usuwa zdjęcie profilowe (powrót do inicjałów).
+    pub fn remove_avatar(&mut self) {
+        match crate::avatar::clear(&self.user) {
+            Ok(_) => {
+                self.avatar = None;
+                self.show_status(tr("Profile picture removed"));
+            }
+            Err(err) => self.show_status(format!(
+                "{}: {err}",
+                tr("Could not remove the profile picture")
+            )),
+        }
+    }
+
     /// „Zaskocz mnie”: losowa tapeta z bieżącego katalogu, od razu zastosowana.
     pub fn surprise_wallpaper(&mut self) {
         let picked = match self.wallpaper_picker.as_mut() {
@@ -1185,6 +1414,11 @@ impl SettingsApp {
             && self.monitor_drag.is_none()
             && std::time::Instant::now() >= self.monitors_next
         {
+            // Inny proces mógł zmienić tryb (np. poprzednie uruchomienie Ustawień,
+            // `luna-control`) — bez przeładowania widzieliśmy stare 60 Hz.
+            //
+            // Another process may have changed the mode; reload the saved state.
+            self.reload_displays();
             self.monitors = pages::monitors();
             self.selected_monitor = self
                 .selected_monitor
@@ -1245,6 +1479,23 @@ impl SettingsApp {
 
     /// Otwiera wyszukiwany wybór dla języka, locale albo strefy.
     pub fn open_picker(&mut self, kind: PickerKind) {
+        // Listy fontów są drogie (fontconfig / czytanie katalogów), więc ładujemy
+        // je raz przy otwarciu, a nie co klatkę podczas rysowania.
+        //
+        // Font lists are expensive (fontconfig / directory reads), so load them
+        // once when the picker opens instead of on every frame.
+        match kind {
+            PickerKind::Font => {
+                self.font_families = libluna_core::fonts::families();
+            }
+            PickerKind::FontFile => {
+                if self.font_dir.as_os_str().is_empty() || !self.font_dir.is_dir() {
+                    self.font_dir = libluna_core::fonts::default_browse_dir();
+                }
+                self.font_entries = libluna_core::fonts::scan_dir(&self.font_dir);
+            }
+            _ => {}
+        }
         let mut picker = Picker::new(kind);
         picker.selected = self.picker_current_index(kind, &picker);
         self.picker = Some(picker);
@@ -1339,6 +1590,45 @@ impl SettingsApp {
                 }));
                 items
             }
+            PickerKind::Font => {
+                let mut items = vec![PickerItem {
+                    label: tr("System default"),
+                    value: String::new(),
+                }];
+                items.extend(self.font_families.iter().map(|family| PickerItem {
+                    label: family.name.clone(),
+                    value: family.regular.display().to_string(),
+                }));
+                items
+            }
+            PickerKind::FontFile => {
+                let parent = self.font_dir.parent().map(Path::to_path_buf);
+                self.font_entries
+                    .iter()
+                    .map(|path| {
+                        let is_dir = path.is_dir();
+                        let name = path
+                            .file_name()
+                            .map(|name| name.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| path.display().to_string());
+                        let label = if is_dir {
+                            if parent.as_deref() == Some(path.as_path()) {
+                                "..".to_owned()
+                            } else {
+                                format!("{name}/")
+                            }
+                        } else {
+                            name
+                        };
+                        let value = if is_dir {
+                            format!("dir:{}", path.display())
+                        } else {
+                            format!("file:{}", path.display())
+                        };
+                        PickerItem { label, value }
+                    })
+                    .collect()
+            }
             PickerKind::Resolution => {
                 let Some(monitor) = self.selected_monitor() else {
                     return Vec::new();
@@ -1380,6 +1670,25 @@ impl SettingsApp {
                 );
                 items
             }
+            PickerKind::Scale => [100u16, 125, 150, 175, 200]
+                .into_iter()
+                .map(|percent| PickerItem {
+                    label: format!("{percent}%"),
+                    value: percent.to_string(),
+                })
+                .collect(),
+            PickerKind::Decorations => DecorationsPreference::ALL
+                .iter()
+                .map(|preference| PickerItem {
+                    label: match *preference {
+                        DecorationsPreference::Default => tr("Default decorations"),
+                        DecorationsPreference::Theme => tr("Theme decorations"),
+                        DecorationsPreference::Colorful => tr("Colored buttons"),
+                    }
+                    .to_owned(),
+                    value: preference.key().to_owned(),
+                })
+                .collect(),
         }
     }
 
@@ -1447,6 +1756,11 @@ impl SettingsApp {
                 .filter(|id| self.styles.iter().any(|style| style.id == *id))
                 .unwrap_or_default()
                 .to_owned(),
+            PickerKind::Font => libluna_core::fonts::FontSettings::load()
+                .regular
+                .map(|path| path.display().to_string())
+                .unwrap_or_default(),
+            PickerKind::FontFile => String::new(),
             PickerKind::Resolution => self
                 .selected_resolution()
                 .map(|(width, height)| format!("{width}x{height}"))
@@ -1460,6 +1774,16 @@ impl SettingsApp {
                 })
                 .map(|mode| mode.refresh.to_string())
                 .unwrap_or_else(|| "auto".to_owned()),
+            PickerKind::Scale => self
+                .selected_monitor()
+                .map(|monitor| {
+                    self.displays
+                        .scale_percent_for(&monitor.name)
+                        .unwrap_or(100)
+                })
+                .unwrap_or(100)
+                .to_string(),
+            PickerKind::Decorations => self.window_settings.decorations.key().to_owned(),
         }
     }
 
@@ -1497,11 +1821,53 @@ impl SettingsApp {
             }
             PickerKind::Resolution => self.set_monitor_resolution(&item.value),
             PickerKind::Refresh => self.set_monitor_refresh(&item.value),
+            PickerKind::Scale => self.set_monitor_scale(&item.value),
             PickerKind::ColorProfile => self.on_action(Action::SetColorProfile(item.value.clone())),
             PickerKind::DefaultApp => self.on_action(Action::SetDefaultApp(item.value.clone())),
             PickerKind::Style => {
                 let index = self.styles.iter().position(|style| style.id == item.value);
                 self.on_action(Action::SetStyle(index.map(|index| index + 1).unwrap_or(0)));
+            }
+            PickerKind::Font => {
+                if item.value.is_empty() {
+                    match libluna_core::fonts::clear_regular() {
+                        Ok(()) => {
+                            self.font_name.clear();
+                            self.show_status(tr("System font restored"));
+                        }
+                        Err(_) => self.show_status(tr("Could not apply the font")),
+                    }
+                } else {
+                    match libluna_core::fonts::set_regular(Path::new(&item.value)) {
+                        Ok(name) => {
+                            self.font_name = name;
+                            self.font_families = libluna_core::fonts::families();
+                            self.show_status(tr("Font applied"));
+                        }
+                        Err(_) => self.show_status(tr("Could not apply the font")),
+                    }
+                }
+            }
+            PickerKind::FontFile => {
+                if let Some(path) = item.value.strip_prefix("dir:") {
+                    self.font_dir = PathBuf::from(path);
+                    self.font_entries = libluna_core::fonts::scan_dir(&self.font_dir);
+                    self.open_picker(PickerKind::FontFile);
+                } else if let Some(path) = item.value.strip_prefix("file:") {
+                    match libluna_core::fonts::install_and_apply(Path::new(path)) {
+                        Ok(name) => {
+                            self.font_name = name;
+                            self.font_families = libluna_core::fonts::families();
+                            self.show_status(tr("Font installed and applied"));
+                        }
+                        Err(_) => self.show_status(tr("Could not install the font")),
+                    }
+                }
+            }
+            PickerKind::Decorations => {
+                if let Some(preference) = DecorationsPreference::from_key(&item.value) {
+                    self.on_action(Action::SetDecorationsPreference(preference));
+                }
             }
         }
     }
@@ -1814,6 +2180,9 @@ impl SettingsApp {
                 self.greeter_dirty = true;
             }
             WallpaperTarget::Desktop => self.set_desktop_wallpaper(path),
+            WallpaperTarget::Avatar => {
+                self.open_avatar_editor(&path);
+            }
         }
     }
 
@@ -1893,6 +2262,35 @@ impl SettingsApp {
             }
         };
         self.set_monitor_mode(Some(OutputMode::new(width, height, refresh)));
+    }
+
+    /// Skala interfejsu monitora z pickera (procent: 100, 125, 150, 175, 200).
+    ///
+    /// Zapisujemy do `displays.conf` i od razu przekazujemy do Selene
+    /// (`output-scale`), więc panel i aplikacje przeskalowują się bez wylogowania.
+    ///
+    /// Persists the scale and applies it live through `luna-control`.
+    pub fn set_monitor_scale(&mut self, value: &str) {
+        let Some(name) = self.selected_monitor().map(|monitor| monitor.name.clone()) else {
+            return;
+        };
+        let Ok(percent) = value.trim_end_matches('%').parse::<u16>() else {
+            return;
+        };
+        let percent = percent.clamp(50, 400);
+        self.displays.set_scale_percent(&name, Some(percent));
+        let factor = f64::from(percent) / 100.0;
+        let live = control_send(&format!("output-scale {name} {factor}"));
+        match self.displays.save() {
+            Ok(()) => self.show_status(if live {
+                tr("Interface scale changed")
+            } else {
+                tr("Interface scale saved — it applies when the session starts")
+            }),
+            Err(err) => {
+                self.show_status(format!("{}: {err}", tr("Could not save display settings")))
+            }
+        }
     }
 
     /// Suwak night lightu: natychmiast przez `luna-control`, zapis z opóźnieniem.
@@ -2046,7 +2444,7 @@ impl SettingsApp {
     /// Wybiera wpis w przeglądarce tapet (katalog otwiera się od razu, plik
     /// pokazuje się natychmiast na pulpicie).
     pub fn wallpaper_pick(&mut self, index: usize) {
-        let preview = {
+        let picked = {
             let Some(picker) = &mut self.wallpaper_picker else {
                 return;
             };
@@ -2059,18 +2457,27 @@ impl SettingsApp {
                 picker.navigate(path);
                 return;
             }
-            if picker.target == WallpaperTarget::Desktop {
-                picker.previewed = true;
-                Some(path)
-            } else {
-                None
+            match picker.target {
+                WallpaperTarget::Desktop => {
+                    picker.previewed = true;
+                    PickResult::Preview(path)
+                }
+                WallpaperTarget::Avatar => PickResult::Avatar(path),
+                WallpaperTarget::Greeter => PickResult::None,
             }
         };
-        if let Some(path) = preview {
-            // Podgląd na żywo: Selene widzi zmianę `wallpaper.conf` od razu.
-            if let Err(err) = wallpaper::write_config(&path) {
-                self.show_status(format!("{}: {err}", tr("Could not set the wallpaper")));
+        match picked {
+            PickResult::Avatar(path) => {
+                self.wallpaper_picker = None;
+                self.open_avatar_editor(&path);
             }
+            PickResult::Preview(path) => {
+                // Podgląd na żywo: Selene widzi zmianę `wallpaper.conf` od razu.
+                if let Err(err) = wallpaper::write_config(&path) {
+                    self.show_status(format!("{}: {err}", tr("Could not set the wallpaper")));
+                }
+            }
+            PickResult::None => {}
         }
     }
 
@@ -2448,6 +2855,21 @@ impl SettingsApp {
     pub fn on_action(&mut self, action: Action) {
         match action {
             Action::None => {}
+            Action::GoToPage(page) => self.go_to(page),
+            Action::Back => {
+                if let Some(parent) = parent_page(self.page) {
+                    self.go_to(parent);
+                }
+            }
+            Action::SearchResult { page, info } => {
+                self.nav_query.clear();
+                self.nav_query.set_focused(false);
+                self.rebuild_nav();
+                self.go_to(page);
+                if info {
+                    self.open_info_sheet();
+                }
+            }
             Action::SetPreference(preference) => {
                 self.theme_pref = preference;
                 self.pending.preference = Some(preference);
@@ -2643,16 +3065,14 @@ impl SettingsApp {
                 self.save_panel_settings();
             }
             Action::SetPanelLook(look) => {
-                // Wygląd macOS wymaga globalnego menu i docka na dole — dopóki
-                // ich nie ma, nie pozwalamy go włączyć (segment jest wyszarzony).
-                if !look.available() {
-                    self.show_status(tr(
-                        "The macOS look needs a global menu and a bottom dock — coming in a later version",
-                    ));
-                    return;
-                }
                 self.panel.look = look;
                 self.save_panel_settings();
+            }
+            Action::SetDecorationsPreference(preference) => {
+                self.window_settings.decorations = preference;
+                if let Err(err) = self.window_settings.save() {
+                    self.show_status(format!("{}: {err}", tr("Could not save window settings")));
+                }
             }
             Action::SetTrayStyle(tray) => {
                 self.panel.tray = tray;
@@ -2795,6 +3215,10 @@ impl SettingsApp {
             Action::OpenPasswordChange(login) => {
                 self.open_account_form(AccountMode::ChangePassword { login })
             }
+            Action::OpenAvatarPicker => self.open_avatar_picker(),
+            Action::SaveAvatar => self.save_avatar(),
+            Action::CloseAvatarEditor => self.avatar_editor = None,
+            Action::RemoveAvatar => self.remove_avatar(),
             Action::ToggleLockOnBlank => {
                 let enabled = !self.idle.lock_on_blank;
                 self.update_idle(|idle| idle.lock_on_blank = enabled);
@@ -3320,54 +3744,68 @@ pub fn app_title() -> String {
     tr_args("{system} Settings", &[("system", &system)])
 }
 
-fn nav_entries() -> (NavList, Vec<Option<Page>>) {
-    let sections: Vec<(&str, Vec<Page>)> = vec![
+fn nav_entries(query: &str) -> (NavList, Vec<Option<Page>>) {
+    let sections: [(&str, &[Page]); 3] = [
         (
             "Environment",
-            vec![
+            &[
+                Page::General,
                 Page::Appearance,
-                Page::Login,
-                Page::LockScreen,
+                Page::Sound,
                 Page::Notifications,
-                Page::Security,
-                Page::Language,
-                Page::Workspaces,
-                Page::Accessibility,
-                Page::DefaultApps,
             ],
         ),
-        ("People", vec![Page::Users]),
         (
             "Hardware",
-            vec![
-                Page::Network,
-                Page::Bluetooth,
-                Page::Input,
-                Page::Shortcuts,
-                Page::Displays,
-                Page::Sound,
-                Page::Power,
-                Page::Printers,
-            ],
+            &[Page::Displays, Page::Input, Page::Power, Page::Storage],
         ),
-        ("Information", vec![Page::System, Page::About]),
+        ("Information", &[Page::System, Page::About]),
     ];
+    let needle = query.trim().to_lowercase();
     let mut entries = Vec::new();
     let mut pages = Vec::new();
     let mut icons = Vec::new();
     for (section, items) in sections {
+        let matching: Vec<Page> = items
+            .iter()
+            .copied()
+            .filter(|page| {
+                needle.is_empty() || tr(page.title_key()).to_lowercase().contains(&needle)
+            })
+            .collect();
+        if matching.is_empty() {
+            continue;
+        }
         entries.push(NavEntry::Section(tr(section)));
         pages.push(None);
         icons.push(None);
-        for page in items {
+        for page in matching {
             entries.push(NavEntry::Item(tr(page.title_key())));
             pages.push(Some(page));
             icons.push(Some(page.icon()));
         }
     }
+    if entries.is_empty() {
+        entries.push(NavEntry::Section(tr("No results")));
+        pages.push(None);
+        icons.push(None);
+    }
     let mut nav = NavList::new(entries).monochrome(true);
     nav.set_icons(icons);
     (nav, pages)
+}
+
+/// Strona nadrzędna podstrony (przycisk „wstecz”); `None` dla stron w sidebarze.
+pub fn parent_page(page: Page) -> Option<Page> {
+    match page {
+        Page::Login | Page::LockScreen | Page::Workspaces => Some(Page::Appearance),
+        Page::Users | Page::Language | Page::DefaultApps | Page::Accessibility | Page::Security => {
+            Some(Page::General)
+        }
+        Page::Shortcuts => Some(Page::Input),
+        Page::Network | Page::Bluetooth | Page::Printers => Some(Page::System),
+        _ => None,
+    }
 }
 
 /// Uruchamia operację sieciową w tle i zwraca kanał z wynikiem.
@@ -3489,9 +3927,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
     libluna_i18n::load_catalogs_from_dirs();
 
     let settings = ThemeSettings::load();
-    let system_dark = std::env::var("LUNA_SYSTEM_DARK")
-        .map(|v| !v.is_empty() && v != "0")
-        .unwrap_or(false);
+    let system_dark = libluna_core::system_dark();
     let mut app = SettingsApp::new(&settings);
     // `luna-settings --page network` — panel otwiera konkretną stronę.
     let mut args = std::env::args().skip(1);
@@ -3602,6 +4038,35 @@ mod tests {
     }
 
     #[test]
+    fn avatar_editor_crops_centre_and_respects_zoom() {
+        let source = Arc::new(ImageData::new(200, 100, vec![128; 200 * 100 * 4]));
+        let mut editor = AvatarEditor::new("ala".to_owned(), source);
+        let close = |a: f64, b: f64| (a - b).abs() < 1e-6;
+        // Zoom 1: „cover” przycina szeroki obraz do środkowego kwadratu 100×100.
+        let (x, y, side) = editor.source_crop();
+        assert!(
+            close(x, 50.0) && close(y, 0.0) && close(side, 100.0),
+            "{x} {y} {side}"
+        );
+        editor.zoom_by(2.0);
+        let (x, y, side) = editor.source_crop();
+        assert!(
+            close(x, 75.0) && close(y, 25.0) && close(side, 50.0),
+            "{x} {y} {side}"
+        );
+        // Przeciągnięcie w prawo pokazuje lewą krawędź obrazu.
+        editor.drag(
+            Point::new(10_000.0, 0.0),
+            Rect::from_xywh(0.0, 0.0, 100.0, 100.0),
+        );
+        let (x, y, side) = editor.source_crop();
+        assert!(
+            close(x, 0.0) && close(y, 25.0) && close(side, 50.0),
+            "{x} {y} {side}"
+        );
+    }
+
+    #[test]
     fn picker_filters_and_preselects_current_language() {
         let mut app = app();
         app.language = "de".to_owned();
@@ -3623,12 +4088,20 @@ mod tests {
             StyledTheme {
                 id: "nord".to_owned(),
                 name: "Nord".to_owned(),
+                description: None,
                 path: PathBuf::from("/tmp/nord.theme"),
+                root: PathBuf::from("/tmp"),
+                preview: None,
+                assets: Default::default(),
             },
             StyledTheme {
                 id: "redluna".to_owned(),
                 name: "RedLuna".to_owned(),
+                description: None,
                 path: PathBuf::from("/tmp/redluna.theme"),
+                root: PathBuf::from("/tmp"),
+                preview: None,
+                assets: Default::default(),
             },
         ];
         app.style = None;
@@ -3656,14 +4129,6 @@ mod tests {
     }
 
     #[test]
-    fn macos_panel_look_is_locked() {
-        let mut app = app();
-        assert!(app.panel.look.available());
-        app.on_action(Action::SetPanelLook(PanelLook::MacOs));
-        assert_eq!(app.panel.look, PanelLook::Luna);
-    }
-
-    #[test]
     fn workspace_editor_starts_with_current_name() {
         let mut app = app();
         app.workspace_layout.set_name(0, Some("Kod"));
@@ -3674,17 +4139,67 @@ mod tests {
     }
 
     #[test]
-    fn every_page_has_nav_entry() {
+    fn sidebar_lists_top_level_pages_and_subpages_have_parents() {
         let app = app();
+        let in_nav: Vec<Page> = app.nav_pages.iter().flatten().copied().collect();
         assert_eq!(
-            app.nav_pages.iter().filter(|p| p.is_some()).count(),
-            Page::ALL.len()
+            in_nav,
+            vec![
+                Page::General,
+                Page::Appearance,
+                Page::Sound,
+                Page::Notifications,
+                Page::Displays,
+                Page::Input,
+                Page::Power,
+                Page::Storage,
+                Page::System,
+                Page::About,
+            ]
         );
+        for page in Page::ALL {
+            if !in_nav.contains(&page) {
+                assert!(parent_page(page).is_some(), "{page:?} needs a parent");
+            }
+        }
         assert!(app
             .nav
             .entries()
             .iter()
             .any(|e| matches!(e, NavEntry::Section(_))));
+    }
+
+    #[test]
+    fn search_filters_the_sidebar() {
+        let mut app = app();
+        let needle = tr(Page::Storage.title_key()).to_lowercase();
+        app.nav_query.set_text(&needle);
+        app.rebuild_nav();
+        let pages: Vec<Page> = app.nav_pages.iter().flatten().copied().collect();
+        assert_eq!(pages, vec![Page::Storage]);
+
+        app.nav_query.set_text("zzzzzz");
+        app.rebuild_nav();
+        assert_eq!(app.nav_pages.iter().flatten().count(), 0);
+    }
+
+    #[test]
+    fn decoration_picker_lists_all_preferences() {
+        let mut app = app();
+        let items = app.picker_items(PickerKind::Decorations);
+        assert_eq!(
+            items
+                .iter()
+                .map(|item| item.value.as_str())
+                .collect::<Vec<_>>(),
+            vec!["default", "theme", "colorful"]
+        );
+        app.open_picker(PickerKind::Decorations);
+        assert_eq!(
+            app.picker_current_value(PickerKind::Decorations),
+            app.window_settings.decorations.key()
+        );
+        app.picker = None;
     }
 
     #[test]

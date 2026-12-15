@@ -14,7 +14,7 @@ pub enum PanelPosition {
     /// Górna krawędź (domyślnie).
     #[default]
     Top,
-    /// Dolna krawędź (jak dock w macOS).
+    /// Dolna krawędź — pasek lub dock na dole ekranu.
     Bottom,
     /// Lewa krawędź — pionowy pasek.
     Left,
@@ -67,34 +67,28 @@ pub enum PanelLook {
     /// Klasyczny pasek Luny: pełna szerokość, płaskie tło.
     #[default]
     Luna,
-    /// Pływający, zaokrąglony pasek z marginesem (styl macOS/Dock).
-    MacOs,
+    /// Pływający, zaokrąglony pasek z marginesem od krawędzi ekranu.
+    Floating,
 }
 
 impl PanelLook {
-    pub const ALL: [PanelLook; 2] = [PanelLook::Luna, PanelLook::MacOs];
+    pub const ALL: [PanelLook; 2] = [PanelLook::Luna, PanelLook::Floating];
 
     pub fn key(self) -> &'static str {
         match self {
             Self::Luna => "luna",
-            Self::MacOs => "macos",
+            Self::Floating => "floating",
         }
     }
 
     pub fn from_key(value: &str) -> Option<Self> {
         match value.trim().to_ascii_lowercase().as_str() {
             "luna" | "luna-like" => Some(Self::Luna),
-            "macos" | "mac" | "macos-like" | "dock" => Some(Self::MacOs),
+            // `macos`/`mac`/`dock` to starsze nazwy pływającego paska —
+            // czytamy je dalej, żeby nie resetować zapisanych ustawień.
+            "floating" | "float" | "macos" | "mac" | "macos-like" | "dock" => Some(Self::Floating),
             _ => None,
         }
-    }
-
-    /// Czy wygląd jest dostępny w tej wersji Luny.
-    ///
-    /// Wygląd macOS wymaga globalnego menu i docka na dole — pojawi się
-    /// w późniejszej wersji, więc ustawienia pokazują go jako wyszarzony.
-    pub fn available(self) -> bool {
-        matches!(self, Self::Luna)
     }
 }
 
@@ -193,7 +187,7 @@ impl PanelSettings {
         format!(
             "# Luna — panel\n\
              # position: top | bottom | left | right\n\
-             # look: luna | macos\n\
+             # look: luna | floating\n\
              # tray: icons | labels\n\
              position = {}\n\
              look = {}\n\
@@ -234,7 +228,7 @@ mod tests {
             for tray in TrayStyle::ALL {
                 let settings = PanelSettings {
                     position,
-                    look: PanelLook::MacOs,
+                    look: PanelLook::Floating,
                     tray,
                 };
                 assert_eq!(PanelSettings::parse(&settings.render()), settings);
@@ -247,6 +241,12 @@ mod tests {
         assert_eq!(
             PanelSettings::parse("position = dół\nlook = dock\n").position,
             PanelPosition::Bottom
+        );
+        assert_eq!(PanelLook::from_key("floating"), Some(PanelLook::Floating));
+        assert_eq!(
+            PanelSettings::parse("look = macos\n").look,
+            PanelLook::Floating,
+            "starsza nazwa `macos` nadal oznacza pływający pasek"
         );
         assert_eq!(
             PanelSettings::parse("position = right\n").position,

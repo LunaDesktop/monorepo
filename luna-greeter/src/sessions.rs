@@ -10,6 +10,64 @@ use std::collections::HashSet;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
+/// Rozwiązuje polecenie sesji Luny na **bezwzględną ścieżkę**.
+///
+/// greetd uruchamia sesję z minimalnym `PATH` (`/usr/local/bin` przed
+/// `~/.local/bin`), więc bez tego uruchamiana była stara, systemowa kopia
+/// `luna-session` — nawet gdy użytkownik zainstalował nowszą przez
+/// `install.sh --user`. Skutek: brakujące poprawki (np. portal startujący
+/// w tle) w ogóle nie działały po zalogowaniu.
+///
+/// Preferujemy skrypt z katalogu domowego **zalogowanego użytkownika**, potem
+/// instalację systemową, a na końcu zostawiamy polecenie bez zmian.
+pub fn resolve_session_command(username: &str, command: &[String]) -> Vec<String> {
+    let Some(program) = command.first() else {
+        return command.to_vec();
+    };
+    if Path::new(program).file_name().and_then(|n| n.to_str()) != Some("luna-session") {
+        return command.to_vec();
+    }
+
+    let mut candidates = Vec::new();
+    if let Some(home) = user_home(username) {
+        candidates.push(home.join(".local/bin/luna-session"));
+    }
+    for dir in ["/usr/local/bin", "/usr/bin", "/bin"] {
+        candidates.push(Path::new(dir).join("luna-session"));
+    }
+    for candidate in candidates {
+        if candidate.is_file() {
+            let mut resolved = command.to_vec();
+            resolved[0] = candidate.display().to_string();
+            return resolved;
+        }
+    }
+    command.to_vec()
+}
+
+/// Katalog domowy użytkownika z `/etc/passwd`.
+///
+/// Greeter działa jako `greeter`, więc `$HOME` nie jest domem logującego się
+/// użytkownika. Konta lokalne (sesja graficzna) zawsze są w `/etc/passwd`.
+fn user_home(username: &str) -> Option<PathBuf> {
+    if username.is_empty() {
+        return None;
+    }
+    let passwd = std::fs::read_to_string("/etc/passwd").ok()?;
+    for line in passwd.lines() {
+        let mut fields = line.split(':');
+        if fields.next()? != username {
+            continue;
+        }
+        // name:passwd:uid:gid:gecos:home:shell
+        let home = fields.nth(4)?;
+        if !home.is_empty() {
+            return Some(PathBuf::from(home));
+        }
+    }
+    None
+}
+
 /// Typ sesji — wpływa na `XDG_SESSION_TYPE`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SessionKind {
@@ -120,7 +178,7 @@ pub fn system_sessions() -> Vec<Session> {
             // Tylko katalogi systemowe (root). Katalog zapisywalny przez greetera
             // mógłby podmienić polecenie sesji uruchamianej jako inny użytkownik.
             let trusted = std::fs::metadata(&dir)
-                .map(|m| m.uid() == 0)
+                .map(|m| m.is_dir() && m.uid() == 0 && m.mode() & 0o022 == 0)
                 .unwrap_or(false);
             if !trusted {
                 continue;
@@ -139,6 +197,12 @@ pub fn system_sessions() -> Vec<Session> {
                     .unwrap_or("")
                     .to_owned();
                 if id.is_empty() || !seen.insert((kind, id.clone())) {
+                    continue;
+                }
+                let Ok(metadata) = std::fs::symlink_metadata(&path) else {
+                    continue;
+                };
+                if !metadata.is_file() || metadata.uid() != 0 || metadata.mode() & 0o022 != 0 {
                     continue;
                 }
                 let Ok(content) = std::fs::read_to_string(&path) else {
@@ -465,6 +529,22 @@ DesktopNames=Luna
         assert_eq!(s.desktop, "GNOME");
         assert!(s.env().contains(&"XDG_SESSION_TYPE=x11".to_owned()));
         assert!(s.env().contains(&"XDG_CURRENT_DESKTOP=GNOME".to_owned()));
+    }
+
+    #[test]
+    fn non_luna_commands_are_left_untouched() {
+        let command = vec!["sway".to_owned(), "--debug".to_owned()];
+        assert_eq!(resolve_session_command("root", &command), command);
+    }
+
+    #[test]
+    fn luna_command_resolves_to_an_existing_absolute_path() {
+        let command = vec!["luna-session".to_owned()];
+        let resolved = resolve_session_command("root", &command);
+        if resolved[0] != "luna-session" {
+            assert!(Path::new(&resolved[0]).is_absolute());
+            assert!(Path::new(&resolved[0]).is_file());
+        }
     }
 
     #[test]

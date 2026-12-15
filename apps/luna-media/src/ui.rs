@@ -17,7 +17,7 @@ use libluna_widgets::{
 };
 
 use crate::app::{display_dir, App, Mode};
-use crate::model::{human_size, MediaKind};
+use crate::model::{human_size, MediaItem, MediaKind};
 use crate::places;
 
 const STATUS_H: f64 = 28.0;
@@ -725,13 +725,18 @@ fn paint_tile(ctx: &mut PaintCtx, app: &App, index: usize, tile: Rect, g: &GridM
         Color::from_rgba8(0xff, 0xff, 0xff, 0xff),
     );
 
-    if item.kind == MediaKind::Video {
+    if matches!(item.kind, MediaKind::Video | MediaKind::Audio) {
         let center = Point::new(thumb.x() + 22.0, thumb.bottom() - 22.0);
         ctx.scene
             .fill_circle(center, 13.0, Color::rgba(0.0, 0.0, 0.0, 0.6));
+        let icon = if item.kind == MediaKind::Audio {
+            IconName::Music
+        } else {
+            IconName::Play
+        };
         paint_icon(
             ctx,
-            IconName::Play,
+            icon,
             Rect::from_xywh(center.x - 7.0, center.y - 7.0, 14.0, 14.0),
             Color::from_rgba8(0xff, 0xff, 0xff, 0xff),
         );
@@ -1097,6 +1102,12 @@ fn paint_viewer(ctx: &mut PaintCtx, app: &App, lay: &Layout) {
     } else if let Some(video) = &app.viewer.video {
         if let Some(frame) = video.frame() {
             draw_contain(ctx, canvas, frame);
+        } else if let Some(item) = app
+            .items
+            .get(app.viewer.index)
+            .filter(|item| item.kind == MediaKind::Audio)
+        {
+            paint_audio_placeholder(ctx, canvas, item);
         } else {
             ctx.label_center(
                 canvas.center().x,
@@ -1120,6 +1131,32 @@ fn paint_viewer(ctx: &mut PaintCtx, app: &App, lay: &Layout) {
         paint_viewer_overlay(ctx, app, item, canvas);
     }
     paint_viewer_controls(ctx, app, canvas);
+}
+
+fn paint_audio_placeholder(ctx: &mut PaintCtx, area: Rect, item: &MediaItem) {
+    let center = area.center();
+    paint_icon(
+        ctx,
+        IconName::Music,
+        Rect::from_xywh(center.x - 36.0, center.y - 92.0, 72.0, 72.0),
+        Color::rgba(1.0, 1.0, 1.0, 0.72),
+    );
+    ctx.label_center(
+        center.x,
+        center.y + 4.0,
+        &item.name,
+        ctx.theme.typography.heading.size,
+        weight::MEDIUM,
+        Color::rgba(1.0, 1.0, 1.0, 0.92),
+    );
+    ctx.label_center(
+        center.x,
+        center.y + 30.0,
+        &libluna_i18n::tr("Audio playback"),
+        ctx.theme.typography.caption.size,
+        weight::NORMAL,
+        Color::rgba(1.0, 1.0, 1.0, 0.55),
+    );
 }
 
 fn draw_contain(ctx: &mut PaintCtx, area: Rect, image: &Arc<libluna_render::ImageData>) {

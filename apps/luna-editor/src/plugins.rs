@@ -22,6 +22,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// Nazwa pliku manifestu w katalogu wtyczki.
 pub const MANIFEST: &str = "plugin.conf";
 
+/// Plik z adresem, z którego wtyczka została zainstalowana (do aktualizacji).
+pub const SOURCE_FILE: &str = ".source";
+
 /// Rodzaj pola ustawień wtyczki.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SettingKind {
@@ -320,6 +323,9 @@ pub fn parse_manifest(dir: &Path, text: &str) -> Result<Plugin, String> {
     if entry.is_empty() {
         return Err("manifest: brak `entry` (programu wtyczki)".to_owned());
     }
+    if !safe_entry_path(&entry) {
+        return Err("manifest: `entry` wychodzi poza katalog wtyczki".to_owned());
+    }
     if commands.is_empty() && !chat {
         return Err("manifest: wtyczka nie deklaruje żadnego `command` ani `chat`".to_owned());
     }
@@ -353,6 +359,21 @@ fn valid_id(id: &str) -> bool {
     let mut chars = id.chars();
     matches!(chars.next(), Some(ch) if ch.is_ascii_alphanumeric())
         && chars.all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-'))
+}
+
+/// `entry` może być tylko względną ścieżką bez `..` i bez korzenia.
+fn safe_entry_path(entry: &str) -> bool {
+    use std::path::Component;
+
+    if entry.is_empty() || entry.contains('\0') {
+        return false;
+    }
+    let path = Path::new(entry);
+    if path.is_absolute() {
+        return false;
+    }
+    path.components()
+        .all(|component| matches!(component, Component::Normal(_) | Component::CurDir))
 }
 
 fn parse_command(value: &str) -> Result<PluginCommand, String> {
@@ -419,6 +440,16 @@ fn parse_setting(value: &str) -> Result<PluginSetting, String> {
 }
 
 /// Uruchamia instalację z GitHuba (albo z bezpośredniego URL archiwum) w tle.
+/// Adres, z którego zainstalowano wtyczkę (plik `.source` w jej katalogu).
+///
+/// `None` = wtyczka dodana ręcznie (skopiowana do `~/.local/share/...`), więc
+/// nie znamy źródła i nie możemy jej zaktualizować automatycznie.
+pub fn source_of(plugin: &Plugin) -> Option<String> {
+    let text = fs::read_to_string(plugin.dir.join(SOURCE_FILE)).ok()?;
+    let url = text.trim();
+    (!url.is_empty()).then(|| url.to_owned())
+}
+
 pub fn spawn_install(url: String) -> Receiver<Result<String, String>> {
     let (sender, receiver) = mpsc::channel();
     std::thread::spawn(move || {
@@ -459,6 +490,8 @@ fn install_blocking(url: &str) -> Result<String, String> {
             fs::create_dir_all(parent).map_err(|error| format!("{}: {error}", parent.display()))?;
         }
         copy_tree(source, &dest)?;
+        // Zapamiętujemy źródło — „Aktualizuj” to ponowne pobranie tego adresu.
+        let _ = fs::write(dest.join(SOURCE_FILE), url.trim());
         Ok(format!("{} {}", plugin.name, plugin.version))
     })();
     let _ = fs::remove_dir_all(&temp);
@@ -466,6 +499,7 @@ fn install_blocking(url: &str) -> Result<String, String> {
 }
 
 fn download_archive(input: &str, dest: &Path) -> Result<(), String> {
+    let input = input.trim();
     let mut candidates = Vec::new();
     if let Some((owner, repo)) = github_parts(input) {
         for branch in ["main", "master"] {
@@ -473,8 +507,12 @@ fn download_archive(input: &str, dest: &Path) -> Result<(), String> {
                 "https://codeload.github.com/{owner}/{repo}/tar.gz/refs/heads/{branch}"
             ));
         }
-    } else {
+    } else if input.starts_with("https://") || input.starts_with("file://") {
         candidates.push(input.to_owned());
+    } else {
+        return Err(
+            "Wtyczki instalujemy wyłącznie z https:// (albo GitHub owner/repo).".to_owned(),
+        );
     }
 
     let mut last = String::new();
@@ -492,46 +530,76 @@ fn download_archive(input: &str, dest: &Path) -> Result<(), String> {
 }
 
 fn download_one(url: &str, dest: &Path) -> Result<(), String> {
-    let mut attempts = Vec::new();
-    if let Ok(status) = Command::new("curl")
-        .args([
-            "-fsSL",
-            "--retry",
-            "2",
-            "--connect-timeout",
-            "15",
-            "--max-time",
-            "180",
-            "-o",
-        ])
-        .arg(dest)
-        .arg(url)
-        .status()
-    {
-        if status.success() {
-            return Ok(());
-        }
-        attempts.push(format!("curl ({status})"));
+    const MAX_ARCHIVE_BYTES: u64 = 64 * 1024 * 1024;
+    if let Some(path) = url.strip_prefix("file://") {
+        fs::copy(path, dest).map_err(|error| format!("{path}: {error}"))?;
+        return check_size(dest, MAX_ARCHIVE_BYTES);
     }
-    if let Ok(status) = Command::new("wget")
-        .args(["-q", "--timeout=120", "-O"])
-        .arg(dest)
-        .arg(url)
-        .status()
-    {
-        if status.success() {
-            return Ok(());
+    let mut attempts = Vec::new();
+    if let Some(curl) = libluna_core::trusted::trusted_program("curl") {
+        if let Ok(status) = Command::new(curl)
+            .args([
+                "-fsSL",
+                "--proto",
+                "=https",
+                "--max-filesize",
+                "67108864",
+                "--retry",
+                "2",
+                "--connect-timeout",
+                "15",
+                "--max-time",
+                "180",
+                "-o",
+            ])
+            .arg(dest)
+            .arg(url)
+            .status()
+        {
+            if status.success() {
+                return check_size(dest, MAX_ARCHIVE_BYTES);
+            }
+            attempts.push(format!("curl ({status})"));
         }
-        attempts.push(format!("wget ({status})"));
+    }
+    if let Some(wget) = libluna_core::trusted::trusted_program("wget") {
+        if let Ok(status) = Command::new(wget)
+            .args([
+                "-q",
+                "--https-only",
+                "--timeout=120",
+                "--max-redirect=5",
+                "-O",
+            ])
+            .arg(dest)
+            .arg(url)
+            .status()
+        {
+            if status.success() {
+                return check_size(dest, MAX_ARCHIVE_BYTES);
+            }
+            attempts.push(format!("wget ({status})"));
+        }
     }
     Err(format!(
         "{url} ({})",
         if attempts.is_empty() {
-            "brak curl/wget".to_owned()
+            "brak zaufanego curl/wget".to_owned()
         } else {
             attempts.join(", ")
         }
     ))
+}
+
+fn check_size(path: &Path, limit: u64) -> Result<(), String> {
+    let size = fs::metadata(path)
+        .map_err(|error| format!("{}: {error}", path.display()))?
+        .len();
+    if size > limit {
+        let _ = fs::remove_file(path);
+        return Err(format!("Archiwum wtyczki jest za duże ({size} B)."));
+    }
+    Ok(())
 }
 
 fn github_parts(input: &str) -> Option<(String, String)> {
@@ -550,6 +618,7 @@ fn github_parts(input: &str) -> Option<(String, String)> {
 }
 
 fn extract(archive: &Path, dir: &Path) -> Result<(), String> {
+    validate_tar(archive)?;
     let status = Command::new("tar")
         .args(["-xzf"])
         .arg(archive)
@@ -562,6 +631,45 @@ fn extract(archive: &Path, dir: &Path) -> Result<(), String> {
     } else {
         Err(format!("tar zakończył się błędem ({status})"))
     }
+}
+
+/// Odrzuca archiwa z `..`, ścieżkami absolutnymi, dowiązaniami i plikami
+/// specjalnymi, zanim `tar` cokolwiek rozpakuje.
+fn validate_tar(archive: &Path) -> Result<(), String> {
+    let verbose = Command::new("tar")
+        .args(["-tvf"])
+        .arg(archive)
+        .output()
+        .map_err(|error| format!("tar: {error}"))?;
+    if !verbose.status.success() {
+        return Err("Nie można odczytać listy wpisów archiwum.".to_owned());
+    }
+    for line in String::from_utf8_lossy(&verbose.stdout).lines() {
+        match line.chars().next() {
+            Some('l' | 'h' | 'b' | 'c' | 'p' | 's') => {
+                return Err("Archiwum wtyczki zawiera dowiązanie lub plik specjalny.".to_owned());
+            }
+            _ => {}
+        }
+    }
+    let names = Command::new("tar")
+        .args(["-tf"])
+        .arg(archive)
+        .output()
+        .map_err(|error| format!("tar: {error}"))?;
+    if !names.status.success() {
+        return Err("Nie można odczytać nazw wpisów archiwum.".to_owned());
+    }
+    for name in String::from_utf8_lossy(&names.stdout).lines() {
+        let normalized = name.replace('\\', "/");
+        if normalized.is_empty()
+            || normalized.starts_with('/')
+            || normalized.split('/').any(|part| part == "..")
+        {
+            return Err("Wpis archiwum wychodzi poza katalog wtyczki.".to_owned());
+        }
+    }
+    Ok(())
 }
 
 fn find_manifest(dir: &Path, depth: usize) -> Option<PathBuf> {
@@ -715,6 +823,18 @@ pub(crate) fn run_action(
 }
 
 fn run_blocking(request: RunRequest) -> Result<String, String> {
+    let plugin_dir = request
+        .plugin
+        .dir
+        .canonicalize()
+        .map_err(|error| format!("Katalog wtyczki: {error}"))?;
+    let entry = plugin_dir
+        .join(&request.plugin.entry)
+        .canonicalize()
+        .map_err(|error| format!("Plik wtyczki: {error}"))?;
+    if !entry.starts_with(&plugin_dir) || !entry.is_file() {
+        return Err("Plik wtyczki wychodzi poza jej katalog.".to_owned());
+    }
     let mut command = match &request.plugin.interpreter {
         Some(interpreter) => {
             let mut parts = interpreter.split_whitespace();
@@ -723,10 +843,10 @@ fn run_blocking(request: RunRequest) -> Result<String, String> {
             for arg in parts {
                 command.arg(arg);
             }
-            command.arg(request.plugin.dir.join(&request.plugin.entry));
+            command.arg(entry);
             command
         }
-        None => Command::new(request.plugin.dir.join(&request.plugin.entry)),
+        None => Command::new(entry),
     };
     command
         .current_dir(&request.plugin.dir)
@@ -826,6 +946,56 @@ setting = api_key|Klucz|secret||
         assert!(parse_manifest(Path::new("."), "id = Zły Id\nentry = x").is_err());
         assert!(parse_manifest(Path::new("."), "id = ok\n").is_err());
         assert!(parse_manifest(Path::new("."), "id = ok\nentry = x").is_err());
+        assert!(
+            parse_manifest(Path::new("."), "id = ok\nentry = ../../bin/sh\nchat = true").is_err()
+        );
+        assert!(parse_manifest(Path::new("."), "id = ok\nentry = sub/run.py\nchat = true").is_ok());
+    }
+
+    fn python_tar(path: &Path, script: &str) -> bool {
+        Command::new("python3")
+            .arg("-c")
+            .arg(script)
+            .arg(path)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map(|status| status.success())
+            .unwrap_or(false)
+    }
+
+    #[test]
+    fn rejects_tar_with_traversal_or_links() {
+        let base =
+            std::env::temp_dir().join(format!("luna-editor-plugin-evil-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let traversal = base.join("traversal.tar.gz");
+        let script = r#"
+import io, sys, tarfile
+with tarfile.open(sys.argv[1], 'w:gz') as t:
+    info = tarfile.TarInfo('../escaped')
+    data = b'pwn'
+    info.size = len(data)
+    t.addfile(info, io.BytesIO(data))
+"#;
+        if python_tar(&traversal, script) {
+            assert!(validate_tar(&traversal).is_err());
+        }
+        let link = base.join("link.tar.gz");
+        let script = r#"
+import sys, tarfile
+with tarfile.open(sys.argv[1], 'w:gz') as t:
+    info = tarfile.TarInfo('link')
+    info.type = tarfile.SYMTYPE
+    info.linkname = '/etc/passwd'
+    t.addfile(info)
+"#;
+        if python_tar(&link, script) {
+            assert!(validate_tar(&link).is_err());
+        }
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

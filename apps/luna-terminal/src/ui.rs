@@ -107,6 +107,10 @@ pub struct Palette {
     pub cursor: Color,
     /// Tło zaznaczenia (półprzezroczyste, rysowane pod tekstem).
     pub selection: Color,
+    /// Tło trafienia wyszukiwania.
+    pub search_hit: Color,
+    /// Tło bieżącego trafienia wyszukiwania.
+    pub search_active: Color,
     ansi: [Color; 16],
 }
 
@@ -142,6 +146,8 @@ impl Palette {
             bg,
             cursor,
             selection: theme.colors.accent.scale_alpha(0.38),
+            search_hit: theme.colors.warning.scale_alpha(0.34),
+            search_active: theme.colors.warning.scale_alpha(0.72),
             ansi,
         }
     }
@@ -340,6 +346,24 @@ pub struct SelectionView {
     pub end: (usize, usize),
 }
 
+/// Stan paska wyszukiwania i trafień do podświetlenia.
+pub struct SearchView<'a> {
+    /// Wpisana fraza (może być pusta).
+    pub query: &'a str,
+    /// Indeks bieżącego trafienia w `hits`.
+    pub current: Option<usize>,
+    /// Wszystkie trafienia (wiersz absolutny + zakres kolumn).
+    pub hits: &'a [crate::term::SearchHit],
+}
+
+/// Zakres kolumn do podświetlenia w jednym wierszu.
+#[derive(Debug, Clone, Copy)]
+struct RowHit {
+    start: usize,
+    end: usize,
+    active: bool,
+}
+
 /// Stan potrzebny do narysowania jednej klatki.
 pub struct ViewState<'a> {
     pub term: &'a Terminal,
@@ -356,6 +380,8 @@ pub struct ViewState<'a> {
     pub prefs: &'a Prefs,
     /// Odkryte księżycowe jajko (scena rysowana nad terminalem).
     pub egg: Option<&'a crate::app::EggState>,
+    /// Aktywne wyszukiwanie w buforze (pasek + podświetlenia).
+    pub search: Option<SearchView<'a>>,
 }
 
 /// Rysuje terminal. Zwraca policzony układ (żeby pętla mogła dopasować PTY).
@@ -398,12 +424,26 @@ pub fn paint(
 
     ctx.scene.push_clip(lay.inner);
     let blank = Cell::default();
+    let view_start = view.term.view_start();
     for row in 0..lay.rows {
         let cells = view.term.view_row(row, view.term.scroll_offset());
         let cells: Vec<&Cell> = (0..lay.cols)
             .map(|x| cells.get(x).unwrap_or(&blank))
             .collect();
         let selection = view.selection.and_then(|sel| selection_for_row(sel, row));
+        let line = view_start + row;
+        let mut row_hits: Vec<RowHit> = Vec::new();
+        if let Some(search) = &view.search {
+            for (index, hit) in search.hits.iter().enumerate() {
+                if hit.line == line {
+                    row_hits.push(RowHit {
+                        start: hit.start,
+                        end: hit.end,
+                        active: search.current == Some(index),
+                    });
+                }
+            }
+        }
         draw_row(
             &mut ctx,
             &palette,
@@ -412,12 +452,18 @@ pub fn paint(
             &lay,
             view.font_size,
             selection,
+            &row_hits,
         );
     }
 
     // Pasek przewijania historii.
     if view.term.scroll_offset() > 0 {
         draw_history(&mut ctx, &palette, view.term, &lay);
+    }
+
+    // Pasek wyszukiwania (nad siatką, na dole obszaru terminala).
+    if let Some(search) = &view.search {
+        draw_search_bar(&mut ctx, &palette, search, &lay);
     }
 
     // Kursor — tylko gdy widok jest na dole.
@@ -724,6 +770,7 @@ fn draw_row(
     lay: &Layout,
     font_size: f64,
     selection: Option<(usize, usize)>,
+    hits: &[RowHit],
 ) {
     let y = lay.origin.y + row as f64 * lay.cell_h;
     let mut x = 0;
@@ -747,6 +794,27 @@ fn draw_row(
             );
         }
         x = end;
+    }
+
+    // Trafienia wyszukiwania leżą pod zaznaczeniem, nad tłami komórek.
+    for hit in hits {
+        let from = hit.start.min(cells.len());
+        let to = hit.end.min(cells.len());
+        if from < to {
+            ctx.scene.fill_rect(
+                Rect::from_xywh(
+                    lay.origin.x + from as f64 * lay.cell_w,
+                    y,
+                    (to - from) as f64 * lay.cell_w,
+                    lay.cell_h,
+                ),
+                if hit.active {
+                    palette.search_active
+                } else {
+                    palette.search_hit
+                },
+            );
+        }
     }
 
     // Zaznaczenie leży pod tekstem, nad tłami komórek.
@@ -820,6 +888,63 @@ fn draw_row(
         }
         x = end;
     }
+}
+
+fn draw_search_bar(ctx: &mut PaintCtx, palette: &Palette, search: &SearchView<'_>, lay: &Layout) {
+    let bar_h = 30.0;
+    let margin = 10.0;
+    let bar = Rect::from_xywh(
+        lay.area.x() + margin,
+        lay.area.bottom() - bar_h - margin,
+        (lay.area.width() - margin * 2.0).max(160.0),
+        bar_h,
+    );
+    // Tło + cienkie obramowanie (góra/dół), żeby pasek odcinał się od siatki.
+    ctx.scene.fill_rect(bar, ctx.theme.colors.card_bg);
+    let border = ctx.theme.colors.border;
+    ctx.scene
+        .fill_rect(Rect::from_xywh(bar.x(), bar.y(), bar.width(), 1.0), border);
+    ctx.scene.fill_rect(
+        Rect::from_xywh(bar.x(), bar.bottom() - 1.0, bar.width(), 1.0),
+        border,
+    );
+
+    let size = ctx.theme.typography.body.size;
+    let cy = bar.center().y;
+    let prompt = "Szukaj:";
+    ctx.label_left(bar.x() + 10.0, cy, prompt, size, weight::BOLD, palette.fg);
+    let prompt_w = ctx.measure(prompt, size, weight::BOLD);
+
+    let (text, color) = if search.query.is_empty() {
+        ("wpisz frazę\u{2026}", ctx.theme.colors.dim_text)
+    } else {
+        (search.query, palette.fg)
+    };
+    ctx.label_left(
+        bar.x() + 10.0 + prompt_w + 8.0,
+        cy,
+        text,
+        size,
+        weight::NORMAL,
+        color,
+    );
+
+    let total = search.hits.len();
+    let current = search.current.map(|index| index + 1).unwrap_or(0);
+    let counter = format!("{current}/{total}");
+    let counter_color = if total == 0 {
+        ctx.theme.colors.dim_text
+    } else {
+        ctx.theme.colors.accent
+    };
+    ctx.label_right(
+        bar.right() - 10.0,
+        cy,
+        &counter,
+        size,
+        weight::BOLD,
+        counter_color,
+    );
 }
 
 fn draw_cursor(
@@ -1195,6 +1320,7 @@ mod tests {
             font_size: 14.0,
             prefs,
             egg: None,
+            search: None,
         }
     }
 

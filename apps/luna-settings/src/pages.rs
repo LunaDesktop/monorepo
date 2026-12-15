@@ -5,12 +5,14 @@
 //! testować bez okna.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use libluna_core::{
-    Accent, GreeterSettings, IconTheme, LockWallpaper, OutputMode, PanelLook, PanelPosition,
-    ThemePreference, TrayStyle,
+    Accent, DecorationsPreference, GreeterSettings, IconTheme, LockWallpaper, OutputMode,
+    PanelLook, PanelPosition, ThemePreference, TrayStyle,
 };
 use libluna_i18n::{tr, tr_args};
+use libluna_render::ImageData;
 use libluna_widgets::IconName;
 use luna::equalizer::{Preset, BAND_LABELS, MAX_GAIN_DB};
 use luna::network::Security;
@@ -21,8 +23,10 @@ use crate::app::SettingsApp;
 /// Strona centrum ustawień.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Page {
-    #[default]
     Appearance,
+    #[default]
+    General,
+    Storage,
     Login,
     LockScreen,
     Notifications,
@@ -45,8 +49,10 @@ pub enum Page {
 }
 
 impl Page {
-    pub const ALL: [Page; 20] = [
+    pub const ALL: [Page; 22] = [
         Page::Appearance,
+        Page::General,
+        Page::Storage,
         Page::Login,
         Page::LockScreen,
         Page::Notifications,
@@ -72,6 +78,8 @@ impl Page {
     pub fn slug(self) -> &'static str {
         match self {
             Page::Appearance => "appearance",
+            Page::General => "general",
+            Page::Storage => "storage",
             Page::Login => "login",
             Page::LockScreen => "lock-screen",
             Page::Notifications => "notifications",
@@ -104,6 +112,8 @@ impl Page {
     pub fn title_key(self) -> &'static str {
         match self {
             Page::Appearance => "Appearance and Icons",
+            Page::General => "General",
+            Page::Storage => "Storage",
             Page::Login => "Login Screen",
             Page::LockScreen => "Lock Screen",
             Page::Notifications => "Notifications",
@@ -115,46 +125,22 @@ impl Page {
             Page::DefaultApps => "Default Applications",
             Page::Network => "Network",
             Page::Bluetooth => "Bluetooth",
-            Page::Input => "Keyboard and Mouse",
+            Page::Input => "Input Devices",
             Page::Shortcuts => "Keyboard Shortcuts",
-            Page::Displays => "Displays",
+            Page::Displays => "Screen",
             Page::Sound => "Sound",
-            Page::Power => "Power",
+            Page::Power => "Battery",
             Page::Printers => "Printers",
             Page::System => "System",
-            Page::About => "About Luna",
-        }
-    }
-
-    /// Klucz tłumaczenia opisu strony.
-    pub fn subtitle_key(self) -> &'static str {
-        match self {
-            Page::Appearance => "Theme, colors and icons in one place",
-            Page::Login => "Wallpaper and colors of the sign-in screen",
-            Page::LockScreen => "Look of your lock screen (no administrator needed)",
-            Page::Notifications => "Control notifications and history",
-            Page::Security => "Apps using microphone, camera and network",
-            Page::Language => "Language, formats and time zone",
-            Page::Workspaces => "Number, names and switching of workspaces",
-            Page::Users => "Local accounts on this computer",
-            Page::Accessibility => "Text size, contrast and motion",
-            Page::DefaultApps => "Programs used to open files and links",
-            Page::Network => "Wi-Fi, wired and VPN connections (NetworkManager)",
-            Page::Bluetooth => "Adapter, scanning and pairing (BlueZ)",
-            Page::Input => "Key repeat, scrolling and touchpad",
-            Page::Shortcuts => "Desktop shortcuts with Super, Ctrl or Alt",
-            Page::Displays => "Displays, resolution and color profiles",
-            Page::Sound => "Volume, devices and equalizer",
-            Page::Power => "Battery, power profiles and sleep",
-            Page::Printers => "Printers and print queues (CUPS)",
-            Page::System => "System and environment information",
-            Page::About => "About the Luna desktop",
+            Page::About => "About",
         }
     }
 
     pub fn icon(self) -> IconName {
         match self {
             Page::Appearance => IconName::Brightness,
+            Page::General => IconName::Settings,
+            Page::Storage => IconName::Archive,
             Page::Login => IconName::User,
             Page::LockScreen => IconName::Lock,
             Page::Notifications => IconName::Bell,
@@ -211,6 +197,14 @@ pub enum Action {
     OpenAddAccount,
     /// Otwiera formularz zmiany hasła wskazanego konta.
     OpenPasswordChange(String),
+    /// Otwiera wybór pliku na zdjęcie profilowe.
+    OpenAvatarPicker,
+    /// Zapisuje kadr z otwartego edytora zdjęcia profilowego.
+    SaveAvatar,
+    /// Zamyka edytor zdjęcia profilowego bez zapisu.
+    CloseAvatarEditor,
+    /// Usuwa zdjęcie profilowe (powrót do inicjałów).
+    RemoveAvatar,
     // — Korektor (PipeWire + LADSPA) —
     ToggleEqualizer,
     SetEqPreset(Preset),
@@ -278,8 +272,10 @@ pub enum Action {
     // — Panel —
     /// Krawędź ekranu, do której przyklejony jest panel (góra/dół/lewa/prawa).
     SetPanelPosition(libluna_core::PanelPosition),
-    /// Wygląd panelu (klasyczny Luna albo pływający, jak w macOS).
+    /// Wygląd panelu (klasyczny Luna albo pływający, zaokrąglony pasek).
     SetPanelLook(libluna_core::PanelLook),
+    /// Wygląd paska tytułu rysowanego przez kompozytor (SSD).
+    SetDecorationsPreference(DecorationsPreference),
     /// Sposób pokazywania tray’a: same ikony albo ikona + nazwa.
     SetTrayStyle(libluna_core::TrayStyle),
     /// Ustawia strefę systemową przez `pkexec timedatectl` (wymaga autoryzacji).
@@ -375,6 +371,16 @@ pub enum Action {
     ResetShortcuts,
     /// Klik w numer wersji na stronie „O Lunie” (easter egg).
     AboutVersionClick,
+    /// Przechodzi do wskazanej strony (skróty z podsumowania „Ogólne”).
+    GoToPage(Page),
+    /// Wraca do strony nadrzędnej (z podstrony otwartej linkiem).
+    Back,
+    /// Otwiera stronę z wyniku globalnego wyszukiwania (czyści frazę).
+    /// `info` = trafienie z technicznej grupy — otwórz też panel Info.
+    SearchResult {
+        page: Page,
+        info: bool,
+    },
 }
 
 /// Rodzaj wyszukiwanego wyboru.
@@ -388,12 +394,20 @@ pub enum PickerKind {
     Resolution,
     /// Odświeżanie dla wybranej rozdzielczości.
     Refresh,
+    /// Skala interfejsu monitora (100–200%).
+    Scale,
     /// Profil kolorów dla wybranego urządzenia colord (`SettingsApp::color_target`).
     ColorProfile,
     /// Domyślna aplikacja dla kategorii (`SettingsApp::default_app_target`).
     DefaultApp,
     /// Styl wyglądu z katalogów `luna/themes` (`SettingsApp::styles`).
     Style,
+    /// Czcionka interfejsu (`SettingsApp::font_families`).
+    Font,
+    /// Przeglądarka plików z fontami — instalacja z dysku.
+    FontFile,
+    /// Wygląd przycisków okna (domyślne / z motywu / kolorowe).
+    Decorations,
 }
 
 /// Do czego należy wybrany akcent.
@@ -472,6 +486,11 @@ pub enum Control {
     Wallpaper {
         path: PathBuf,
         selected: bool,
+    },
+    /// Okrągłe zdjęcie profilowe (albo inicjały, gdy nie ma pliku).
+    Avatar {
+        image: Option<Arc<ImageData>>,
+        initials: String,
     },
     Button {
         label: String,
@@ -583,10 +602,37 @@ fn row_buttons(
     )
 }
 
+/// Wiersz otwierający podstronę (chevron po prawej, klik w cały wiersz).
+fn subpage_row(title: impl Into<String>, target: Page) -> Row {
+    row(
+        title,
+        Control::Value("›".to_owned()),
+        Action::GoToPage(target),
+    )
+}
+
+/// Grupa linków do podstron (np. „Więcej ustawień”).
+fn subpages(title: impl Into<String>, pages: &[Page]) -> Group {
+    group(
+        title,
+        pages
+            .iter()
+            .map(|page| subpage_row(tr(page.title_key()), *page))
+            .collect(),
+    )
+}
+
 /// Buduje grupy i wiersze dla aktywnej strony.
 pub fn groups(app: &SettingsApp) -> Vec<Group> {
-    match app.page {
+    groups_for(app, app.page)
+}
+
+/// Grupy i wiersze dla dowolnej strony (bez zmieniania `app.page`).
+pub fn groups_for(app: &SettingsApp, page: Page) -> Vec<Group> {
+    match page {
         Page::Appearance => appearance(app),
+        Page::General => general(app),
+        Page::Storage => storage(app),
         Page::Notifications => notifications(app),
         Page::Security => security(app),
         Page::Language => language(app),
@@ -620,6 +666,123 @@ pub fn content_groups(app: &SettingsApp) -> Vec<Group> {
 /// Grupy techniczne dla panelu Info (konfiguracja, ścieżki, backendy).
 pub fn info_groups(app: &SettingsApp) -> Vec<Group> {
     groups(app).into_iter().filter(|group| group.info).collect()
+}
+
+/// Pojedynczy wynik wyszukiwania ustawień (wiersz z dowolnej strony).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SearchHit {
+    pub page: Page,
+    /// Nazwa grupy, w której znajduje się wiersz.
+    pub group: String,
+    pub title: String,
+    pub subtitle: Option<String>,
+    /// Grupa techniczna (widoczna w panelu Info, nie w treści).
+    pub info: bool,
+}
+
+/// Grupy wyświetlane w treści: strona albo wyniki wyszukiwania.
+pub fn display_groups(app: &SettingsApp) -> Vec<Group> {
+    if app.nav_query.text().trim().is_empty() {
+        content_groups(app)
+    } else if app.search_results.is_empty() {
+        // Zabezpieczenie: tekst ustawiony bez `rebuild_nav` (np. testy).
+        search_groups(app)
+    } else {
+        app.search_results.clone()
+    }
+}
+
+/// Wyszukuje frazę we wszystkich stronach, grupach i wierszach.
+pub fn search_hits(app: &SettingsApp, query: &str) -> Vec<SearchHit> {
+    let needle = fold(query.trim());
+    if needle.is_empty() {
+        return Vec::new();
+    }
+    let mut hits = Vec::new();
+    for page in Page::ALL {
+        let page_matches = fold(&tr(page.title_key())).contains(&needle);
+        for group in groups_for(app, page) {
+            let group_matches = fold(&group.title).contains(&needle);
+            for row in &group.rows {
+                let row_matches = fold(&row.title).contains(&needle)
+                    || row
+                        .subtitle
+                        .as_deref()
+                        .is_some_and(|subtitle| fold(subtitle).contains(&needle));
+                if page_matches || group_matches || row_matches {
+                    hits.push(SearchHit {
+                        page,
+                        group: group.title.clone(),
+                        title: row.title.clone(),
+                        subtitle: row.subtitle.clone(),
+                        info: group.info,
+                    });
+                }
+            }
+        }
+    }
+    hits
+}
+
+/// Buduje karty wyników dla bieżącej frazy (grupowane po stronie).
+pub fn search_groups(app: &SettingsApp) -> Vec<Group> {
+    let hits = search_hits(app, app.nav_query.text());
+    if hits.is_empty() {
+        return vec![group(
+            tr("No results"),
+            vec![info_row(
+                tr("No matching settings"),
+                tr("Try a different word"),
+            )],
+        )];
+    }
+    let mut groups = Vec::new();
+    for page in Page::ALL {
+        let mut rows = Vec::new();
+        for hit in hits.iter().filter(|hit| hit.page == page) {
+            let subtitle = match hit.subtitle.as_deref() {
+                Some(subtitle) if !subtitle.is_empty() => {
+                    format!("{} · {subtitle}", hit.group)
+                }
+                _ => hit.group.clone(),
+            };
+            rows.push(row_sub(
+                hit.title.clone(),
+                subtitle,
+                Control::Value("›".to_owned()),
+                Action::SearchResult {
+                    page,
+                    info: hit.info,
+                },
+            ));
+        }
+        if !rows.is_empty() {
+            groups.push(group(tr(page.title_key()), rows));
+        }
+    }
+    groups
+}
+
+/// Składa tekst do porównań: małe litery i bez polskich znaków diakrytycznych.
+fn fold(text: &str) -> String {
+    text.to_lowercase()
+        .chars()
+        .map(|ch| match ch {
+            'ą' => 'a',
+            'ć' => 'c',
+            'ę' => 'e',
+            'ł' => 'l',
+            'ń' => 'n',
+            'ó' => 'o',
+            'ś' => 's',
+            'ź' | 'ż' => 'z',
+            'ä' => 'a',
+            'ö' => 'o',
+            'ü' => 'u',
+            'ß' => 's',
+            other => other,
+        })
+        .collect()
 }
 
 fn appearance(app: &SettingsApp) -> Vec<Group> {
@@ -659,17 +822,21 @@ fn appearance(app: &SettingsApp) -> Vec<Group> {
         ),
     ];
 
+    let current_style = app
+        .style
+        .as_deref()
+        .and_then(|id| app.styles.iter().find(|style| style.id == id));
     if !app.styles.is_empty() {
         // Style są plikami `.theme` z katalogów użytkownika/systemu, więc lista
         // bywa długa — wygodniej wybrać ją pickerem niż segmentami.
-        let current = app
-            .style
-            .as_deref()
-            .and_then(|id| app.styles.iter().find(|style| style.id == id))
+        let current = current_style
             .map(|style| style.name.clone())
             .unwrap_or_else(|| tr("Default"));
-        theme_rows.push(row(
+        theme_rows.push(row_sub(
             tr("Style"),
+            current_style
+                .and_then(|style| style.description.clone())
+                .unwrap_or_else(|| tr("Choose a visual style for the whole environment")),
             Control::Select { value: current },
             Action::OpenPicker(PickerKind::Style),
         ));
@@ -711,12 +878,45 @@ fn appearance(app: &SettingsApp) -> Vec<Group> {
         IconName::Wifi,
         IconName::Moon,
     ];
-    let external = match &app.icons.external {
+    let effective_icon_set = app.icons.effective_external();
+    let external = match &effective_icon_set {
         Some(name) => libluna_core::icons::find_icon_set(name)
             .map(|set| libluna_core::icons::icon_set_display_name(&set))
             .unwrap_or_else(|| name.clone()),
         None => tr("Vector icons (Luna)"),
     };
+    let theme_assets = current_style.map(|style| &style.assets);
+    let mut supplied_assets = Vec::new();
+    if let Some(assets) = theme_assets {
+        if assets.icon_theme.is_some() {
+            supplied_assets.push(tr("icons"));
+        }
+        if assets.cursor_theme.is_some() {
+            supplied_assets.push(tr("cursor"));
+        }
+        if assets.font_regular.is_some() {
+            supplied_assets.push(tr("interface font"));
+        }
+        if assets.font_mono.is_some() {
+            supplied_assets.push(tr("monospace font"));
+        }
+    }
+    let asset_summary = if supplied_assets.is_empty() {
+        tr("Uses your separately selected icons and fonts; no bundled cursor")
+    } else {
+        format!(
+            "{}: {}",
+            tr("Provided by this theme"),
+            supplied_assets.join(", ")
+        )
+    };
+    theme_rows.push(row_sub(
+        tr("Theme components"),
+        asset_summary,
+        Control::None,
+        Action::None,
+    ));
+
     let dirs = libluna_core::icons::icon_search_dirs()
         .iter()
         .map(|path| path.display().to_string())
@@ -828,22 +1028,16 @@ fn appearance(app: &SettingsApp) -> Vec<Group> {
         ),
         row_sub(
             tr("Panel look"),
-            if PanelLook::MacOs.available() {
-                tr("A full-width bar or a floating rounded dock")
-            } else {
-                tr(
-                    "The Luna bar is available now — the macOS-style floating dock is coming in a later version",
-                )
-            },
+            tr("A full-width bar or a floating rounded bar"),
             Control::Segmented {
-                options: vec![tr("Luna"), tr("macOS")],
+                options: vec![tr("Luna"), tr("Floating")],
                 selected: match app.panel.look {
                     PanelLook::Luna => 0,
-                    PanelLook::MacOs => 1,
+                    PanelLook::Floating => 1,
                 },
                 actions: vec![
                     Action::SetPanelLook(PanelLook::Luna),
-                    Action::SetPanelLook(PanelLook::MacOs),
+                    Action::SetPanelLook(PanelLook::Floating),
                 ],
             },
             Action::None,
@@ -866,11 +1060,50 @@ fn appearance(app: &SettingsApp) -> Vec<Group> {
         ),
     ];
 
+    let font_name = if app.font_name.is_empty() {
+        tr("System default")
+    } else {
+        app.font_name.clone()
+    };
+    let font_rows = vec![
+        row_sub(
+            tr("Interface font"),
+            tr("Used by the panel, windows and applications"),
+            Control::Select { value: font_name },
+            Action::OpenPicker(PickerKind::Font),
+        ),
+        row_sub(
+            tr("Install from disk"),
+            tr("Add a .ttf or .otf file and use it right away"),
+            Control::Button {
+                label: tr("Browse…"),
+                suggested: false,
+            },
+            Action::OpenPicker(PickerKind::FontFile),
+        ),
+    ];
+
+    let decorations_label = match app.window_settings.decorations {
+        DecorationsPreference::Default => tr("Default decorations"),
+        DecorationsPreference::Theme => tr("Theme decorations"),
+        DecorationsPreference::Colorful => tr("Colored buttons"),
+    };
+    let windows_rows = vec![row_sub(
+        tr("Window decorations"),
+        tr("Defaults, the active theme, or forced colored buttons"),
+        Control::Select {
+            value: decorations_label,
+        },
+        Action::OpenPicker(PickerKind::Decorations),
+    )];
+
     vec![
         group(tr("Theme"), theme_rows),
+        group(tr("Fonts"), font_rows),
         group(tr("Wallpaper"), wallpaper_rows),
         group(tr("Desktop"), desktop_rows),
         group(tr("Panel"), panel_rows),
+        group(tr("Windows"), windows_rows),
         group(
             tr("Icons"),
             vec![
@@ -893,6 +1126,10 @@ fn appearance(app: &SettingsApp) -> Vec<Group> {
                 row(tr("Preview"), Control::IconStrip(preview), Action::None),
             ],
         ),
+        subpages(
+            tr("More settings"),
+            &[Page::Login, Page::LockScreen, Page::Workspaces],
+        ),
         info_group(
             tr("Information"),
             vec![
@@ -903,6 +1140,207 @@ fn appearance(app: &SettingsApp) -> Vec<Group> {
                 value_row(tr("Installed icon sets"), app.icon_sets.len().to_string()),
                 info_row(tr("Icon directories"), dirs),
             ],
+        ),
+    ]
+}
+
+/// Zużycie dysku i pamięci RAM (odczytywane poza pętlą klatki).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct StorageInfo {
+    pub total: u64,
+    pub used: u64,
+    pub avail: u64,
+    pub ram_total: u64,
+    pub ram_available: u64,
+}
+
+/// Odczytuje zajętość dysku `/` (`df`) oraz pamięci RAM (`/proc/meminfo`).
+pub fn storage_usage() -> Option<StorageInfo> {
+    let (total, used, avail) = disk_usage("/")?;
+    let (ram_total, ram_available) = memory_usage().unwrap_or((0, 0));
+    Some(StorageInfo {
+        total,
+        used,
+        avail,
+        ram_total,
+        ram_available,
+    })
+}
+
+fn disk_usage(path: &str) -> Option<(u64, u64, u64)> {
+    let output = std::process::Command::new("df")
+        .args(["-B1", "--output=size,used,avail"])
+        .arg(path)
+        .env("LC_ALL", "C")
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8(output.stdout).ok()?;
+    let line = text.lines().nth(1)?;
+    let mut fields = line.split_whitespace();
+    let total = fields.next()?.parse().ok()?;
+    let used = fields.next()?.parse().ok()?;
+    let avail = fields.next()?.parse().ok()?;
+    Some((total, used, avail))
+}
+
+fn memory_usage() -> Option<(u64, u64)> {
+    let text = std::fs::read_to_string("/proc/meminfo").ok()?;
+    let mut total = 0u64;
+    let mut available = 0u64;
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix("MemTotal:") {
+            total = rest.split_whitespace().next()?.parse::<u64>().ok()? * 1024;
+        } else if let Some(rest) = line.strip_prefix("MemAvailable:") {
+            available = rest.split_whitespace().next()?.parse::<u64>().ok()? * 1024;
+        }
+    }
+    (total > 0).then_some((total, available))
+}
+
+/// Formatuje bajty w jednostkach dziesiętnych (KB, MB, GB, TB).
+fn format_bytes(bytes: u64) -> String {
+    const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1000.0 && unit + 1 < UNITS.len() {
+        value /= 1000.0;
+        unit += 1;
+    }
+    if unit == 0 {
+        format!("{bytes} B")
+    } else {
+        format!("{value:.1} {}", UNITS[unit])
+    }
+}
+
+/// Strona „Ogólne”: konto, język i czas, sesja oraz skróty do podstron.
+fn general(app: &SettingsApp) -> Vec<Group> {
+    let language_name = app
+        .languages
+        .iter()
+        .find(|(code, _)| *code == app.language)
+        .map(|(code, name)| format!("{name} ({code})"))
+        .unwrap_or_else(|| app.language.clone());
+    let locale = app.region.effective_locale();
+    let timezone = app.region.effective_timezone();
+
+    vec![
+        group(
+            tr("Account"),
+            vec![
+                value_row(tr("User"), app.user.clone()),
+                value_row(tr("Hostname"), hostname()),
+                value_row(tr("Operating system"), os_pretty_name()),
+            ],
+        ),
+        group(
+            tr("Language and time"),
+            vec![
+                row_sub(
+                    tr("Interface language"),
+                    tr("Applies immediately to all Luna apps"),
+                    Control::Select {
+                        value: language_name,
+                    },
+                    Action::OpenPicker(PickerKind::Language),
+                ),
+                row_sub(
+                    tr("Region and formats"),
+                    tr("Date, time and number formats"),
+                    Control::Select { value: locale },
+                    Action::OpenPicker(PickerKind::Locale),
+                ),
+                row_sub(
+                    tr("Time zone"),
+                    tr("Used by the Luna clock (per session)"),
+                    Control::Select { value: timezone },
+                    Action::OpenPicker(PickerKind::Timezone),
+                ),
+                row_sub(
+                    tr("Automatic time"),
+                    tr("Synchronize the clock over the network (NTP)"),
+                    Control::Switch(app.ntp.unwrap_or(false)),
+                    Action::ToggleNtp,
+                ),
+            ],
+        ),
+        group(
+            tr("Session"),
+            vec![idle_row(
+                tr("Lock after inactivity"),
+                tr("The lock screen appears when there is no keyboard or mouse input"),
+                app.idle.lock_secs,
+                Action::SetIdleLock,
+            )],
+        ),
+        subpages(
+            tr("More settings"),
+            &[
+                Page::Users,
+                Page::Language,
+                Page::DefaultApps,
+                Page::Accessibility,
+                Page::Security,
+            ],
+        ),
+    ]
+}
+
+/// Strona „Pamięć”: zajętość dysku i pamięci RAM.
+fn storage(app: &SettingsApp) -> Vec<Group> {
+    let Some(info) = app.storage else {
+        return vec![group(
+            tr("Storage"),
+            vec![info_row(
+                tr("Storage information unavailable"),
+                tr("Could not read disk usage"),
+            )],
+        )];
+    };
+    let percent = |part: u64, whole: u64| {
+        if whole == 0 {
+            "—".to_owned()
+        } else {
+            format!("{:.0} %", part as f64 / whole as f64 * 100.0)
+        }
+    };
+
+    vec![
+        group(
+            tr("Disk"),
+            vec![
+                value_row(tr("Total"), format_bytes(info.total)),
+                value_row(
+                    tr("Used"),
+                    format!(
+                        "{} ({})",
+                        format_bytes(info.used),
+                        percent(info.used, info.total)
+                    ),
+                ),
+                value_row(tr("Available"), format_bytes(info.avail)),
+            ],
+        ),
+        group(
+            tr("RAM"),
+            vec![
+                value_row(tr("Total"), format_bytes(info.ram_total)),
+                value_row(
+                    tr("Available"),
+                    format!(
+                        "{} ({})",
+                        format_bytes(info.ram_available),
+                        percent(info.ram_available, info.ram_total)
+                    ),
+                ),
+            ],
+        ),
+        info_group(
+            tr("Information"),
+            vec![info_row(tr("Sources"), "/proc/meminfo · df")],
         ),
     ]
 }
@@ -1962,6 +2400,7 @@ fn input(app: &SettingsApp) -> Vec<Group> {
                 ),
             ],
         ),
+        subpages(tr("More settings"), &[Page::Shortcuts]),
         info_group(
             tr("Configuration"),
             vec![
@@ -2039,6 +2478,7 @@ fn displays(app: &SettingsApp) -> Vec<Group> {
             }
         })
         .unwrap_or_else(|| tr("Auto"));
+    let scale_percent = app.displays.scale_percent_for(&monitor.name).unwrap_or(100);
     let mode_rows = vec![
         row_sub(
             tr("Resolution"),
@@ -2054,6 +2494,14 @@ fn displays(app: &SettingsApp) -> Vec<Group> {
             tr("Refresh rate"),
             Control::Select { value: refresh },
             Action::OpenPicker(PickerKind::Refresh),
+        ),
+        row_sub(
+            tr("Scale"),
+            tr("Applies immediately and is remembered after logout"),
+            Control::Select {
+                value: format!("{scale_percent}%"),
+            },
+            Action::OpenPicker(PickerKind::Scale),
         ),
     ];
 
@@ -2438,7 +2886,35 @@ fn users(app: &SettingsApp) -> Vec<Group> {
     };
 
     let helper_ready = crate::accounts_admin::helper_path().is_some();
+    let initials = current
+        .map(|account| crate::avatar::initials(account.display_name(), &account.login))
+        .unwrap_or_else(|| crate::avatar::initials("", &app.user));
+    let mut profile = vec![row_sub(
+        tr("Profile picture"),
+        if app.avatar.is_some() {
+            tr("Shown on the sign-in screen and in the users list")
+        } else {
+            tr("Initials are shown until you pick a picture")
+        },
+        Control::Avatar {
+            image: app.avatar.clone(),
+            initials,
+        },
+        Action::OpenAvatarPicker,
+    )];
+    if app.avatar.is_some() {
+        profile.push(row_sub(
+            tr("Remove picture"),
+            tr("Return to the initials of your name"),
+            Control::Button {
+                label: tr("Remove"),
+                suggested: false,
+            },
+            Action::RemoveAvatar,
+        ));
+    }
     vec![
+        group(tr("Profile picture"), profile),
         group(tr("Accounts"), rows),
         sessions_group(app),
         group(
@@ -2842,6 +3318,10 @@ fn shortcuts(app: &SettingsApp) -> Vec<Group> {
             Action::RecordShortcut(action),
         ));
     }
+    rows.push(info_row(
+        "PrintScreen",
+        tr("Takes a screenshot immediately, without the menu, in addition to the shortcut above"),
+    ));
     vec![
         group(tr("Shortcuts"), rows),
         group(
@@ -2902,7 +3382,7 @@ fn power(app: &SettingsApp) -> Vec<Group> {
         None => vec![value_row(tr("Battery"), tr("No battery (desktop)"))],
     };
 
-    let mut groups = vec![group(tr("Battery"), battery_rows)];
+    let mut groups = vec![group(tr("Battery status"), battery_rows)];
     if app.power_profiles.available {
         groups.push(power_profile_group(app));
     } else {
@@ -3008,8 +3488,12 @@ fn system() -> Vec<Group> {
                 value_row(tr("Compositor"), "Selene"),
                 value_row(tr("Shell"), "luna-shell"),
                 value_row(tr("Toolkit"), "libLuna"),
-                value_row(tr("Luna version"), env!("CARGO_PKG_VERSION")),
+                value_row(tr("Luna version"), libluna_core::VERSION),
             ],
+        ),
+        subpages(
+            tr("More settings"),
+            &[Page::Network, Page::Bluetooth, Page::Printers],
         ),
     ]
 }
@@ -3021,7 +3505,7 @@ fn about(app: &SettingsApp) -> Vec<Group> {
             vec![
                 row(
                     tr("Version"),
-                    Control::Value(env!("CARGO_PKG_VERSION").to_owned()),
+                    Control::Value(libluna_core::VERSION.to_owned()),
                     Action::AboutVersionClick,
                 ),
                 value_row(tr("Desktop environment"), "Luna"),
@@ -3197,6 +3681,14 @@ pub(crate) fn parse_runtime_outputs(text: &str) -> Vec<Monitor> {
         let width = fields[1].trim().parse().unwrap_or(0);
         let height = fields[2].trim().parse().unwrap_or(0);
         let refresh = fields[3].trim().parse().unwrap_or(0);
+        // Starsze Selene zapisywało mHz (`74973`); normalizujemy do Hz.
+        //
+        // Older Selene snapshots used millihertz; normalise to Hz.
+        let refresh: u32 = if refresh > 1000 {
+            (f64::from(refresh) / 1000.0).round() as u32
+        } else {
+            refresh
+        };
         let x = fields[4].trim().parse().unwrap_or(0);
         let y = fields[5].trim().parse().unwrap_or(0);
         let mut modes: Vec<OutputMode> = fields[7]
@@ -3323,7 +3815,6 @@ mod tests {
     fn all_pages_have_titles_and_icons() {
         for page in Page::ALL {
             assert!(!page.title_key().is_empty());
-            assert!(!page.subtitle_key().is_empty());
         }
     }
 
@@ -3514,6 +4005,37 @@ mod tests {
             }
             other => panic!("oczekiwano przycisków, jest {other:?}"),
         }
+    }
+
+    #[test]
+    fn displays_page_offers_interface_scale() {
+        let mut app = app_with(Page::Displays);
+        app.monitors = vec![Monitor {
+            name: "DP-1".into(),
+            connected: true,
+            enabled: true,
+            width: 1920,
+            height: 1080,
+            refresh: 60,
+            x: 0,
+            y: 0,
+            modes: vec![OutputMode::new(1920, 1080, 60)],
+        }];
+        app.selected_monitor = 0;
+        app.displays.set_scale_percent("DP-1", Some(125));
+
+        let groups = groups(&app);
+        let row = groups
+            .iter()
+            .flat_map(|group| group.rows.iter())
+            .find(|row| row.title == tr("Scale"))
+            .expect("wiersz skali interfejsu");
+        assert!(
+            matches!(&row.control, Control::Select { value } if value == "125%"),
+            "oczekiwano 125%, jest {:?}",
+            row.control
+        );
+        assert_eq!(row.action, Action::OpenPicker(PickerKind::Scale));
     }
 
     #[test]
@@ -3803,6 +4325,77 @@ mod tests {
             .find(|group| group.title == tr("Current account"))
             .expect("grupa szczegółów");
         assert!(details.rows.iter().any(|row| row.title == tr("Login")));
+    }
+
+    #[test]
+    fn users_page_offers_profile_picture() {
+        use libluna_core::accounts::UserAccount;
+
+        let mut app = SettingsApp::new(&libluna_core::ThemeSettings::load());
+        app.page = Page::Users;
+        app.user = "ala".to_owned();
+        app.avatar = None;
+        app.accounts = vec![UserAccount {
+            login: "ala".to_owned(),
+            full_name: "Ala Kowalska".to_owned(),
+            uid: 1000,
+            gid: 1000,
+            home: "/home/ala".to_owned(),
+            shell: "/bin/bash".to_owned(),
+            admin: false,
+            current: true,
+        }];
+        let page_groups = groups(&app);
+        let profile = page_groups
+            .iter()
+            .find(|group| group.title == tr("Profile picture"))
+            .expect("grupa zdjęcia profilowego");
+        assert_eq!(profile.rows[0].action, Action::OpenAvatarPicker);
+        assert!(matches!(
+            &profile.rows[0].control,
+            Control::Avatar {
+                image: None,
+                initials,
+            } if initials == "AK"
+        ));
+        assert!(!profile
+            .rows
+            .iter()
+            .any(|row| row.action == Action::RemoveAvatar));
+
+        app.avatar = Some(Arc::new(ImageData::new(2, 2, vec![200; 2 * 2 * 4])));
+        let page_groups = groups(&app);
+        let profile = page_groups
+            .iter()
+            .find(|group| group.title == tr("Profile picture"))
+            .expect("grupa zdjęcia profilowego");
+        assert!(matches!(
+            &profile.rows[0].control,
+            Control::Avatar { image: Some(_), .. }
+        ));
+        assert!(profile
+            .rows
+            .iter()
+            .any(|row| row.action == Action::RemoveAvatar));
+    }
+
+    #[test]
+    fn appearance_page_offers_window_decoration_style() {
+        let app = app_with(Page::Appearance);
+        let page_groups = groups(&app);
+        let windows = page_groups
+            .iter()
+            .find(|group| group.title == tr("Windows"))
+            .expect("grupa Windows");
+        match &windows.rows[0].control {
+            Control::Select { .. } => {
+                assert_eq!(
+                    windows.rows[0].action,
+                    Action::OpenPicker(PickerKind::Decorations)
+                );
+            }
+            other => panic!("oczekiwano wyboru, jest {other:?}"),
+        }
     }
 
     #[test]
@@ -4144,6 +4737,39 @@ mod tests {
     }
 
     #[test]
+    fn global_search_finds_rows_across_pages() {
+        let app = app_with(Page::General);
+        let hits = search_hits(&app, &tr("Theme mode"));
+        assert!(hits.iter().any(|hit| hit.page == Page::Appearance));
+        assert!(search_hits(&app, "zzz-nie-ma").is_empty());
+    }
+
+    #[test]
+    fn global_search_results_navigate_to_the_page() {
+        let mut app = app_with(Page::General);
+        app.nav_query.set_text(&tr("Theme mode"));
+        app.search_results = search_groups(&app);
+        let groups = display_groups(&app);
+        let action = groups
+            .iter()
+            .flat_map(|group| group.rows.iter())
+            .map(|row| row.action.clone())
+            .find(|action| matches!(action, Action::SearchResult { .. }));
+        assert_eq!(
+            action,
+            Some(Action::SearchResult {
+                page: Page::Appearance,
+                info: false,
+            })
+        );
+    }
+
+    #[test]
+    fn search_folds_polish_diacritics() {
+        assert_eq!(fold("Dźwięk i Łączność"), "dzwiek i lacznosc");
+    }
+
+    #[test]
     fn appearance_page_offers_panel_position_and_look() {
         let app = app_with(Page::Appearance);
         let groups = groups(&app);
@@ -4177,15 +4803,79 @@ mod tests {
         assert_eq!(looks, PanelLook::ALL.len());
         assert_eq!(trays, TrayStyle::ALL.len());
 
-        // Dopóki dock macOS jest zablokowany, podpowiedź musi to zapowiadać.
-        if !PanelLook::MacOs.available() {
-            let hint = groups
-                .iter()
-                .flat_map(|group| &group.rows)
-                .find(|row| row.title == tr("Panel look"))
-                .and_then(|row| row.subtitle.as_deref())
-                .unwrap_or_default();
-            assert!(hint.contains("macOS"), "{hint}");
-        }
+        // Obie opcje wyglądu muszą być dostępne — pływający pasek nie jest
+        // już ukryty za obietnicą przyszłej wersji.
+        let hint = groups
+            .iter()
+            .flat_map(|group| &group.rows)
+            .find(|row| row.title == tr("Panel look"))
+            .and_then(|row| row.subtitle.as_deref())
+            .unwrap_or_default();
+        assert!(!hint.contains("macOS"), "{hint}");
+        let options = groups
+            .iter()
+            .flat_map(|group| &group.rows)
+            .find_map(|row| match &row.control {
+                Control::Segmented { options, .. } if row.title == tr("Panel look") => {
+                    Some(options.clone())
+                }
+                _ => None,
+            })
+            .expect("segmented panel look");
+        assert_eq!(options.len(), PanelLook::ALL.len());
+        assert!(options.contains(&tr("Floating")));
+    }
+
+    #[test]
+    fn appearance_page_offers_font_choice_and_install() {
+        let app = app_with(Page::Appearance);
+        let groups = groups(&app);
+        let titles = row_titles(&groups);
+        assert!(titles.iter().any(|title| title == &tr("Interface font")));
+        assert!(titles.iter().any(|title| title == &tr("Install from disk")));
+
+        let actions: Vec<&Action> = groups
+            .iter()
+            .flat_map(|group| &group.rows)
+            .map(|row| &row.action)
+            .collect();
+        assert!(actions.contains(&&Action::OpenPicker(PickerKind::Font)));
+        assert!(actions.contains(&&Action::OpenPicker(PickerKind::FontFile)));
+    }
+
+    #[test]
+    fn font_picker_lists_system_default_and_families() {
+        let mut app = app_with(Page::Appearance);
+        app.font_families = vec![libluna_core::fonts::FontFamily {
+            name: "Test Sans".to_owned(),
+            regular: PathBuf::from("/tmp/TestSans-Regular.ttf"),
+            bold: None,
+        }];
+        let items = app.picker_items(PickerKind::Font);
+        assert_eq!(items[0].label, tr("System default"));
+        assert_eq!(items[0].value, "");
+        assert_eq!(items[1].label, "Test Sans");
+        assert_eq!(items[1].value, "/tmp/TestSans-Regular.ttf");
+    }
+
+    #[test]
+    fn font_file_picker_lists_only_fonts_and_folders() {
+        let dir = std::env::temp_dir().join(format!("luna-fonts-picker-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        std::fs::write(dir.join("Example.ttf"), b"x").unwrap();
+        std::fs::write(dir.join("photo.png"), b"x").unwrap();
+
+        let mut app = app_with(Page::Appearance);
+        app.font_dir = dir.clone();
+        app.font_entries = libluna_core::fonts::scan_dir(&dir);
+        let items = app.picker_items(PickerKind::FontFile);
+        assert!(items.iter().any(|item| item.label == "sub/"));
+        assert!(items.iter().any(|item| item.label == "Example.ttf"));
+        assert!(!items.iter().any(|item| item.label == "photo.png"));
+        assert!(items
+            .iter()
+            .all(|item| item.value.starts_with("dir:") || item.value.starts_with("file:")));
+
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

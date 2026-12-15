@@ -9,7 +9,7 @@
 //! katalogów i format pliku konfiguracji. Aplikacja `luna-desktop` tylko rysuje
 //! wynik i wykonuje akcje na plikach.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -42,6 +42,11 @@ pub struct DesktopEntry {
 pub struct DesktopSettings {
     /// Katalogi pokazywane na pulpicie (kolejność = kolejność skanowania).
     pub folders: Vec<PathBuf>,
+    /// Katalogi tylko dla konkretnego monitora (`folder@N` w `desktop.conf`).
+    /// Brak wpisu = monitor u̇ywa `folders`. Każdy monitor ma wtedy własne ikony.
+    ///
+    /// Per-monitor folders (`folder@N`); a missing entry falls back to `folders`.
+    pub per_output_folders: BTreeMap<usize, Vec<PathBuf>>,
     /// Bok ikony w pikselach logicznych.
     pub icon_size: f32,
     /// Odstęp siatki (ikona + etykieta + margines).
@@ -54,6 +59,7 @@ impl Default for DesktopSettings {
     fn default() -> Self {
         Self {
             folders: vec![desktop_dir()],
+            per_output_folders: BTreeMap::new(),
             icon_size: 64.0,
             grid: 96.0,
             labels: true,
@@ -80,7 +86,7 @@ impl DesktopSettings {
         for (key, value) in parse_pairs(text) {
             match key.as_str() {
                 "folder" => {
-                    let path = PathBuf::from(value);
+                    let path = PathBuf::from(&value);
                     if !path.as_os_str().is_empty() && !folders.contains(&path) {
                         folders.push(path);
                     }
@@ -96,13 +102,36 @@ impl DesktopSettings {
                     }
                 }
                 "labels" => out.labels = value != "0" && !value.eq_ignore_ascii_case("false"),
-                _ => {}
+                // `folder@N` — katalog tylko dla monitora N.
+                other => {
+                    if let Some(index) = other.strip_prefix("folder@") {
+                        if let Ok(output) = index.trim().parse::<usize>() {
+                            let path = PathBuf::from(&value);
+                            if !path.as_os_str().is_empty() {
+                                let list = out.per_output_folders.entry(output).or_default();
+                                if !list.contains(&path) {
+                                    list.push(path);
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
         if !folders.is_empty() {
             out.folders = folders;
         }
         out
+    }
+
+    /// Katalogi do pokazania na monitorze `output` (0-based).
+    ///
+    /// Folders to show on monitor `output`; per-output entries win over the global list.
+    pub fn folders_for(&self, output: usize) -> &[PathBuf] {
+        match self.per_output_folders.get(&output) {
+            Some(folders) if !folders.is_empty() => folders,
+            _ => &self.folders,
+        }
     }
 
     /// Zapisuje ustawienia do `~/.config/luna/desktop.conf`.
@@ -117,6 +146,11 @@ impl DesktopSettings {
         let mut text = String::from("# Pulpit Luny — ustawienia ikon\n");
         for folder in &self.folders {
             text.push_str(&format!("folder = {}\n", folder.display()));
+        }
+        for (output, folders) in &self.per_output_folders {
+            for folder in folders {
+                text.push_str(&format!("folder@{} = {}\n", output, folder.display()));
+            }
         }
         text.push_str(&format!("icon_size = {}\n", self.icon_size));
         text.push_str(&format!("grid = {}\n", self.grid));
@@ -459,16 +493,118 @@ pub fn add_shortcut_to(source: &Path, folder: &Path) -> io::Result<PathBuf> {
 /// Zapisane pozycje ikon: ścieżka → (kolumna, wiersz).
 pub type DesktopPositions = HashMap<PathBuf, (i32, i32)>;
 
-/// Wczytuje pozycje z `~/.config/luna/desktop.conf` (klucze `pos:<ścieżka>`).
-pub fn load_positions() -> DesktopPositions {
-    let mut out = DesktopPositions::new();
-    let Some(path) = config_file("desktop.conf") else {
-        return out;
+/// Stan pulpitu jednego monitora: pozycje ikon i lokalnie ukryte wpisy.
+///
+/// Per-monitor desktop state: icon positions and entries hidden on this monitor only.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct DesktopState {
+    pub positions: DesktopPositions,
+    /// Ikony ukryte tylko na tym monitorze (`hide:<ścieżka>`).
+    ///
+    /// Entries hidden on this monitor only (shared folders keep them elsewhere).
+    pub hidden: BTreeSet<PathBuf>,
+}
+
+/// Wczytuje stan monitora; brak pliku = wspólny układ z `desktop.conf`.
+pub fn load_state_for(output: usize) -> DesktopState {
+    let Some(path) = positions_path(output) else {
+        return DesktopState {
+            positions: load_positions(),
+            hidden: BTreeSet::new(),
+        };
     };
     let Ok(text) = std::fs::read_to_string(&path) else {
-        return out;
+        return DesktopState {
+            positions: load_positions(),
+            hidden: BTreeSet::new(),
+        };
     };
-    for (key, value) in parse_pairs(&text) {
+    parse_state(&text)
+}
+
+/// Zapisuje pozycje i ukryte ikony tylko dla jednego monitora.
+pub fn save_state_for(output: usize, state: &DesktopState) -> io::Result<()> {
+    let path =
+        positions_path(output).ok_or_else(|| io::Error::other("brak katalogu konfiguracji"))?;
+    save_atomic(&path, &state_text(state))
+}
+
+/// Parsuje plik stanu monitora (`pos:` i `hide:`).
+pub fn parse_state(text: &str) -> DesktopState {
+    let mut state = DesktopState::default();
+    for (key, value) in parse_pairs(text) {
+        if let Some(raw) = key.strip_prefix("pos:") {
+            if let Some((col, row)) = value.split_once(',') {
+                if let (Ok(col), Ok(row)) = (col.trim().parse::<i32>(), row.trim().parse::<i32>()) {
+                    state
+                        .positions
+                        .insert(PathBuf::from(raw), (col.max(0), row.max(0)));
+                }
+            }
+        } else if let Some(raw) = key.strip_prefix("hide:") {
+            let path = PathBuf::from(raw);
+            if !path.as_os_str().is_empty() {
+                state.hidden.insert(path);
+            }
+        }
+    }
+    state
+}
+
+/// Serializuje stan monitora.
+pub fn state_text(state: &DesktopState) -> String {
+    let mut text = String::from("# Stan pulpitu tego monitora (pozycje i ukryte ikony)\n");
+    let mut keys: Vec<_> = state.positions.iter().collect();
+    keys.sort_by_key(|(path, _)| path.as_os_str().to_owned());
+    for (path, (col, row)) in keys {
+        text.push_str(&format!("pos:{} = {},{}\n", path.display(), col, row));
+    }
+    for path in &state.hidden {
+        text.push_str(&format!("hide:{} = 1\n", path.display()));
+    }
+    text
+}
+
+/// Wczytuje pozycje ze wspólnego `~/.config/luna/desktop.conf` (klucze `pos:<ścieżka>`).
+///
+/// Używane jako fallback przy pierwszym uruchomieniu oraz przez Ustawienia.
+pub fn load_positions() -> DesktopPositions {
+    let Some(path) = config_file("desktop.conf") else {
+        return DesktopPositions::new();
+    };
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return DesktopPositions::new();
+    };
+    parse_positions(&text)
+}
+
+/// Plik pozycji konkretnego monitora (`desktop-positions-<N>.conf`).
+fn positions_path(output: usize) -> Option<PathBuf> {
+    config_file(&format!("desktop-positions-{output}.conf"))
+}
+
+/// Wczytuje pozycje monitora; brak pliku = wspólne pozycje z `desktop.conf`.
+///
+/// Per-monitor icon positions, falling back to the shared legacy layout.
+pub fn load_positions_for(output: usize) -> DesktopPositions {
+    load_state_for(output).positions
+}
+
+/// Zapisuje pozycje tylko dla jednego monitora — instancje nie nadpisują się.
+///
+/// Saves positions for a single monitor, so per-output instances never clobber each other.
+pub fn save_positions_for(output: usize, positions: &DesktopPositions) -> io::Result<()> {
+    let path =
+        positions_path(output).ok_or_else(|| io::Error::other("brak katalogu konfiguracji"))?;
+    save_atomic(&path, &positions_text(positions))
+}
+
+/// Parsuje tekst pliku pozycji (klucze `pos:<ścieżka> = kolumna,wiersz`).
+///
+/// Parses an icon-positions file.
+pub fn parse_positions(text: &str) -> DesktopPositions {
+    let mut out = DesktopPositions::new();
+    for (key, value) in parse_pairs(text) {
         let Some(raw) = key.strip_prefix("pos:") else {
             continue;
         };
@@ -482,7 +618,20 @@ pub fn load_positions() -> DesktopPositions {
     out
 }
 
-/// Zapisuje ustawienia razem z pozycjami ikon.
+/// Serializuje pozycje ikon do formatu `pos:<ścieżka> = kolumna,wiersz`.
+///
+/// Serializes icon positions.
+pub fn positions_text(positions: &DesktopPositions) -> String {
+    let mut text = String::from("# Pozycje ikon pulpitu (jeden monitor)\n");
+    let mut keys: Vec<_> = positions.iter().collect();
+    keys.sort_by_key(|(path, _)| path.as_os_str().to_owned());
+    for (path, (col, row)) in keys {
+        text.push_str(&format!("pos:{} = {},{}\n", path.display(), col, row));
+    }
+    text
+}
+
+/// Zapisuje ustawienia razem z pozycjami ikon (używane przez Ustawienia).
 pub fn save(settings: &DesktopSettings, positions: &DesktopPositions) -> io::Result<()> {
     let path = config_file("desktop.conf")
         .ok_or_else(|| io::Error::other("brak katalogu konfiguracji"))?;
@@ -523,14 +672,50 @@ mod tests {
 
     #[test]
     fn settings_roundtrip() {
+        let mut per_output = BTreeMap::new();
+        per_output.insert(1, vec![PathBuf::from("/tmp/lewy")]);
         let settings = DesktopSettings {
             folders: vec![PathBuf::from("/tmp/a"), PathBuf::from("/tmp/b")],
+            per_output_folders: per_output,
             icon_size: 72.0,
             grid: 104.0,
             labels: false,
         };
         let parsed = DesktopSettings::parse(&settings.to_text());
         assert_eq!(parsed, settings);
+    }
+
+    #[test]
+    fn per_output_folders_override_the_global_list() {
+        let text = "folder = /tmp/wspolny\nfolder@1 = /tmp/drugi\nfolder@1 = /tmp/trzeci\n";
+        let settings = DesktopSettings::parse(text);
+        assert_eq!(settings.folders, vec![PathBuf::from("/tmp/wspolny")]);
+        assert_eq!(
+            settings.folders_for(0),
+            &[PathBuf::from("/tmp/wspolny")],
+            "monitor bez wlasnych wpisow dziedziczy liste globalna"
+        );
+        assert_eq!(
+            settings.folders_for(1),
+            &[PathBuf::from("/tmp/drugi"), PathBuf::from("/tmp/trzeci")]
+        );
+    }
+
+    #[test]
+    fn positions_roundtrip_is_stable() {
+        let mut positions = DesktopPositions::new();
+        positions.insert(PathBuf::from("/tmp/ikonka"), (2, 5));
+        let text = positions_text(&positions);
+        assert_eq!(parse_positions(&text), positions);
+    }
+
+    #[test]
+    fn state_roundtrip_keeps_hidden_entries() {
+        let mut state = DesktopState::default();
+        state.positions.insert(PathBuf::from("/tmp/a"), (1, 2));
+        state.hidden.insert(PathBuf::from("/tmp/b"));
+        let text = state_text(&state);
+        assert_eq!(parse_state(&text), state);
     }
 
     #[test]

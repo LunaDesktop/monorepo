@@ -40,11 +40,16 @@ pub struct VideoSpec {
     pub duration: f64,
     pub codec: String,
     pub audio: bool,
+    /// Czy plik ma strumień obrazu (`false` = audio-only).
+    pub video: bool,
 }
 
 impl VideoSpec {
     /// Krótki opis do belki odtwarzacza i panelu szczegółów.
     pub fn summary(&self) -> String {
+        if !self.video {
+            return format!("{} · audio", crate::model::codec_label(&self.codec));
+        }
         format!(
             "{}×{} · {}",
             self.width,
@@ -79,9 +84,69 @@ pub fn probe(path: &Path) -> Option<VideoSpec> {
         return None;
     }
     let text = String::from_utf8_lossy(&output.stdout);
-    let mut spec = parse_probe(&text)?;
-    spec.audio = has_audio(path);
-    Some(spec)
+    if let Some(mut spec) = parse_probe(&text) {
+        spec.audio = has_audio(path);
+        return Some(spec);
+    }
+    // Brak strumienia obrazu — spróbuj jako plik dźwiękowy.
+    probe_audio(path)
+}
+
+/// Próbkuje plik audio (`ffprobe -select_streams a:0`).
+fn probe_audio(path: &Path) -> Option<VideoSpec> {
+    let output = Command::new("ffprobe")
+        .args([
+            "-v",
+            "error",
+            "-select_streams",
+            "a:0",
+            "-show_entries",
+            "stream=codec_name:format=duration",
+            "-of",
+            "default=noprint_wrappers=1",
+        ])
+        .arg(path)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    parse_audio_probe(&String::from_utf8_lossy(&output.stdout))
+}
+
+/// Parser wyjścia `ffprobe` dla samego dźwięku (bez wymiarów obrazu).
+pub fn parse_audio_probe(text: &str) -> Option<VideoSpec> {
+    let mut codec = String::new();
+    let mut duration = 0.0f64;
+    for line in text.lines() {
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        let value = value.trim();
+        match key.trim() {
+            "codec_name" => codec = value.to_owned(),
+            "duration" => duration = value.parse().unwrap_or(0.0),
+            _ => {}
+        }
+    }
+    if codec.is_empty() {
+        return None;
+    }
+    Some(VideoSpec {
+        width: 0,
+        height: 0,
+        fps: PLAY_FPS,
+        duration: if duration.is_finite() && duration > 0.0 {
+            duration
+        } else {
+            0.0
+        },
+        codec,
+        audio: true,
+        video: false,
+    })
 }
 
 /// Parser wyjścia `ffprobe -of default=noprint_wrappers=1` (czysty, testowalny).
@@ -123,6 +188,7 @@ pub fn parse_probe(text: &str) -> Option<VideoSpec> {
         },
         codec,
         audio: false,
+        video: true,
     })
 }
 
@@ -171,15 +237,17 @@ pub fn target_size(width: u32, height: u32) -> (u32, u32) {
 
 /// Jeden przebieg dekodowania: procesy ffmpeg (obraz + dźwięk) i odtwarzacz audio.
 struct Pipeline {
-    video: Child,
+    video: Option<Child>,
     audio_source: Option<Child>,
     audio_sink: Option<Child>,
 }
 
 impl Drop for Pipeline {
     fn drop(&mut self) {
-        let _ = self.video.kill();
-        let _ = self.video.wait();
+        if let Some(mut video) = self.video.take() {
+            let _ = video.kill();
+            let _ = video.wait();
+        }
         if let Some(mut source) = self.audio_source.take() {
             let _ = source.kill();
             let _ = source.wait();
@@ -219,13 +287,18 @@ impl VideoPlayer {
     /// Otwiera film i przygotowuje (jeszcze nie uruchamia) odtwarzanie.
     pub fn open(path: &Path, muted: bool) -> Result<Self, String> {
         if !have_ffmpeg() {
-            return Err("ffmpeg is required to play videos".to_owned());
+            return Err("ffmpeg is required to play media".to_owned());
         }
         if !in_path("ffprobe") {
-            return Err("ffprobe is required to play videos".to_owned());
+            return Err("ffprobe is required to play media".to_owned());
         }
-        let spec = probe(path).ok_or_else(|| "Cannot read this video".to_owned())?;
-        let size = target_size(spec.width, spec.height);
+        let spec = probe(path).ok_or_else(|| "Cannot read this file".to_owned())?;
+        let is_video = spec.video;
+        let size = if is_video {
+            target_size(spec.width, spec.height)
+        } else {
+            (2, 2)
+        };
         let mut player = Self {
             path: path.to_path_buf(),
             spec,
@@ -245,7 +318,9 @@ impl VideoPlayer {
             preview_id: 0,
             error: None,
         };
-        player.request_preview(0.0);
+        if is_video {
+            player.request_preview(0.0);
+        }
         Ok(player)
     }
 
@@ -348,7 +423,7 @@ impl VideoPlayer {
                 self.error = Some(error);
                 self.playing = false;
             }
-        } else {
+        } else if self.spec.video {
             self.request_preview(self.position);
         }
     }
@@ -463,39 +538,47 @@ impl VideoPlayer {
     }
 
     fn start_pipeline(&mut self) -> Result<(), String> {
-        let (w, h) = self.size;
-        let filter = format!(
-            "fps={fps},scale={w}:{h}:force_original_aspect_ratio=decrease,\
-             pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,format=rgba",
-            fps = PLAY_FPS
-        );
-        let mut video = Command::new("ffmpeg")
-            .args(["-v", "error", "-nostdin", "-ss"])
-            .arg(format!("{:.3}", self.base.max(0.0)))
-            .arg("-re")
-            .arg("-i")
-            .arg(&self.path)
-            .args([
-                "-map", "0:v:0", "-an", "-sn", "-vf", &filter, "-f", "rawvideo", "-pix_fmt",
-                "rgba", "-",
-            ])
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|_| "Could not start ffmpeg".to_owned())?;
-        let Some(stdout) = video.stdout.take() else {
-            let _ = video.kill();
-            return Err("Could not read ffmpeg output".to_owned());
-        };
-        let sink = Arc::new(Mutex::new(None));
-        let ended = Arc::new(AtomicBool::new(false));
-        let thread_sink = Arc::clone(&sink);
-        let thread_ended = Arc::clone(&ended);
-        thread::Builder::new()
-            .name("luna-media-video".into())
-            .spawn(move || read_frames(stdout, w, h, thread_sink, thread_ended))
-            .map_err(|_| "Could not start the video thread".to_owned())?;
+        let mut frame_sink = None;
+        let mut frame_ended = None;
+        let mut video = None;
+        if self.spec.video {
+            let (w, h) = self.size;
+            let filter = format!(
+                "fps={fps},scale={w}:{h}:force_original_aspect_ratio=decrease,\
+                 pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,format=rgba",
+                fps = PLAY_FPS
+            );
+            let mut child = Command::new("ffmpeg")
+                .args(["-v", "error", "-nostdin", "-ss"])
+                .arg(format!("{:.3}", self.base.max(0.0)))
+                .arg("-re")
+                .arg("-i")
+                .arg(&self.path)
+                .args([
+                    "-map", "0:v:0", "-an", "-sn", "-vf", &filter, "-f", "rawvideo", "-pix_fmt",
+                    "rgba", "-",
+                ])
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+                .map_err(|_| "Could not start ffmpeg".to_owned())?;
+            let Some(stdout) = child.stdout.take() else {
+                let _ = child.kill();
+                return Err("Could not read ffmpeg output".to_owned());
+            };
+            let sink = Arc::new(Mutex::new(None));
+            let ended = Arc::new(AtomicBool::new(false));
+            let thread_sink = Arc::clone(&sink);
+            let thread_ended = Arc::clone(&ended);
+            thread::Builder::new()
+                .name("luna-media-video".into())
+                .spawn(move || read_frames(stdout, w, h, thread_sink, thread_ended))
+                .map_err(|_| "Could not start the video thread".to_owned())?;
+            video = Some(child);
+            frame_sink = Some(sink);
+            frame_ended = Some(ended);
+        }
 
         let (audio_source, audio_sink) = if !self.muted && self.spec.audio {
             spawn_audio(&self.path, self.base)
@@ -503,8 +586,8 @@ impl VideoPlayer {
             (None, None)
         };
 
-        self.frame_sink = Some(sink);
-        self.frame_ended = Some(ended);
+        self.frame_sink = frame_sink;
+        self.frame_ended = frame_ended;
         let started = Instant::now();
         self.started = Some(started);
         self.got_frame = false;
@@ -693,6 +776,18 @@ mod tests {
     fn rejects_output_without_dimensions() {
         assert!(parse_probe("width=0\nheight=0\n").is_none());
         assert!(parse_probe("codec_name=h264\n").is_none());
+    }
+
+    #[test]
+    fn parses_audio_only_probe() {
+        let spec = parse_audio_probe("codec_name=flac\nduration=180.5\n").unwrap();
+        assert!(!spec.video);
+        assert!(spec.audio);
+        assert_eq!((spec.width, spec.height), (0, 0));
+        assert!((spec.duration - 180.5).abs() < 1e-6);
+        assert_eq!(spec.codec, "flac");
+        // Bez strumienia audio nie ma czego odtwarzać.
+        assert!(parse_audio_probe("duration=1\n").is_none());
     }
 
     #[test]

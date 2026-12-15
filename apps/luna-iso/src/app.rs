@@ -4,10 +4,10 @@ use std::collections::BTreeSet;
 
 use libluna_core::{Event, Size, Theme};
 use libluna_render::TextEngine;
-use libluna_widgets::Entry;
+use libluna_widgets::{Entry, WindowControl};
 
-use crate::backend::{self, Job, JobEvent};
-use crate::model::{Field, IsoPlan, Issue, Repository};
+use crate::backend::{self, AuthState, Job, JobEvent};
+use crate::model::{critical_reason, Field, IsoPlan, Issue, Repository};
 use crate::system::{format_size, CatalogPackage, SystemFacts};
 
 /// Kroki kreatora.
@@ -19,18 +19,20 @@ pub enum Step {
     Packages,
     Style,
     Build,
+    Summary,
     Progress,
     Done,
 }
 
 impl Step {
-    pub const ALL: [Step; 8] = [
+    pub const ALL: [Step; 9] = [
         Step::Base,
         Step::Identity,
         Step::Repositories,
         Step::Packages,
         Step::Style,
         Step::Build,
+        Step::Summary,
         Step::Progress,
         Step::Done,
     ];
@@ -51,6 +53,7 @@ impl Step {
             Step::Packages => "Packages",
             Step::Style => "Style",
             Step::Build => "Build ISO",
+            Step::Summary => "Summary",
             Step::Progress => "Progress",
             Step::Done => "Done",
         }
@@ -65,6 +68,7 @@ impl Step {
                 | Step::Packages
                 | Step::Style
                 | Step::Build
+                | Step::Summary
         )
     }
 }
@@ -151,7 +155,12 @@ pub struct App {
     pub package_search: Entry,
     pub catalog: Vec<CatalogPackage>,
     pub filtered: Vec<usize>,
+    /// Wszystkie pakiety zainstalowane w systemie (posortowane nazwy).
+    pub system_list: Vec<String>,
+    /// Indeksy do `system_list` po filtrze wyszukiwania.
+    pub system_filtered: Vec<usize>,
     pub selected: BTreeSet<String>,
+    pub excluded: BTreeSet<String>,
     pub issues: Vec<Issue>,
     pub status: Option<String>,
     pub scroll: f64,
@@ -163,6 +172,12 @@ pub struct App {
     pub result: Option<Result<String, String>>,
     pub last_error: Option<String>,
     pub pending_close: bool,
+    pub pending_minimize: bool,
+    pub pending_maximize: bool,
+    pub pending_move: bool,
+    pub controls_hover: Option<WindowControl>,
+    pub auth: Option<backend::Authorization>,
+    pub auth_state: AuthState,
     pub needs_frames: bool,
 }
 
@@ -184,7 +199,9 @@ impl App {
             }
         }
         let catalog = facts.catalog.clone();
+        let system_list: Vec<String> = facts.installed.keys().cloned().collect();
         let selected: BTreeSet<String> = plan.packages.iter().cloned().collect();
+        let excluded: BTreeSet<String> = plan.exclude_packages.iter().cloned().collect();
         let mut app = Self {
             step: Step::Base,
             plan,
@@ -197,7 +214,10 @@ impl App {
                 .clearable(true),
             catalog,
             filtered: Vec::new(),
+            system_list,
+            system_filtered: Vec::new(),
             selected,
+            excluded,
             issues: Vec::new(),
             status: None,
             scroll: 0.0,
@@ -209,6 +229,12 @@ impl App {
             result: None,
             last_error: None,
             pending_close: false,
+            pending_minimize: false,
+            pending_maximize: false,
+            pending_move: false,
+            controls_hover: None,
+            auth: None,
+            auth_state: AuthState::Idle,
             needs_frames: false,
         };
         app.refresh_issues();
@@ -255,6 +281,7 @@ impl App {
             set_field_value(&mut self.plan, field, value);
         }
         self.selected = self.plan.packages.iter().cloned().collect();
+        self.excluded = self.plan.exclude_packages.iter().cloned().collect();
         self.refresh_issues();
     }
 
@@ -292,6 +319,7 @@ impl App {
                     )
             }),
             Step::Build => self.blocking_issues().is_empty(),
+            Step::Summary => self.auth_state.is_granted() && self.blocking_issues().is_empty(),
             Step::Progress => false,
             Step::Done => false,
         }
@@ -321,7 +349,7 @@ impl App {
             return;
         }
         match self.step {
-            Step::Build => self.start_build(),
+            Step::Summary => self.start_build(),
             Step::Progress | Step::Done => {}
             _ => {
                 self.step = Step::from_index(self.step.index() + 1);
@@ -336,7 +364,7 @@ impl App {
     pub fn back(&mut self) {
         match self.step {
             Step::Base | Step::Progress => {}
-            Step::Done => self.step = Step::Build,
+            Step::Done => self.step = Step::Summary,
             _ => {
                 self.step = Step::from_index(self.step.index().saturating_sub(1));
                 self.focus = None;
@@ -349,7 +377,7 @@ impl App {
 
     pub fn primary_label(&self) -> &'static str {
         match self.step {
-            Step::Build => "Create ISO",
+            Step::Summary => "Create ISO",
             Step::Done | Step::Progress => "Close",
             _ => "Next",
         }
@@ -365,7 +393,7 @@ impl App {
 
     pub fn primary(&mut self) {
         match self.step {
-            Step::Build => self.next(),
+            Step::Summary => self.start_build(),
             Step::Done | Step::Progress => self.pending_close = true,
             _ => self.next(),
         }
@@ -388,7 +416,26 @@ impl App {
                 .map(|issue| crate::translations::t(&issue.message));
             return;
         }
-        match backend::start(&self.plan) {
+        if !self.auth_state.is_granted() {
+            match &self.auth_state {
+                AuthState::Pending => {
+                    self.status = Some(crate::translations::t("Waiting for administrator rights…"));
+                }
+                AuthState::Denied(error) => {
+                    self.status = Some(error.clone());
+                }
+                _ => {
+                    self.request_admin();
+                    self.status = Some(crate::translations::t("Waiting for administrator rights…"));
+                }
+            }
+            return;
+        }
+        let result = match self.auth.take() {
+            Some(auth) => auth.start(&self.plan),
+            None => backend::start(&self.plan),
+        };
+        match result {
             Ok(job) => {
                 self.job = Some(job);
                 self.step = Step::Progress;
@@ -403,11 +450,55 @@ impl App {
             }
             Err(error) => {
                 self.status = Some(error);
+                self.auth_state = AuthState::Idle;
             }
         }
     }
 
+    /// Pyta o hasło administratora przy starcie kreatora.
+    pub fn request_admin(&mut self) {
+        if matches!(self.auth_state, AuthState::Granted | AuthState::Pending) {
+            return;
+        }
+        match backend::spawn_authorization() {
+            Ok(auth) => {
+                self.auth = Some(auth);
+                self.auth_state = AuthState::Pending;
+                self.needs_frames = true;
+            }
+            Err(error) => self.auth_state = AuthState::Denied(error),
+        }
+    }
+
+    fn poll_auth(&mut self) {
+        let events = self
+            .auth
+            .as_ref()
+            .map(|auth| auth.drain())
+            .unwrap_or_default();
+        let mut granted = false;
+        let mut denied = None;
+        for event in events {
+            match event {
+                JobEvent::AuthOk => granted = true,
+                JobEvent::AuthFailed(message) => denied = Some(message),
+                _ => {}
+            }
+        }
+        if granted {
+            self.auth_state = AuthState::Granted;
+            // Nie ma potrzeby rysować 12 razy na sekundę, gdy backend tylko czeka.
+            self.needs_frames = false;
+        }
+        if let Some(message) = denied {
+            self.auth = None;
+            self.auth_state = AuthState::Denied(message);
+            self.needs_frames = false;
+        }
+    }
+
     pub fn poll_job(&mut self) {
+        self.poll_auth();
         let Some(job) = self.job.take() else {
             return;
         };
@@ -430,6 +521,7 @@ impl App {
                     self.push_log(line);
                 }
                 JobEvent::Finished(result) => finished = Some(result),
+                JobEvent::AuthOk | JobEvent::AuthFailed(_) => {}
             }
         }
         if let Some(result) = finished {
@@ -469,6 +561,10 @@ impl App {
     }
 
     pub fn apply_pending(&mut self, frame: &mut libluna_platform::Frame) {
+        if self.pending_move {
+            self.pending_move = false;
+            frame.begin_move();
+        }
         if self.pending_close {
             if let Some(job) = &self.job {
                 if let Some(pid) = job.pid {
@@ -479,6 +575,14 @@ impl App {
             }
             self.pending_close = false;
             frame.close();
+        }
+        if self.pending_minimize {
+            self.pending_minimize = false;
+            frame.minimize();
+        }
+        if self.pending_maximize {
+            self.pending_maximize = false;
+            frame.toggle_maximize();
         }
     }
 
@@ -495,12 +599,31 @@ impl App {
     // --- Pakiety ---
 
     pub fn refresh_filtered(&mut self) {
-        let query = self.package_search.text().to_owned();
+        let query = self.package_search.text().trim().to_ascii_lowercase();
         self.filtered = self
             .catalog
             .iter()
             .enumerate()
-            .filter(|(_, pkg)| pkg.matches(&query))
+            .filter(|(_, pkg)| !pkg.from_system && !pkg.is_installed() && pkg.matches(&query))
+            .map(|(index, _)| index)
+            .collect();
+        self.system_filtered = self
+            .system_list
+            .iter()
+            .enumerate()
+            .filter(|(_, name)| {
+                if query.is_empty() {
+                    return true;
+                }
+                if name.to_ascii_lowercase().contains(&query) {
+                    return true;
+                }
+                self.facts
+                    .installed
+                    .get(*name)
+                    .map(|package| package.description.to_ascii_lowercase().contains(&query))
+                    .unwrap_or(false)
+            })
             .map(|(index, _)| index)
             .collect();
     }
@@ -520,6 +643,58 @@ impl App {
         self.refresh_issues();
     }
 
+    /// Wyklucza/wyklucza pakiet z systemu bazowego. Pakiety krytyczne są zablokowane.
+    pub fn toggle_system_package(&mut self, system_index: usize) {
+        let Some(name) = self.system_list.get(system_index).cloned() else {
+            return;
+        };
+        if let Some(reason) = critical_reason(&name) {
+            self.status = Some(format!("{}: {}", name, crate::translations::t(reason)));
+            return;
+        }
+        let excluded = self.excluded.contains(&name);
+        if excluded {
+            self.excluded.remove(&name);
+        } else {
+            self.excluded.insert(name.clone());
+        }
+        self.plan.set_excluded(&name, !excluded);
+        self.refresh_issues();
+    }
+
+    pub fn system_summary(&self) -> String {
+        let excluded = self.excluded.len();
+        format!(
+            "{}: {} · {}: {}",
+            crate::translations::t("System packages"),
+            self.system_list.len(),
+            crate::translations::t("excluded"),
+            excluded
+        )
+    }
+
+    pub fn excluded_size(&self) -> u64 {
+        self.excluded
+            .iter()
+            .filter_map(|name| self.facts.installed.get(name))
+            .map(|package| package.size_bytes)
+            .sum()
+    }
+
+    pub fn desktop_label(&self) -> &'static str {
+        crate::model::desktop_label(&self.plan.desktop_environment)
+    }
+
+    pub fn source_desktop_name(&self) -> &str {
+        &self.facts.desktop.name
+    }
+
+    pub fn set_desktop(&mut self, id: &str) {
+        self.plan.set_desktop(id);
+        self.selected = self.plan.packages.iter().cloned().collect();
+        self.refresh_issues();
+    }
+
     pub fn selected_packages(&self) -> Vec<&CatalogPackage> {
         self.selected
             .iter()
@@ -527,10 +702,21 @@ impl App {
             .collect()
     }
 
-    pub fn selected_size(&self) -> u64 {
-        self.selected_packages()
+    /// Rozmiar pakietu z katalogu albo z bazy systemu (0, gdy nieznany).
+    pub fn package_size(&self, name: &str) -> u64 {
+        self.catalog
             .iter()
+            .find(|pkg| pkg.name == name)
             .map(|pkg| pkg.size_bytes)
+            .or_else(|| self.facts.installed.get(name).map(|pkg| pkg.size_bytes))
+            .unwrap_or(0)
+    }
+
+    pub fn selected_size(&self) -> u64 {
+        self.plan
+            .packages
+            .iter()
+            .map(|name| self.package_size(name))
             .sum()
     }
 
@@ -538,7 +724,7 @@ impl App {
         format!(
             "{}: {} ({})",
             crate::translations::t("Selected"),
-            self.selected.len(),
+            self.plan.packages.len(),
             format_size(self.selected_size())
         )
     }
@@ -803,6 +989,16 @@ mod tests {
     }
 
     #[test]
+    fn summary_requires_administrator_rights() {
+        let mut app = app();
+        app.step = Step::Summary;
+        app.auth_state = AuthState::Idle;
+        assert!(!app.can_advance());
+        app.auth_state = AuthState::Granted;
+        assert!(app.can_advance());
+    }
+
+    #[test]
     fn fields_are_synced_into_the_plan() {
         let mut app = app();
         app.entry_mut(Field::Name).set_text("My Distro");
@@ -810,6 +1006,33 @@ mod tests {
         app.sync_from_entries();
         assert_eq!(app.plan.identity.name, "My Distro");
         assert_eq!(app.plan.identity.id, "mydistro");
+    }
+
+    #[test]
+    fn excluding_system_packages_updates_plan() {
+        fn installed(name: &str, size: u64) -> crate::system::InstalledPackage {
+            crate::system::InstalledPackage {
+                name: name.to_owned(),
+                version: "1".to_owned(),
+                description: String::new(),
+                size_bytes: size,
+            }
+        }
+        let mut facts = SystemFacts::empty();
+        facts
+            .installed
+            .insert("bash".to_owned(), installed("bash", 100));
+        facts
+            .installed
+            .insert("kernel".to_owned(), installed("kernel", 200));
+        let mut app = App::with_facts(facts, IsoPlan::default());
+        // `system_list` jest posortowana: bash, kernel.
+        app.toggle_system_package(0);
+        assert!(app.plan.is_excluded("bash"));
+        assert_eq!(app.excluded_size(), 100);
+        app.toggle_system_package(1);
+        assert!(!app.plan.is_excluded("kernel"));
+        assert!(app.status.is_some());
     }
 
     #[test]

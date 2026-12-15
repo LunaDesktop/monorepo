@@ -6,7 +6,7 @@
 //! nie znajdzie gniazda i zgłosi `NoCompositor`. Ten moduł daje jedną, spójną logikę.
 
 use std::fs;
-use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 /// Bieżący uid — właściciel `/proc/self` (bez zależności od libc/rustix).
@@ -26,8 +26,9 @@ pub fn is_private_dir_owned_by(path: &Path, uid: u32) -> bool {
 /// Zapewnia poprawny `XDG_RUNTIME_DIR`.
 ///
 /// Jeśli zmienna jest już ustawiona i wskazuje prywatny katalog naszego użytkownika —
-/// nic nie zmieniamy. Inaczej wybieramy `/run/user/<uid>`, a gdy ono nie istnieje —
-/// tworzymy prywatny katalog `0700` pod `$TMPDIR`.
+/// nic nie zmieniamy. Inaczej wybieramy `/run/user/<uid>`. **Nigdy** nie tworzymy
+/// runtime w `/tmp` — przewidywalny katalog we współdzielonym `/tmp` mógłby zostać
+/// podstawiony przez innego użytkownika.
 ///
 /// Zwraca `Some(katalog)`, gdy zmienną trzeba było ustawić (przydatne do diagnostyki),
 /// `None`, gdy była już poprawna albo gdy nie dało się ustalić uid.
@@ -43,41 +44,23 @@ pub fn ensure_runtime_dir() -> std::io::Result<Option<PathBuf>> {
     }
 
     let run_user = PathBuf::from(format!("/run/user/{uid}"));
-    let dir = if is_private_dir_owned_by(&run_user, uid) {
-        run_user
-    } else {
-        let base = std::env::var_os("TMPDIR")
-            .map(PathBuf::from)
-            .filter(|p| p.is_absolute())
-            .unwrap_or_else(|| PathBuf::from("/tmp"));
-        let dir = base.join(format!("luna-runtime-{uid}"));
-        let mut builder = fs::DirBuilder::new();
-        builder.mode(0o700);
-        match builder.create(&dir) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(e),
-        }
-        if !is_private_dir_owned_by(&dir, uid) {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::PermissionDenied,
-                format!(
-                    "{} nie jest prywatnym katalogiem uid {uid} (oczekiwano 0700)",
-                    dir.display()
-                ),
-            ));
-        }
-        dir
-    };
+    if !is_private_dir_owned_by(&run_user, uid) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            format!(
+                "brak prywatnego XDG_RUNTIME_DIR ani /run/user/{uid} (0700, właściciel uid {uid})"
+            ),
+        ));
+    }
 
-    std::env::set_var("XDG_RUNTIME_DIR", &dir);
-    Ok(Some(dir))
+    std::env::set_var("XDG_RUNTIME_DIR", &run_user);
+    Ok(Some(run_user))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 
     #[test]
     fn private_dir_of_our_uid_is_accepted() {

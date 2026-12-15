@@ -542,11 +542,13 @@ pub enum IconName {
     Lock,
     /// Tarcza — bezpieczeństwo i prywatność.
     Shield,
+    /// Kropka nagrywania — nagrywanie ekranu.
+    Record,
 }
 
 impl IconName {
     /// Wszystkie ikony z pakietu (kolejność = kolejność w galerii).
-    pub const ALL: [IconName; 55] = [
+    pub const ALL: [IconName; 56] = [
         IconName::Menu,
         IconName::Search,
         IconName::Files,
@@ -602,6 +604,7 @@ impl IconName {
         IconName::Camera,
         IconName::Lock,
         IconName::Shield,
+        IconName::Record,
     ];
 
     /// Nazwa ikony (do galerii/diagnostyki).
@@ -662,6 +665,7 @@ impl IconName {
             IconName::Camera => "Camera",
             IconName::Lock => "Lock",
             IconName::Shield => "Shield",
+            IconName::Record => "Record",
         }
     }
 }
@@ -780,6 +784,7 @@ fn external_names(name: IconName) -> &'static [&'static str] {
             "security-medium",
             "preferences-system-privacy",
         ],
+        IconName::Record => &["media-record"],
         _ => &[],
     }
 }
@@ -1759,6 +1764,10 @@ pub fn paint_icon_themed(
                 color,
             );
         }
+        IconName::Record => {
+            scene.stroke_circle(g.p(12.0, 12.0), g.d(7.4), g.d(2.0), color);
+            scene.fill_circle(g.p(12.0, 12.0), g.d(4.2), color);
+        }
         IconName::Sliders => {
             for (y, knob_x) in [(7.0, 15.0), (12.0, 9.0), (17.0, 13.5)] {
                 scene.stroke_line(g.p(4.0, y), g.p(20.0, y), g.d(1.8), color);
@@ -2390,6 +2399,10 @@ fn paint_pastel(paint: &mut PaintCtx, name: IconName, g: &Grid) {
             p.circle(13.1, 11.9, 0.6, PASTEL_PAPER.soft);
             p.circle(18.0, 9.6, 1.1, PASTEL_BUTTER.base);
         }
+        IconName::Record => {
+            p.circle(12.0, 12.0, 7.4, PASTEL_ROSE.soft);
+            p.circle(12.0, 12.0, 4.6, PASTEL_ROSE.base);
+        }
         IconName::Sliders => {
             for (y, knob_x, color) in [
                 (7.0, 14.8, PASTEL_ROSE.base),
@@ -2620,6 +2633,16 @@ pub fn icon_for_hint(
             ],
             IconName::Music,
         ),
+        // Zegar/kalendarz **przed** dokumentem: `x-office-calendar` zawiera
+        // podsłowo „office”, które wcześniej klasyfikowało aplikację Czas jako
+        // dokument. Kolejność reguł ma więc znaczenie.
+        //
+        // Clock/calendar **before** documents: `x-office-calendar` contains the
+        // substring `office`, which used to classify Time as a document app.
+        (
+            &["clock", "zegar", "calendar", "kalendarz"],
+            IconName::Clock,
+        ),
         (
             &[
                 "document",
@@ -2691,10 +2714,6 @@ pub fn icon_for_hint(
             IconName::Archive,
         ),
         (
-            &["clock", "zegar", "calendar", "kalendarz"],
-            IconName::Clock,
-        ),
-        (
             &[
                 "settings",
                 "preferences",
@@ -2732,6 +2751,45 @@ mod icon_tests {
     use super::*;
     use libluna_core::Theme;
     use libluna_render::{Scene, SoftwareRenderer, TextEngine};
+
+    #[test]
+    fn clock_app_is_not_a_document() {
+        // `x-office-calendar` zawiera „office” — reguła zegara musi wygrać.
+        //
+        // `x-office-calendar` contains "office"; the clock rule must win.
+        assert_eq!(
+            icon_for_hint(
+                "eu.luna.Clock",
+                "Czas",
+                Some("x-office-calendar"),
+                &["Utility".into(), "Clock".into()],
+                "luna-clock"
+            ),
+            IconName::Clock
+        );
+        assert_eq!(
+            icon_for_hint(
+                "eu.luna.Clock",
+                "Time",
+                Some("preferences-system-time"),
+                &[],
+                "luna-clock"
+            ),
+            IconName::Clock
+        );
+        // Prawdziwe aplikacje biurowe nadal dostają ikonę dokumentu.
+        // Real office apps still get the document icon.
+        assert_eq!(
+            icon_for_hint(
+                "libreoffice-writer",
+                "Writer",
+                None,
+                &["Office".into()],
+                "libreoffice --writer"
+            ),
+            IconName::Document
+        );
+    }
 
     #[test]
     fn fallback_prefers_hicolor_and_skips_high_contrast() {

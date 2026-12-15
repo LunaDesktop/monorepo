@@ -17,6 +17,8 @@ use libluna_widgets::IconName;
 pub enum MediaKind {
     Image,
     Video,
+    /// Plik dźwiękowy odtwarzany przez ffmpeg + PipeWire/PulseAudio.
+    Audio,
     /// Dokument PDF (strony renderowane przez poppler).
     Pdf,
 }
@@ -26,6 +28,7 @@ impl MediaKind {
         tr(match self {
             MediaKind::Image => "Image",
             MediaKind::Video => "Video",
+            MediaKind::Audio => "Audio",
             MediaKind::Pdf => "PDF document",
         })
     }
@@ -34,6 +37,7 @@ impl MediaKind {
         match self {
             MediaKind::Image => IconName::Image,
             MediaKind::Video => IconName::Video,
+            MediaKind::Audio => IconName::Music,
             MediaKind::Pdf => IconName::Document,
         }
     }
@@ -55,6 +59,12 @@ pub const RAW_EXTS: &[&str] = &[
 pub const VIDEO_EXTS: &[&str] = &[
     "mp4", "m4v", "mkv", "webm", "avi", "mov", "ogv", "flv", "wmv", "mpg", "mpeg", "ts", "m2ts",
     "3gp",
+];
+
+/// Rozszerzenia dźwięku odtwarzanego przez ffmpeg (`pw-play`/`paplay`).
+pub const AUDIO_EXTS: &[&str] = &[
+    "mp3", "flac", "ogg", "oga", "opus", "wav", "m4a", "aac", "wma", "aiff", "aif", "alac", "mka",
+    "ape", "wv", "mpc", "dsf", "dff",
 ];
 
 /// Czy rozszerzenie jest obsługiwanym obrazem (bez względu na wielkość liter).
@@ -80,6 +90,11 @@ pub fn is_video_ext(ext: &str) -> bool {
     VIDEO_EXTS.iter().any(|e| ext.eq_ignore_ascii_case(e))
 }
 
+/// Czy rozszerzenie jest obsługiwanym plikiem dźwiękowym.
+pub fn is_audio_ext(ext: &str) -> bool {
+    AUDIO_EXTS.iter().any(|e| ext.eq_ignore_ascii_case(e))
+}
+
 /// Rodzaj pliku po rozszerzeniu; `None` = plik nieobsługiwany.
 pub fn kind_of(path: &Path) -> Option<MediaKind> {
     let ext = path.extension()?.to_str()?;
@@ -89,6 +104,8 @@ pub fn kind_of(path: &Path) -> Option<MediaKind> {
         Some(MediaKind::Image)
     } else if is_video_ext(ext) {
         Some(MediaKind::Video)
+    } else if is_audio_ext(ext) {
+        Some(MediaKind::Audio)
     } else {
         None
     }
@@ -326,11 +343,12 @@ pub fn codec_label(codec: &str) -> String {
     }
 }
 
-/// Liczba elementów wg rodzaju (obrazy, filmy, dokumenty PDF).
-pub fn count_kinds(items: &[MediaItem]) -> (usize, usize, usize) {
+/// Liczba elementów wg rodzaju (obrazy, filmy, dźwięk, dokumenty PDF).
+pub fn count_kinds(items: &[MediaItem]) -> (usize, usize, usize, usize) {
     let images = items.iter().filter(|i| i.kind == MediaKind::Image).count();
     let videos = items.iter().filter(|i| i.kind == MediaKind::Video).count();
-    (images, videos, items.len() - images - videos)
+    let audio = items.iter().filter(|i| i.kind == MediaKind::Audio).count();
+    (images, videos, audio, items.len() - images - videos - audio)
 }
 
 #[cfg(test)]
@@ -343,6 +361,9 @@ mod tests {
         assert_eq!(kind_of(Path::new("a.jpeg")), Some(MediaKind::Image));
         assert_eq!(kind_of(Path::new("a.MP4")), Some(MediaKind::Video));
         assert_eq!(kind_of(Path::new("a.webm")), Some(MediaKind::Video));
+        assert_eq!(kind_of(Path::new("song.MP3")), Some(MediaKind::Audio));
+        assert_eq!(kind_of(Path::new("album.flac")), Some(MediaKind::Audio));
+        assert_eq!(kind_of(Path::new("voice.opus")), Some(MediaKind::Audio));
         assert_eq!(kind_of(Path::new("skan.PDF")), Some(MediaKind::Pdf));
         assert_eq!(kind_of(Path::new("foto.CR3")), Some(MediaKind::Image));
         assert_eq!(kind_of(Path::new("foto.nef")), Some(MediaKind::Image));

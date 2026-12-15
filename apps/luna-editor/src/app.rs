@@ -154,11 +154,30 @@ pub struct App {
     pub pending: Pending,
     pub reveal_cursor: bool,
     pub clipboard_text: Option<String>,
+    /// Historia schowka (MRU) — źródło palety Ctrl+Shift+V.
+    ///
+    /// Clipboard history (MRU) backing the Ctrl+Shift+V palette.
+    pub paste_history: Vec<String>,
+    /// Otwarta paleta historii schowka.
+    pub paste_menu: Option<Menu>,
+    /// Podświetlony wiersz palety (nawigacja klawiaturą).
+    pub paste_index: usize,
+    /// Tekst do selekcji pierwotnej (PRIMARY) — wysyłany po każdym zaznaczeniu,
+    /// żeby środkowy przycisk w innym oknie wkleił to samo co `Ctrl+C`.
+    pub primary_text: Option<String>,
     pub paste_requested: bool,
+    /// Prośba o wklejenie selekcji pierwotnej (środkowy przycisk myszy).
+    pub primary_paste_requested: bool,
     pub dragging_selection: bool,
+    /// Trwa przeciąganie prostokątnego (kolumnowego) zaznaczenia (Alt+drag).
+    pub dragging_rect: bool,
     pub drag_anchor: usize,
     pub workspace_focused: bool,
     last_workspace_click: Option<(Instant, PathBuf)>,
+    /// Ostatni klik w obszarze tekstu: ( czas, pozycja, licznik ) — dwu-/trójklik.
+    ///
+    /// Last click in the text area: (time, position, count) for double/triple click.
+    last_editor_click: Option<(Instant, Point, u8)>,
     /// Zainstalowane wtyczki i praca w tle.
     pub plugins: plugins::PluginHost,
     /// Stan okien wtyczek (menedżer, ustawienia, pytanie o instrukcję).
@@ -218,11 +237,18 @@ impl App {
             pending: Pending::default(),
             reveal_cursor: true,
             clipboard_text: None,
+            paste_history: Vec::new(),
+            paste_menu: None,
+            paste_index: 0,
+            primary_text: None,
             paste_requested: false,
+            primary_paste_requested: false,
             dragging_selection: false,
+            dragging_rect: false,
             drag_anchor: 0,
             workspace_focused: false,
             last_workspace_click: None,
+            last_editor_click: None,
             plugins: plugins::PluginHost::new(),
             plugin_ui: PluginUi::new(),
             chat: crate::chat::Chat::new(chat_open),
@@ -537,6 +563,57 @@ impl App {
         self.after_edit();
     }
 
+    /// Ctrl+Backspace: usuwa token przed kursorem (z undo).
+    pub fn delete_word_backward(&mut self) {
+        self.doc_mut().delete_word_backward();
+        self.after_edit();
+    }
+
+    /// Ctrl+Delete: usuwa token za kursorem (z undo).
+    pub fn delete_word_forward(&mut self) {
+        self.doc_mut().delete_word_forward();
+        self.after_edit();
+    }
+
+    /// Ctrl+/: komentuje albo odkomentowuje zaznaczone linie.
+    pub fn toggle_comment(&mut self) {
+        self.doc_mut().toggle_comment();
+        self.after_edit();
+    }
+
+    /// Alt+↑/↓: przesuwa zaznaczone linie (albo bieżącą) w górę/w dół.
+    pub fn move_lines(&mut self, direction: isize) {
+        self.doc_mut().move_lines(direction);
+        self.after_edit();
+    }
+
+    /// Ctrl+Shift+K: usuwa zaznaczone linie (albo bieżącą).
+    pub fn delete_line(&mut self) {
+        self.doc_mut().delete_line();
+        self.after_edit();
+    }
+
+    /// Licznik kliknięć w obszarze tekstu: 1 = pojedynczy, 2 = dwuklik, 3 = trójklik.
+    /// Kolejne kliknięcia muszą zmieścić się w 400 ms i 4 px od poprzedniego.
+    ///
+    /// Text-area click counter: 1 = single, 2 = double, 3 = triple click.
+    /// Consecutive clicks must land within 400 ms and 4 px of the previous one.
+    pub fn editor_click_count(&mut self, point: Point) -> u8 {
+        let now = Instant::now();
+        let count = match self.last_editor_click {
+            Some((last, last_point, count))
+                if now.duration_since(last) <= Duration::from_millis(400)
+                    && (point.x - last_point.x).abs() <= 4.0
+                    && (point.y - last_point.y).abs() <= 4.0 =>
+            {
+                (count + 1).min(3)
+            }
+            _ => 1,
+        };
+        self.last_editor_click = Some((now, point, count));
+        count
+    }
+
     pub fn tab(&mut self, unindent: bool) {
         self.doc_mut().tab(unindent);
         self.after_edit();
@@ -554,6 +631,7 @@ impl App {
 
     pub fn copy(&mut self) {
         if let Some(text) = self.doc().copy() {
+            self.remember_paste(&text);
             self.clipboard_text = Some(text);
             self.status = Some(tr("Copied"));
         }
@@ -561,6 +639,7 @@ impl App {
 
     pub fn cut(&mut self) {
         if let Some(text) = self.doc_mut().cut() {
+            self.remember_paste(&text);
             self.clipboard_text = Some(text);
             self.status = Some(tr("Cut"));
             self.after_edit();
@@ -568,7 +647,83 @@ impl App {
     }
 
     pub fn paste_text(&mut self, text: &str) {
-        self.insert_text(text);
+        self.doc_mut().paste_text(text);
+        self.after_edit();
+    }
+
+    // ── Historia schowka ───────────────────────────────────────────────────
+
+    /// Dopisuje tekst do historii (MRU, bez duplikatów i pustych wpisów).
+    ///
+    /// Adds text to the MRU history, deduplicated and without blank entries.
+    pub fn remember_paste(&mut self, text: &str) {
+        if text.trim().is_empty() {
+            return;
+        }
+        if self.paste_history.first().map(String::as_str) == Some(text) {
+            return;
+        }
+        if let Some(position) = self.paste_history.iter().position(|item| item == text) {
+            self.paste_history.remove(position);
+        }
+        self.paste_history.insert(0, text.to_owned());
+        self.paste_history.truncate(PASTE_HISTORY_LIMIT);
+    }
+
+    /// Otwiera paletę historii schowka (Ctrl+Shift+V).
+    pub fn open_paste_menu(&mut self) {
+        if self.paste_history.is_empty() {
+            self.status = Some(tr("Clipboard history is empty"));
+            return;
+        }
+        let entries = self
+            .paste_history
+            .iter()
+            .enumerate()
+            .map(|(index, item)| {
+                MenuEntry::action(paste_preview(item)).shortcut((index + 1).to_string())
+            })
+            .collect();
+        let mut menu = Menu::new(entries);
+        menu.set_hovered(Some(0));
+        self.paste_index = 0;
+        self.paste_menu = Some(menu);
+    }
+
+    /// Przesuwa podświetlenie palety o `delta` wierszy.
+    pub fn move_paste_selection(&mut self, delta: isize) {
+        let count = self.paste_history.len();
+        if count == 0 {
+            return;
+        }
+        let last = count - 1;
+        let next = if delta < 0 {
+            self.paste_index.saturating_sub(delta.unsigned_abs())
+        } else {
+            (self.paste_index + delta as usize).min(last)
+        };
+        self.paste_index = next;
+        if let Some(menu) = self.paste_menu.as_mut() {
+            menu.set_hovered(Some(next));
+        }
+    }
+
+    /// Wkleja wpis historii o danym indeksie i przenosi go na początek MRU.
+    pub fn paste_from_history(&mut self, index: usize) {
+        self.paste_menu = None;
+        let Some(text) = self.paste_history.get(index).cloned() else {
+            return;
+        };
+        self.paste_history.remove(index);
+        self.paste_history.insert(0, text.clone());
+        self.paste_text(&text);
+        self.status = Some(tr("Pasted"));
+    }
+
+    /// Wkleja podświetlony wpis palety (Enter).
+    pub fn accept_paste_selection(&mut self) {
+        let index = self.paste_index;
+        self.paste_from_history(index);
     }
 
     // ── Zapis i menedżer plików ────────────────────────────────────────────
@@ -1565,28 +1720,14 @@ fn menu_entries() -> Vec<MenuEntry> {
     ]
 }
 
-/// Menu bazowe + polecenia wtyczek (na końcu, po separatorze).
+/// Menu aplikacji. Polecenia wtyczek **nie** trafiają tutaj — mają własny
+/// panel („Wtyczki…”) i menu kontekstowe szyny, więc nie zaśmiecają pozycji
+/// po „O aplikacji”.
 fn menu_entries_with_plugins(
-    plugins: &[crate::plugins::Plugin],
+    _plugins: &[crate::plugins::Plugin],
 ) -> (Vec<MenuEntry>, Vec<Option<(usize, usize)>>) {
-    let mut entries = menu_entries();
-    let mut map: Vec<Option<(usize, usize)>> = vec![None; entries.len()];
-    let with_commands = plugins.iter().any(|plugin| !plugin.commands.is_empty());
-    if with_commands {
-        entries.push(MenuEntry::separator());
-        map.push(None);
-    }
-    for (plugin_index, plugin) in plugins.iter().enumerate() {
-        if plugin.commands.is_empty() {
-            continue;
-        }
-        entries.push(MenuEntry::section(plugin.name.clone()));
-        map.push(None);
-        for (command_index, command) in plugin.commands.iter().enumerate() {
-            entries.push(MenuEntry::action(command.title.clone()));
-            map.push(Some((plugin_index, command_index)));
-        }
-    }
+    let entries = menu_entries();
+    let map = vec![None; entries.len()];
     (entries, map)
 }
 
@@ -1610,9 +1751,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
     apply_cli_args(&mut app);
     let mut ui_language = libluna_i18n::locale().language().to_owned();
     let settings = ThemeSettings::load();
-    let system_dark = std::env::var("LUNA_SYSTEM_DARK")
-        .map(|value| !value.is_empty() && value != "0")
-        .unwrap_or(false);
+    let system_dark = libluna_core::system_dark();
 
     let config = AppConfig::new("Luna Editor")
         .app_id("eu.luna.Editor")
@@ -1633,9 +1772,16 @@ pub fn run() -> Result<(), Box<dyn Error>> {
         if let Some(text) = app.clipboard_text.take() {
             frame.copy_to_clipboard(text);
         }
+        if let Some(text) = app.primary_text.take() {
+            frame.copy_to_primary(text);
+        }
         if app.paste_requested {
             app.paste_requested = false;
             frame.paste_from_clipboard();
+        }
+        if app.primary_paste_requested {
+            app.primary_paste_requested = false;
+            frame.paste_from_primary();
         }
         app.apply_pending(frame);
         app.poll_plugins();
@@ -1687,6 +1833,32 @@ fn apply_cli_args(app: &mut App) {
     }
 }
 
+/// Ile wpisów pamięta historia schowka (tyle mieści się bez przewijania palety).
+const PASTE_HISTORY_LIMIT: usize = 8;
+
+/// Jednowierszowy podgląd wpisu historii (bez znaków sterujących, przycięty).
+fn paste_preview(text: &str) -> String {
+    let flat: String = text
+        .chars()
+        .map(|ch| {
+            if ch == '\n' || ch == '\r' || ch == '\t' {
+                ' '
+            } else {
+                ch
+            }
+        })
+        .collect();
+    let flat = flat.split_whitespace().collect::<Vec<_>>().join(" ");
+    const MAX: usize = 64;
+    if flat.chars().count() <= MAX {
+        flat
+    } else {
+        let mut short: String = flat.chars().take(MAX).collect();
+        short.push('…');
+        short
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1694,6 +1866,32 @@ mod tests {
     #[test]
     fn menu_indices_match_entries() {
         assert_eq!(menu_entries().len(), MENU_ABOUT + 1);
+    }
+
+    #[test]
+    fn plugin_commands_are_not_appended_to_the_app_menu() {
+        let plugin = plugins::Plugin {
+            dir: std::path::PathBuf::from("/tmp/ai"),
+            id: "ai".into(),
+            name: "AI Writer".into(),
+            version: "1".into(),
+            author: String::new(),
+            description: String::new(),
+            entry: "run.sh".into(),
+            interpreter: Some("sh".into()),
+            commands: vec![plugins::PluginCommand {
+                id: "ask".into(),
+                title: "Zapytaj AI…".into(),
+                prompt: true,
+                context: plugins::Context::Document,
+                output: plugins::Output::Insert,
+            }],
+            settings: Vec::new(),
+            chat: false,
+        };
+        let (entries, map) = menu_entries_with_plugins(&[plugin]);
+        assert_eq!(entries.len(), MENU_ABOUT + 1);
+        assert!(map.iter().all(Option::is_none));
     }
 
     #[test]

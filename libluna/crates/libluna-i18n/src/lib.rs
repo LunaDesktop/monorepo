@@ -218,10 +218,19 @@ impl Translations {
 
     /// Doładowuje katalog z pojedynczego pliku `*.lang` (kod języka = nazwa pliku).
     pub fn load_file(&mut self, path: &Path) -> io::Result<()> {
+        const MAX_LANG_BYTES: u64 = 4 * 1024 * 1024;
+        const MAX_LANG_LINES: usize = 200_000;
         let Some(code) = path.file_stem().and_then(|s| s.to_str()) else {
             return Ok(());
         };
+        let metadata = std::fs::metadata(path)?;
+        if !metadata.is_file() || metadata.len() > MAX_LANG_BYTES {
+            return Err(io::Error::other("plik językowy jest za duży"));
+        }
         let src = std::fs::read_to_string(path)?;
+        if src.lines().count() > MAX_LANG_LINES {
+            return Err(io::Error::other("plik językowy ma za dużo linii"));
+        }
         self.add_source(code, &src);
         Ok(())
     }

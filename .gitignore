@@ -12,6 +12,7 @@
 /.tmp-*
 /build-target/
 /docs/luna-*.png
+/docs/Screenshot_.png
 *.wazne
 /docs/*.md
 /docs/github/*.md

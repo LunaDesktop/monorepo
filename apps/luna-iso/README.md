@@ -13,23 +13,33 @@ cargo run --release
 
 ## Co potrafi
 
+0. **Uprawnienia** — hasło administratora jest pytane raz, przy otwarciu
+   kreatora. Backend czeka uprzywilejowany do momentu rozpoczęcia budowy.
 1. **System bazowy** — wykrywa bieżący system (albo sesję live) i pokazuje
    wszystkie wymagane narzędzia: kernel, initramfs, `luna-installer`, `pag`,
    `dracut`, `mksquashfs`, `grub-mkrescue`, `xorriso`, `mtools`, `rsync`.
    Brak wymaganego narzędzia blokuje budowę.
 2. **Tożsamość** — nazwa, `ID`, wersja, `PRETTY_NAME`, strona domowa, logo,
-   hostname, locale, strefa czasowa, klawiatura oraz użytkownik live.
+   hostname, locale, strefa czasowa, klawiatura oraz użytkownik live. Locale,
+   strefa i klawiatura są wykrywane z bieżącego komputera.
 3. **Repozytoria** — domyślnie PaganOS (`https://repo.paganlinux.eu/stable`).
    Możesz dodać własne repozytorium PAG (HTTPS, `repo.json` + podpis GPG) i
-   zdecydować, czy trafi też do `/etc/pag/repos.conf` w gotowym ISO.
-4. **Pakiety** — katalog z cache PAG + pakiety zainstalowane w systemie.
-   Wyszukiwanie, zaznaczanie i instalacja z zależnościami. Pakiety już obecne
-   w bazie są pomijane jako zależności; jawnie zaznaczone zostaną nadpisane.
-5. **Styl** — klonowanie obecnego stylu Luna: motyw `.theme`, tapeta, logo i
-   akcent. Wszystko ląduje w `/usr/share/...`, `/etc/skel` i koncie live.
+   zdecydować, czy trafi też do `/etc/pag/repos.conf` w gotowym ISO. Klucz
+   repozytorium jest brany z `/etc/pag/trusted.json` (albo
+   `/etc/luna/keys/<id>.fpr`); domyślne repozytorium PaganOS ma zapisany
+   oficjalny fingerprint, więc budowa nie zatrzymuje się na brakującym pliku.
+4. **Pakiety** — dwie sekcje: pakiety z obecnego systemu (kafelki, można je
+   odznaczyć i usunąć z obrazu; pakiety krytyczne są zablokowane i opisane)
+   oraz dodatkowe pakiety z repozytoriów. Tutaj wybierasz też środowisko
+   graficzne (Luna, KDE Plasma, Xfce).
+5. **Styl** — klonowanie obecnego środowiska: aplikacja wykrywa Luna, KDE,
+   Xfce albo GNOME i kopiuje odpowiednie pliki konfiguracyjne do obrazu.
 6. **Budowa ISO** — live rootfs, dracut `dmsquash-live`, squashfs i hybrydowe
-   ISO BIOS+UEFI przez `grub-mkrescue`. W obrazie jest `luna-installer`, więc
-   ISO można zainstalować na innym PC.
+   ISO BIOS+UEFI przez `grub-mkrescue`.
+7. **Podsumowanie** — lista pakietów do pobrania i zainstalowania, pakietów
+   usuwanych z bazy, wybranego środowiska, stylu i pliku wynikowego.
+8. **Postęp i zakończenie** — log budowy, błędy albo potwierdzenie wraz ze
+   wskazówkami, jak uruchomić gotowe ISO.
 
 ## Bezpieczeństwo i higiena
 

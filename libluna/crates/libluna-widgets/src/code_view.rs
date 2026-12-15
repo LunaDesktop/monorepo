@@ -11,12 +11,14 @@
 use libluna_core::style::weight;
 use libluna_core::{Color, Point, Rect, Theme};
 use libluna_render::TextEngine;
+use unicode_segmentation::UnicodeSegmentation;
 
 use std::time::{Duration, Instant};
 
 use crate::ctx::PaintCtx;
 use crate::display::Orientation;
 use crate::scrollbar::Scrollbar;
+use crate::word::{self, WordMode};
 
 /// Pełny cykl migania kursora (pół na widoczny, pół na ukryty).
 const BLINK_CYCLE: Duration = Duration::from_millis(1200);
@@ -72,6 +74,10 @@ pub struct CodeView {
     text: String,
     cursor: usize,
     anchor: Option<usize>,
+    /// Lewy górny narożnik zaznaczenia prostokątnego (linia, kolumna grafu).
+    ///
+    /// Top-left corner of a rectangular (column) selection: (line, grapheme column).
+    rect_anchor: Option<(usize, usize)>,
     focused: bool,
     spans: Vec<Span>,
     vertical: Scrollbar,
@@ -96,6 +102,7 @@ impl Default for CodeView {
             text: String::new(),
             cursor: 0,
             anchor: None,
+            rect_anchor: None,
             focused: false,
             spans: Vec::new(),
             vertical: Scrollbar::new(Orientation::Vertical),
@@ -157,18 +164,28 @@ impl CodeView {
     pub fn set_cursor(&mut self, cursor: usize) {
         self.cursor = clamp_boundary(&self.text, cursor);
         self.anchor = None;
+        self.rect_anchor = None;
     }
 
     pub fn set_anchor(&mut self, anchor: Option<usize>) {
         self.anchor = anchor.map(|anchor| clamp_boundary(&self.text, anchor));
+        self.rect_anchor = None;
     }
 
     pub fn clear_selection(&mut self) {
         self.anchor = None;
+        self.rect_anchor = None;
     }
 
-    /// Zaznaczenie jako `(start, end)` w kolejności tekstu.
+    /// Zaznaczenie jako `(start, end)` w kolejności tekstu. Dla prostokąta zwraca
+    /// prostokąt otaczający (do zwijania kursora przy ruchu).
+    ///
+    /// Selection as `(start, end)`. A rectangle yields its bounding box so arrow
+    /// keys can collapse it.
     pub fn selection(&self) -> Option<(usize, usize)> {
+        if let Some((line0, _, line1, _)) = self.rect_selection() {
+            return Some((self.starts[line0], self.line_end(line1)));
+        }
         let anchor = self.anchor?;
         if anchor == self.cursor {
             None
@@ -183,20 +200,133 @@ impl CodeView {
         self.selection().is_some()
     }
 
+    /// Zaznaczenie prostokątne: `(pierwsza linia, lewa kolumna, ostatnia linia, prawa kolumna)`.
+    /// `None`, gdy brak albo szerokość zero.
+    ///
+    /// Rectangular selection: `(first line, left column, last line, right column)`.
+    pub fn rect_selection(&self) -> Option<(usize, usize, usize, usize)> {
+        let (line, column) = self.rect_anchor?;
+        let cursor_line = self.cursor_line();
+        let cursor_column = self.column_chars();
+        let (first, last) = (line.min(cursor_line), line.max(cursor_line));
+        let (left, right) = (column.min(cursor_column), column.max(cursor_column));
+        (left < right).then_some((first, left, last, right))
+    }
+
+    /// Ustawia lewy górny narożnik prostokąta (Alt+klik).
+    ///
+    /// Sets the rectangle's anchor corner (Alt+click).
+    pub fn set_rect_anchor(&mut self, index: usize) {
+        self.cursor = clamp_boundary(&self.text, index);
+        self.anchor = None;
+        let line = self.cursor_line();
+        let column = self.column_chars();
+        self.rect_anchor = Some((line, column));
+    }
+
+    /// Przesuwa przeciwny narożnik prostokąta (Alt+przeciąganie).
+    ///
+    /// Moves the opposite rectangle corner (Alt+drag).
+    pub fn extend_rect_to(&mut self, index: usize) {
+        self.cursor = clamp_boundary(&self.text, index);
+        self.anchor = None;
+    }
+
     pub fn set_selection(&mut self, start: usize, end: usize) {
         let start = clamp_boundary(&self.text, start);
         let end = clamp_boundary(&self.text, end);
         self.anchor = Some(start);
         self.cursor = end;
+        self.rect_anchor = None;
     }
 
     pub fn select_all(&mut self) {
         self.anchor = Some(0);
         self.cursor = self.text.len();
+        self.rect_anchor = None;
     }
 
     pub fn selected_text(&self) -> Option<&str> {
+        if self.rect_selection().is_some() {
+            return None;
+        }
         self.selection().map(|(start, end)| &self.text[start..end])
+    }
+
+    /// Zaznaczony tekst do schowka — dla prostokąta linie łączone `\n`.
+    ///
+    /// Selected text for the clipboard; a rectangle joins its line slices with `\n`.
+    pub fn selection_text(&self) -> Option<String> {
+        let ranges = self.selection_ranges();
+        if ranges.is_empty() {
+            return None;
+        }
+        Some(
+            ranges
+                .iter()
+                .map(|&(start, end)| &self.text[start..end])
+                .collect::<Vec<_>>()
+                .join("\n"),
+        )
+    }
+
+    /// Zakresy bajtowe zaznaczenia — jeden dla zwykłego, wiele dla prostokąta.
+    ///
+    /// Byte ranges of the selection: one for a normal selection, several for a rectangle.
+    fn selection_ranges(&self) -> Vec<(usize, usize)> {
+        if let Some((line0, left, line1, right)) = self.rect_selection() {
+            let mut ranges = Vec::new();
+            for line in line0..=line1 {
+                let text = self.line_text(line);
+                let from = byte_at_grapheme(text, left);
+                let to = byte_at_grapheme(text, right);
+                if from < to {
+                    ranges.push((self.starts[line] + from, self.starts[line] + to));
+                }
+            }
+            ranges
+        } else if let Some((start, end)) = self.selection() {
+            vec![(start, end)]
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// Usuwa prostokąt albo zamienia go na `insert` jako **jedną** zmianę
+    /// otaczającego regionu — dzięki temu undo pozostaje jednym krokiem.
+    /// Zwraca `(start, usunięte, wstawione)` do zapisu undo.
+    ///
+    /// Deletes the rectangle or replaces it with `insert` as a single edit over the
+    /// bounding region, so undo stays one step. Returns `(start, removed, inserted)`.
+    pub fn replace_rect(&mut self, insert: &str) -> Option<(usize, String, String)> {
+        let (line0, left, line1, right) = self.rect_selection()?;
+        let region_start = self.starts[line0];
+        let region_end = self.line_end(line1);
+        let region = self.text[region_start..region_end].to_owned();
+        let mut output = String::with_capacity(region.len() + insert.len());
+        let mut insert_at = 0usize;
+        for (offset, line) in region.split('\n').enumerate() {
+            if offset > 0 {
+                output.push('\n');
+            }
+            let from = byte_at_grapheme(line, left);
+            let to = byte_at_grapheme(line, right);
+            output.push_str(&line[..from]);
+            if offset == 0 {
+                insert_at = output.len();
+                output.push_str(insert);
+            }
+            output.push_str(&line[to..]);
+        }
+        self.rect_anchor = None;
+        if output == region {
+            return None;
+        }
+        self.text.replace_range(region_start..region_end, &output);
+        self.cursor = region_start + insert_at + insert.len();
+        self.anchor = None;
+        self.reindex();
+        Some((region_start, region, output))
     }
 
     pub fn is_focused(&self) -> bool {
@@ -254,7 +384,7 @@ impl CodeView {
     pub fn line_col(&self) -> (usize, usize) {
         let line = self.cursor_line();
         let start = self.starts[line];
-        let col = self.text[start..self.cursor].chars().count() + 1;
+        let col = self.text[start..self.cursor].graphemes(true).count() + 1;
         (line + 1, col)
     }
 
@@ -278,6 +408,7 @@ impl CodeView {
         let line = line.saturating_sub(1).min(self.line_count() - 1);
         self.cursor = self.starts[line];
         self.anchor = None;
+        self.rect_anchor = None;
     }
 
     /// Zamienia zakres na nowy tekst (jedna operacja — podstawa undo/redo).
@@ -287,10 +418,15 @@ impl CodeView {
         self.text.replace_range(start..end, insert);
         self.cursor = start + insert.len();
         self.anchor = None;
+        self.rect_anchor = None;
         self.reindex();
     }
 
     pub fn insert_str(&mut self, insert: &str) {
+        if self.rect_selection().is_some() {
+            self.replace_rect(insert);
+            return;
+        }
         let (start, end) = self.selection().unwrap_or((self.cursor, self.cursor));
         self.replace_range(start, end, insert);
     }
@@ -301,7 +437,9 @@ impl CodeView {
     }
 
     pub fn backspace(&mut self) {
-        if let Some((start, end)) = self.selection() {
+        if self.rect_selection().is_some() {
+            self.replace_rect("");
+        } else if let Some((start, end)) = self.selection() {
             self.replace_range(start, end, "");
         } else if let Some(previous) = prev_boundary(&self.text, self.cursor) {
             self.replace_range(previous, self.cursor, "");
@@ -309,7 +447,9 @@ impl CodeView {
     }
 
     pub fn delete_forward(&mut self) {
-        if let Some((start, end)) = self.selection() {
+        if self.rect_selection().is_some() {
+            self.replace_rect("");
+        } else if let Some((start, end)) = self.selection() {
             self.replace_range(start, end, "");
         } else if let Some(next) = next_boundary(&self.text, self.cursor) {
             self.replace_range(self.cursor, next, "");
@@ -317,12 +457,14 @@ impl CodeView {
     }
 
     pub fn copy(&self) -> Option<String> {
-        self.selected_text().map(str::to_owned)
+        self.selection_text()
     }
 
     pub fn cut(&mut self) -> Option<String> {
-        let text = self.selected_text()?.to_owned();
-        if let Some((start, end)) = self.selection() {
+        let text = self.selection_text()?;
+        if self.rect_selection().is_some() {
+            self.replace_rect("");
+        } else if let Some((start, end)) = self.selection() {
             self.replace_range(start, end, "");
         }
         Some(text)
@@ -337,6 +479,7 @@ impl CodeView {
 
     fn move_to(&mut self, position: usize, select: bool) {
         let position = clamp_boundary(&self.text, position);
+        self.rect_anchor = None;
         if select {
             if self.anchor.is_none() {
                 self.anchor = Some(self.cursor);
@@ -369,6 +512,88 @@ impl CodeView {
         self.move_to(position, select);
     }
 
+    /// Ruch o token w lewo (Ctrl+←), z `shift` rozciąga zaznaczenie.
+    ///
+    /// Token-wise move left (Ctrl+←); `shift` extends the selection.
+    pub fn move_word_left(&mut self, select: bool) {
+        if !select {
+            if let Some((start, _)) = self.selection() {
+                self.move_to(start, false);
+                return;
+            }
+        }
+        let position = word::prev_word_boundary(&self.text, self.cursor, WordMode::Token);
+        self.move_to(position, select);
+    }
+
+    /// Ruch o token w prawo (Ctrl+→).
+    pub fn move_word_right(&mut self, select: bool) {
+        if !select {
+            if let Some((_, end)) = self.selection() {
+                self.move_to(end, false);
+                return;
+            }
+        }
+        let position = word::next_word_boundary(&self.text, self.cursor, WordMode::Token);
+        self.move_to(position, select);
+    }
+
+    /// Usuwa token przed kursorem (Ctrl+Backspace).
+    pub fn delete_word_backward(&mut self) {
+        if self.rect_selection().is_some() {
+            self.replace_rect("");
+            return;
+        }
+        if let Some((start, end)) = self.selection() {
+            self.replace_range(start, end, "");
+            return;
+        }
+        let start = word::prev_word_boundary(&self.text, self.cursor, WordMode::Token);
+        if start < self.cursor {
+            self.replace_range(start, self.cursor, "");
+        }
+    }
+
+    /// Usuwa token za kursorem (Ctrl+Delete).
+    pub fn delete_word_forward(&mut self) {
+        if self.rect_selection().is_some() {
+            self.replace_rect("");
+            return;
+        }
+        if let Some((start, end)) = self.selection() {
+            self.replace_range(start, end, "");
+            return;
+        }
+        let end = word::next_word_boundary(&self.text, self.cursor, WordMode::Token);
+        if end > self.cursor {
+            self.replace_range(self.cursor, end, "");
+        }
+    }
+
+    /// Zaznacza token pod indeksem bajtowym (dwuklik).
+    ///
+    /// Selects the token at `index` (double click).
+    pub fn select_word_at(&mut self, index: usize) -> bool {
+        match word::word_range_at(&self.text, index, WordMode::Token) {
+            Some((start, end)) => {
+                self.anchor = Some(start);
+                self.cursor = end;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Start tokenu poprzedzającego kursor (podstawa Ctrl+Backspace).
+    pub fn word_start_before_cursor(&self) -> usize {
+        word::prev_word_boundary(&self.text, self.cursor, WordMode::Token)
+    }
+
+    /// Koniec tokenu za kursorem (podstawa Ctrl+Delete).
+    pub fn word_end_after_cursor(&self) -> usize {
+        word::next_word_boundary(&self.text, self.cursor, WordMode::Token)
+    }
+
     pub fn move_up(&mut self, select: bool) {
         let line = self.cursor_line();
         if line == 0 {
@@ -376,7 +601,7 @@ impl CodeView {
             return;
         }
         let column = self.column_chars();
-        let target = self.starts[line - 1] + byte_at_char(self.line_text(line - 1), column);
+        let target = self.starts[line - 1] + byte_at_grapheme(self.line_text(line - 1), column);
         self.move_to(target, select);
     }
 
@@ -387,7 +612,7 @@ impl CodeView {
             return;
         }
         let column = self.column_chars();
-        let target = self.starts[line + 1] + byte_at_char(self.line_text(line + 1), column);
+        let target = self.starts[line + 1] + byte_at_grapheme(self.line_text(line + 1), column);
         self.move_to(target, select);
     }
 
@@ -399,7 +624,8 @@ impl CodeView {
             (line + lines as usize).min(self.line_count() - 1)
         };
         let column = self.column_chars();
-        let target = self.starts[target_line] + byte_at_char(self.line_text(target_line), column);
+        let target =
+            self.starts[target_line] + byte_at_grapheme(self.line_text(target_line), column);
         self.move_to(target, select);
     }
 
@@ -429,9 +655,20 @@ impl CodeView {
         }
     }
 
+    /// Numer linii (0-based) zawierającej dany indeks bajtowy.
+    ///
+    /// 0-based line number containing `index`.
+    pub fn line_of(&self, index: usize) -> usize {
+        let index = index.min(self.text.len());
+        match self.starts.binary_search(&index) {
+            Ok(line) => line,
+            Err(next) => next.saturating_sub(1),
+        }
+    }
+
     fn column_chars(&self) -> usize {
         let start = self.starts[self.cursor_line()];
-        self.text[start..self.cursor].chars().count()
+        self.text[start..self.cursor].graphemes(true).count()
     }
 
     // ── Geometria i przewijanie ─────────────────────────────────────────────
@@ -592,15 +829,13 @@ impl CodeView {
         let line_text = &self.text[start..end];
         let size = theme.typography.body.size;
         let mut x = 0.0;
-        for (index, ch) in line_text.char_indices() {
-            let width = if ch == '\t' {
+        for (index, grapheme) in line_text.grapheme_indices(true) {
+            let width = if grapheme == "\t" {
                 let spaces =
                     self.tab_width - ((x / metrics.char_width).round() as usize) % self.tab_width;
                 spaces as f64 * metrics.char_width
             } else {
-                let mut buf = [0u8; 4];
-                text.measure(ch.encode_utf8(&mut buf), size, weight::NORMAL)
-                    .width
+                text.measure(grapheme, size, weight::NORMAL).width
             };
             if x + width / 2.0 >= target {
                 return start + index;
@@ -652,7 +887,12 @@ impl CodeView {
         let rows = (metrics.text_area.height() / metrics.line_height).ceil() as usize + 1;
         let last = (first + rows + 1).min(self.line_count());
 
-        let selection = self.selection();
+        let rect_selection = self.rect_selection();
+        let selection = if rect_selection.is_none() {
+            self.selection()
+        } else {
+            None
+        };
         let current_line = self.cursor_line();
 
         // Numery linii rysujemy w osobnym clipie — poziome przewijanie
@@ -707,7 +947,36 @@ impl CodeView {
                 );
             }
 
-            if let Some((sel_start, sel_end)) = selection {
+            if let Some((line0, left, line1, right)) = rect_selection {
+                if line >= line0 && line <= line1 {
+                    let line_text = &self.text[start..end];
+                    let from = byte_at_grapheme(line_text, left);
+                    let to = byte_at_grapheme(line_text, right);
+                    let x1 = metrics.text_area.x()
+                        + ctx.measure(
+                            &expand_tabs(&line_text[..from], self.tab_width),
+                            body.size,
+                            weight::NORMAL,
+                        )
+                        - self.horizontal_offset();
+                    let x2 = metrics.text_area.x()
+                        + ctx.measure(
+                            &expand_tabs(&line_text[..to], self.tab_width),
+                            body.size,
+                            weight::NORMAL,
+                        )
+                        - self.horizontal_offset();
+                    ctx.scene.fill_rect(
+                        Rect::from_xywh(
+                            x1,
+                            y + 1.0,
+                            (x2 - x1).max(2.0),
+                            (metrics.line_height - 2.0).max(0.0),
+                        ),
+                        colors.accent.scale_alpha(0.28),
+                    );
+                }
+            } else if let Some((sel_start, sel_end)) = selection {
                 let lo = sel_start.max(start);
                 let hi = sel_end.min(end);
                 if lo < hi {
@@ -877,12 +1146,17 @@ impl CodeView {
             }
         }
         self.max_chars = (0..self.starts.len())
-            .map(|line| self.line_text(line).chars().count())
+            .map(|line| self.line_text(line).graphemes(true).count())
             .max()
             .unwrap_or(0);
         self.cursor = clamp_boundary(&self.text, self.cursor);
         if let Some(anchor) = self.anchor {
             self.anchor = Some(clamp_boundary(&self.text, anchor));
+        }
+        if let Some((line, column)) = self.rect_anchor {
+            let line = line.min(self.line_count() - 1);
+            let column = column.min(self.line_text(line).graphemes(true).count());
+            self.rect_anchor = Some((line, column));
         }
     }
 }
@@ -912,27 +1186,52 @@ fn expand_tabs_from(text: &str, start_column: usize, tab_width: usize) -> String
     out
 }
 
+// Granice ruchu kursora liczone są na klastrach grafemów, nie na znakach:
+// strzałka/Backspace przesuwają się o cały znak diakrytyczny, emoji z ZWJ,
+// flagę czy modyfikator skóry — tak jak w GTK/Qt.
+//
+// Cursor motion works on grapheme clusters rather than chars: arrows and
+// Backspace move over whole diacritics, ZWJ emoji, flags and skin modifiers.
 fn prev_boundary(text: &str, index: usize) -> Option<usize> {
-    text[..index].char_indices().next_back().map(|(i, _)| i)
+    let index = clamp_boundary(text, index);
+    text[..index]
+        .grapheme_indices(true)
+        .next_back()
+        .map(|(i, _)| i)
 }
 
 fn next_boundary(text: &str, index: usize) -> Option<usize> {
-    text[index..].chars().next().map(|ch| index + ch.len_utf8())
+    let index = clamp_boundary(text, index);
+    text[index..]
+        .graphemes(true)
+        .next()
+        .map(|grapheme| index + grapheme.len())
 }
 
-fn byte_at_char(text: &str, column: usize) -> usize {
-    text.char_indices()
+fn byte_at_grapheme(text: &str, column: usize) -> usize {
+    text.grapheme_indices(true)
         .nth(column)
         .map(|(index, _)| index)
         .unwrap_or(text.len())
 }
 
 fn clamp_boundary(text: &str, index: usize) -> usize {
-    let mut index = index.min(text.len());
-    while index > 0 && !text.is_char_boundary(index) {
-        index -= 1;
+    let limit = index.min(text.len());
+    let mut last = 0usize;
+    for (index, grapheme) in text.grapheme_indices(true) {
+        if index == limit || index + grapheme.len() == limit {
+            return limit;
+        }
+        if index > limit {
+            break;
+        }
+        last = index;
     }
-    index
+    if limit == text.len() {
+        limit
+    } else {
+        last
+    }
 }
 
 #[cfg(test)]
@@ -1050,6 +1349,149 @@ mod tests {
         view.set_spans(vec![Span::new(1, 99, TokenKind::Keyword)]);
         assert_eq!(view.spans().len(), 1);
         assert_eq!(view.spans()[0].end, 3);
+    }
+
+    #[test]
+    fn backspace_removes_whole_grapheme_cluster() {
+        // „e” + łączący akcent to jeden klaster — Backspace usuwa całość.
+        let mut view = CodeView::new();
+        view.set_text("e\u{301}x");
+        view.set_cursor("e\u{301}".len());
+        assert_eq!(view.line_col(), (1, 2));
+        view.backspace();
+        assert_eq!(view.text(), "x");
+        assert_eq!(view.cursor(), 0);
+
+        // Emoji ZWJ (programistka) też jest jednym klastrem.
+        let mut view = CodeView::new();
+        view.set_text("\u{1F469}\u{200D}\u{1F4BB}!");
+        view.set_cursor("\u{1F469}\u{200D}\u{1F4BB}".len());
+        view.backspace();
+        assert_eq!(view.text(), "!");
+        assert_eq!(view.cursor(), 0);
+    }
+
+    #[test]
+    fn arrows_move_by_grapheme_cluster() {
+        let mut view = CodeView::new();
+        view.set_text("a\u{301}b");
+        view.set_cursor(0);
+        view.move_right(false);
+        assert_eq!(view.cursor(), "a\u{301}".len());
+        assert_eq!(view.line_col(), (1, 2));
+        view.move_right(false);
+        assert_eq!(view.cursor(), view.text().len());
+        view.move_left(false);
+        assert_eq!(view.cursor(), "a\u{301}".len());
+    }
+
+    #[test]
+    fn vertical_movement_keeps_grapheme_column() {
+        let mut view = CodeView::new();
+        view.set_text("a\u{301}b\nxy");
+        view.set_cursor("a\u{301}".len());
+        view.move_down(false);
+        // Kolumna 1 grafemu w drugiej linii, nie bajt 3.
+        assert_eq!(view.cursor(), 6);
+        view.move_up(false);
+        assert_eq!(view.cursor(), "a\u{301}".len());
+    }
+
+    #[test]
+    fn click_lands_on_grapheme_boundary() {
+        let mut view = CodeView::new();
+        view.set_text("a\u{301}b");
+        let theme = theme();
+        let text = TextEngine::mono();
+        let rect = Rect::from_xywh(0.0, 0.0, 400.0, 200.0);
+        let metrics = view.metrics(rect, &theme, &text);
+        let point = Point::new(
+            metrics.text_area.x() + metrics.char_width * 1.2,
+            metrics.text_area.y() + 2.0,
+        );
+        assert_eq!(view.index_at(rect, &theme, &text, point), "a\u{301}".len());
+    }
+
+    #[test]
+    fn max_column_counts_graphemes() {
+        let mut view = CodeView::new();
+        view.set_text("a\u{301}a\u{301}a\u{301}");
+        assert_eq!(view.max_chars, 3);
+    }
+
+    #[test]
+    fn word_navigation_uses_code_tokens() {
+        let mut view = CodeView::new();
+        view.set_text("let x = foo->bar;");
+        view.set_cursor(0);
+        view.move_word_right(false);
+        assert_eq!(view.cursor(), 3);
+        view.move_word_right(false);
+        assert_eq!(view.cursor(), 5);
+        view.move_word_right(false);
+        assert_eq!(view.cursor(), 7);
+        view.move_word_left(false);
+        assert_eq!(view.cursor(), 6);
+    }
+
+    #[test]
+    fn double_click_selects_operator_token() {
+        let mut view = CodeView::new();
+        view.set_text("let x = foo->bar;");
+        assert!(view.select_word_at(12));
+        assert_eq!(view.selected_text(), Some("->"));
+        assert_eq!(view.selection(), Some((11, 13)));
+    }
+
+    #[test]
+    fn rectangular_selection_copies_columns() {
+        let mut view = CodeView::new();
+        view.set_text("aaa\nbbb\nccc");
+        view.set_rect_anchor(1);
+        view.extend_rect_to("aaa\nbbb\n".len() + 2);
+        assert_eq!(view.rect_selection(), Some((0, 1, 2, 2)));
+        assert_eq!(view.selection_text().as_deref(), Some("a\nb\nc"));
+        assert!(view.selected_text().is_none());
+    }
+
+    #[test]
+    fn replacing_a_rectangle_is_one_region_edit() {
+        let mut view = CodeView::new();
+        view.set_text("aaa\nbbb\nccc");
+        view.set_rect_anchor(1);
+        view.extend_rect_to("aaa\nbbb\n".len() + 2);
+        let (start, removed, inserted) = view.replace_rect("X").unwrap();
+        assert_eq!(start, 0);
+        assert_eq!(removed, "aaa\nbbb\nccc");
+        assert_eq!(inserted, "aXa\nbb\ncc");
+        assert_eq!(view.text(), "aXa\nbb\ncc");
+        assert_eq!(view.cursor(), 2);
+        assert!(view.rect_selection().is_none());
+    }
+
+    #[test]
+    fn backspace_deletes_only_the_rectangle() {
+        let mut view = CodeView::new();
+        view.set_text("aaa\nbbb\nccc");
+        view.set_rect_anchor(1);
+        view.extend_rect_to("aaa\nbbb\n".len() + 2);
+        view.backspace();
+        assert_eq!(view.text(), "aa\nbb\ncc");
+    }
+
+    #[test]
+    fn word_deletion_removes_one_token() {
+        let mut view = CodeView::new();
+        view.set_text("let x = foo->bar;");
+        view.set_cursor(view.text().len());
+        view.delete_word_backward();
+        assert_eq!(view.text(), "let x = foo->bar");
+
+        let mut view = CodeView::new();
+        view.set_text("foo->bar;");
+        view.set_cursor(3);
+        view.delete_word_forward();
+        assert_eq!(view.text(), "foobar;");
     }
 
     #[test]

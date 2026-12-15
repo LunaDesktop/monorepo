@@ -17,7 +17,7 @@
 #![allow(non_snake_case)]
 
 use std::ffi::{c_char, c_ulong, c_void};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 /// Częstotliwości środkowe pasm (Hz).
 pub const BAND_HZ: [f32; 10] = [
@@ -393,10 +393,24 @@ unsafe extern "C" fn instantiate(_desc: *const LadspaDescriptor, rate: c_ulong) 
         output: std::ptr::null_mut(),
         controls: [std::ptr::null_mut(); N_CONTROLS],
     });
-    Box::into_raw(instance).cast()
+    let handle = Box::into_raw(instance).cast();
+    if let Ok(mut live) = LIVE_HANDLES.lock() {
+        live.push(handle as usize);
+    }
+    handle
 }
 
+/// Żywe instancje — pozwala bezpiecznie zignorować podwójny `cleanup`.
+static LIVE_HANDLES: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+
 unsafe extern "C" fn connect_port(handle: LadspaHandle, port: c_ulong, data: *mut f32) {
+    if handle.is_null() {
+        return;
+    }
+    // LADSPA wymaga wyrównanych buforów f32; inaczej odrzucamy port.
+    if !data.is_null() && (data as usize) % std::mem::align_of::<f32>() != 0 {
+        return;
+    }
     let instance = &mut *(handle as *mut Instance);
     match port as usize {
         0 => instance.input = data,
@@ -407,19 +421,36 @@ unsafe extern "C" fn connect_port(handle: LadspaHandle, port: c_ulong, data: *mu
 }
 
 unsafe extern "C" fn activate(handle: LadspaHandle) {
+    if handle.is_null() {
+        return;
+    }
     let instance = &mut *(handle as *mut Instance);
     instance.read_controls();
     instance.chain.reset();
 }
 
 unsafe extern "C" fn run(handle: LadspaHandle, count: c_ulong) {
+    if handle.is_null() {
+        return;
+    }
     let instance = &mut *(handle as *mut Instance);
     if instance.input.is_null() || instance.output.is_null() {
         return;
     }
     instance.read_controls();
     let n = count as usize;
-    let input = std::slice::from_raw_parts_mut(instance.input, n);
+    if n == 0 || n > isize::MAX as usize / std::mem::size_of::<f32>() {
+        return;
+    }
+    if instance.input == instance.output {
+        // LADSPA pozwala na przetwarzanie w miejscu.
+        let buffer = std::slice::from_raw_parts_mut(instance.input, n);
+        for sample in buffer {
+            *sample = instance.chain.process(*sample);
+        }
+        return;
+    }
+    let input = std::slice::from_raw_parts(instance.input, n);
     let output = std::slice::from_raw_parts_mut(instance.output, n);
     for i in 0..n {
         output[i] = instance.chain.process(input[i]);
@@ -427,14 +458,27 @@ unsafe extern "C" fn run(handle: LadspaHandle, count: c_ulong) {
 }
 
 unsafe extern "C" fn deactivate(handle: LadspaHandle) {
+    if handle.is_null() {
+        return;
+    }
     let instance = &mut *(handle as *mut Instance);
     instance.chain.reset();
 }
 
 unsafe extern "C" fn cleanup(handle: LadspaHandle) {
-    if !handle.is_null() {
-        drop(Box::from_raw(handle as *mut Instance));
+    if handle.is_null() {
+        return;
     }
+    // Podwójny `cleanup` nie może zwolnić tej samej pamięci drugi raz.
+    let Ok(mut live) = LIVE_HANDLES.lock() else {
+        return;
+    };
+    let Some(index) = live.iter().position(|value| *value == handle as usize) else {
+        return;
+    };
+    live.swap_remove(index);
+    drop(live);
+    drop(Box::from_raw(handle as *mut Instance));
 }
 
 struct DescriptorSlot(LadspaDescriptor);
@@ -595,5 +639,37 @@ mod tests {
             connect_port(handle, 0, std::ptr::null_mut());
             cleanup(handle);
         }
+    }
+
+    #[test]
+    fn null_and_double_cleanup_are_safe() {
+        let handle = unsafe { instantiate(ladspa_descriptor(0), 48_000) };
+        assert!(!handle.is_null());
+        unsafe {
+            connect_port(handle, 0, std::ptr::null_mut());
+            activate(handle);
+            run(handle, 16);
+            deactivate(handle);
+            cleanup(handle);
+            // Drugi cleanup musi być ignorowany, nie podwójnym free.
+            cleanup(handle);
+            // NULL handle też nie może się wywrócić.
+            connect_port(std::ptr::null_mut(), 0, std::ptr::null_mut());
+            cleanup(std::ptr::null_mut());
+        }
+    }
+
+    #[test]
+    fn in_place_processing_is_defined() {
+        let handle = unsafe { instantiate(ladspa_descriptor(0), 48_000) };
+        let mut buffer = [0.5f32; 16];
+        unsafe {
+            connect_port(handle, 0, buffer.as_mut_ptr());
+            connect_port(handle, 1, buffer.as_mut_ptr());
+            activate(handle);
+            run(handle, buffer.len() as c_ulong);
+            cleanup(handle);
+        }
+        assert!(buffer.iter().all(|sample| sample.is_finite()));
     }
 }

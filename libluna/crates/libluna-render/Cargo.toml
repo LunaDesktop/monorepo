@@ -9,7 +9,7 @@ description = "Warstwa rysowania libLuny: graf sceny i backend software (tiny-sk
 
 [dependencies]
 libluna-core.workspace = true
+luna-text = { path = "../luna-text", version = "0.0.9" }
 tiny-skia.workspace = true
 fontdue = "0.9"
 resvg.workspace = true
-cosmic-text = "0.17.0"

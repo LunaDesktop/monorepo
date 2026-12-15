@@ -4,6 +4,8 @@
 use libluna_core::style::weight;
 use libluna_core::{Animation, Easing, Rect, Size, Theme};
 use libluna_render::TextEngine;
+use unicode_linebreak::linebreaks;
+use unicode_segmentation::UnicodeSegmentation;
 
 use crate::bin::BinAlign;
 use crate::ctx::PaintCtx;
@@ -438,20 +440,137 @@ impl AspectFrame {
 
 /// Pomocnik: ucinanie napisu z wielokropkiem do zadanej szerokości.
 pub fn ellipsize(text: &str, max_width: f64, size: f64, text_engine: &TextEngine) -> String {
-    if text_engine.measure(text, size, weight::NORMAL).width <= max_width {
+    ellipsize_weighted(text, max_width, size, weight::NORMAL, text_engine)
+}
+
+/// Jak [`ellipsize`], ale z jawną grubością czcionki.
+pub fn ellipsize_weighted(
+    text: &str,
+    max_width: f64,
+    size: f64,
+    weight: u16,
+    text_engine: &TextEngine,
+) -> String {
+    if max_width <= 0.0 {
+        return String::new();
+    }
+    if text_engine.measure(text, size, weight).width <= max_width {
         return text.to_owned();
     }
-    let mut out = String::new();
-    for ch in text.chars() {
-        let mut candidate = out.clone();
-        candidate.push(ch);
-        candidate.push('…');
-        if text_engine.measure(&candidate, size, weight::NORMAL).width > max_width {
-            break;
-        }
-        out.push(ch);
+    // Tniemy po grafemach — emoji ZWJ i znaki łączone nie mogą się rozpaść.
+    // Zamiast mierzyć każdy prefiks z rzędu, robimy binary search po liczbie
+    // grafemów: O(log n) pomiarów zamiast O(n).
+    //
+    // Cut by grapheme clusters and binary-search the prefix count instead of
+    // measuring every prefix.
+    let graphemes: Vec<&str> = text.graphemes(true).collect();
+    if graphemes.is_empty() {
+        return "…".to_owned();
     }
+    let mut offsets = Vec::with_capacity(graphemes.len() + 1);
+    offsets.push(0usize);
+    for grapheme in &graphemes {
+        let last = offsets.last().copied().unwrap_or(0);
+        offsets.push(last + grapheme.len());
+    }
+
+    let mut lo = 0usize;
+    let mut hi = graphemes.len();
+    while lo < hi {
+        let mid = (lo + hi + 1) / 2;
+        let mut candidate = String::with_capacity(offsets[mid] + 3);
+        candidate.push_str(&text[..offsets[mid]]);
+        candidate.push('…');
+        if text_engine.measure(&candidate, size, weight).width > max_width {
+            hi = mid - 1;
+        } else {
+            lo = mid;
+        }
+    }
+
+    let mut out = String::with_capacity(offsets[lo] + 3);
+    out.push_str(&text[..offsets[lo]]);
     out.push('…');
+    out
+}
+
+/// Zawija tekst do `max_width`.
+///
+/// Zachowuje jawne `\n`, a słowa dłuższe niż cała linia łamie po znakach —
+/// inaczej długie ścieżki (`/home/…/zed-editor`) i URL-e wychodzą za ramkę.
+/// Pusta linia w tekście daje pustą linię na wyjściu.
+pub fn wrap_text(
+    text: &str,
+    max_width: f64,
+    size: f64,
+    weight: u16,
+    text_engine: &TextEngine,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    if max_width <= 0.0 {
+        return out;
+    }
+    for paragraph in text.split('\n') {
+        if paragraph.trim().is_empty() {
+            out.push(String::new());
+            continue;
+        }
+        // Miejsca łamania z UAX #14: spacje, dywizy, skrypty CJK (bez spacji).
+        //
+        // Break opportunities from UAX #14 — spaces, hyphens and CJK without spaces.
+        let mut breaks: Vec<usize> = linebreaks(paragraph).map(|(index, _)| index).collect();
+        breaks.retain(|index| *index > 0 && *index <= paragraph.len());
+        breaks.push(paragraph.len());
+        breaks.sort_unstable();
+        breaks.dedup();
+
+        let mut start = 0usize;
+        let mut current = 0usize;
+        let mut i = 0usize;
+        while i < breaks.len() {
+            let end = breaks[i];
+            if end <= start {
+                i += 1;
+                continue;
+            }
+            let width = text_engine
+                .measure(&paragraph[start..end], size, weight)
+                .width;
+            if width <= max_width {
+                current = end;
+                i += 1;
+                continue;
+            }
+            if current > start {
+                out.push(paragraph[start..current].trim_end().to_owned());
+                start = current;
+                current = start;
+                // Ten sam break oceniamy jeszcze raz względem nowego początku.
+                continue;
+            }
+            // Pojedyncze słowo szersze niż linia — dzielimy po grafemach.
+            //
+            // A single word wider than the line — split by grapheme clusters.
+            let mut chunk_end = start;
+            for (offset, grapheme) in paragraph[start..].grapheme_indices(true) {
+                let candidate_end = start + offset + grapheme.len();
+                let probe = &paragraph[start..candidate_end];
+                if chunk_end > start && text_engine.measure(probe, size, weight).width > max_width {
+                    break;
+                }
+                chunk_end = candidate_end;
+            }
+            if chunk_end <= start {
+                chunk_end = end.min(paragraph.len());
+            }
+            out.push(paragraph[start..chunk_end].trim_end().to_owned());
+            start = chunk_end;
+            current = start;
+        }
+        if start < paragraph.len() {
+            out.push(paragraph[start..].trim_end().to_owned());
+        }
+    }
     out
 }
 
@@ -523,6 +642,40 @@ mod tests {
         );
         assert_eq!(r.right(), 196.0);
         assert_eq!(r.y(), 4.0);
+    }
+
+    #[test]
+    fn wrap_breaks_after_hyphen() {
+        let engine = TextEngine::none();
+        let lines = wrap_text("foo-bar-baz-qux", 40.0, 10.0, weight::NORMAL, &engine);
+        assert!(lines.len() > 1, "oczekiwano łamania: {lines:?}");
+        // Łamanie po dywizie, a nie w środku słowa.
+        for line in &lines[..lines.len() - 1] {
+            assert!(line.ends_with('-'), "{line:?} w {lines:?}");
+        }
+    }
+
+    #[test]
+    fn wrap_breaks_cjk_without_spaces() {
+        let engine = TextEngine::none();
+        let lines = wrap_text("中文中文中文中文", 30.0, 10.0, weight::NORMAL, &engine);
+        assert!(
+            lines.len() > 1,
+            "CJK powinno się łamać bez spacji: {lines:?}"
+        );
+        assert!(lines.iter().all(|line| !line.is_empty()));
+    }
+
+    #[test]
+    fn wrap_splits_unbreakable_word_by_chars() {
+        let engine = TextEngine::none();
+        let lines = wrap_text("abcdefghijklmnop", 30.0, 10.0, weight::NORMAL, &engine);
+        assert!(lines.len() > 1, "{lines:?}");
+        // Bez miejsc łamania dzielimy po znakach (≈ 6 znaków na 30 px).
+        assert!(
+            lines.iter().all(|line| line.chars().count() <= 6),
+            "{lines:?}"
+        );
     }
 
     #[test]

@@ -13,6 +13,12 @@
 //! Moduł nie zależy od Waylanda ani od konkretnego rasteryzatora — jest wspólnym
 //! słownikiem typów dla całej reszty toolkitu.
 
+/// Wersja środowiska Luna (wydanie), niezależna od wersji pojedynczych pakietów.
+pub const VERSION: &str = "0.20.0";
+
+/// Kryptonim bieżącego wydania Luny.
+pub const CODENAME: &str = "Luna Island";
+
 pub mod accessibility;
 pub mod accounts;
 pub mod appearance;
@@ -43,17 +49,19 @@ pub mod scale;
 pub mod shortcuts;
 pub mod style;
 pub mod theme_file;
+pub mod trusted;
+pub mod window_settings;
 pub mod workspaces;
 
 pub use accessibility::{AccessibilitySettings, TEXT_SCALE_CHOICES};
-pub use appearance::{Accent, ThemePreference, ThemeSettings};
+pub use appearance::{system_dark, Accent, ThemePreference, ThemeSettings};
 pub use color::Color;
 pub use compositor::CompositorSettings;
 pub use desktop::{DesktopEntry, DesktopItemKind, DesktopSettings};
 pub use display::{DisplaySettings, OutputMode, OutputPreference};
 pub use event::{
-    ButtonState, Event, KeyEvent, Modifiers, PointerButton, PointerEvent, ScrollEvent, WindowEvent,
-    SCROLL_NOTCH_PX, SCROLL_WHEEL_AXIS_PX,
+    ButtonState, ClipboardData, Event, KeyEvent, Modifiers, PointerButton, PointerEvent,
+    ScrollEvent, WindowEvent, SCROLL_NOTCH_PX, SCROLL_WHEEL_AXIS_PX,
 };
 pub use geometry::{Insets, Point, Rect, Size};
 pub use greeter::GreeterSettings;
@@ -78,4 +86,7 @@ pub use style::{
     ToastMetrics, TooltipMetrics, Typography,
 };
 pub use theme_file::{available as available_themes, StyledTheme, ThemePatch};
+pub use window_settings::{
+    effective_decorations, DecorationsPreference, DecorationsStyle, WindowSettings,
+};
 pub use workspaces::{WorkspaceLayout, MAX_WORKSPACES, MIN_WORKSPACES};

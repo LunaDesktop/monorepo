@@ -9,6 +9,8 @@
 
 ::Name - RedLuna
 appearance = dark
+# Kolorowe przyciski okna dla tego motywu.
+decorations = colorful
 
 colors.card_bg = #2a1518
 colors.view_bg = #1d0f11

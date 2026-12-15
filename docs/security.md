@@ -1,10 +1,11 @@
-# Luna Security — monitor prywatności i zgód
+# Luna Security — monitor, zgody i egzekwowanie polityk
 
 `luna-security` to daemon i narzędzie CLI, które odpowiada na pytanie:
 **która aplikacja właśnie używa mikrofonu/kamery i gdzie wysyła dane?**
 
-Nie jest firewallem — zbiera dowody, pokazuje je na panelu i prosi o zgodę.
-Egzekwowanie ruchu (nftables/BPF) to kolejny etap.
+Daemon jest jednocześnie **strażnikiem uprawnień** (warstwa „Mjolnir”):
+`deny` nie jest już tylko wpisem w dzienniku — odbiera aplikacji dostęp do
+zasobu. Szczegóły backendów opisuje sekcja „Egzekwowanie”.
 
 ## Co monitoruje
 
@@ -32,6 +33,7 @@ luna-security deny  <app> [cap]
 luna-security reset <app>          # usuń politykę aplikacji
 luna-security log [n]              # ostatnie wpisy dziennika (domyślnie 40)
 luna-security scan                 # jednorazowy skan, bez zapisu
+luna-security set-enabled on|off   # systemowy włącznik (wymaga roota)
 ```
 
 `<app>` może być nazwą pliku `.desktop` (`firefox`), nazwą wyświetlaną
@@ -61,10 +63,12 @@ luna-security reset firefox
 
 | Ścieżka | Rola |
 | --- | --- |
-| `~/.config/luna/security.conf` | trwała polityka `allow`/`deny` |
+| `~/.config/luna/security.conf` | trwała polityka `allow`/`deny` (+ `freeze_on_ask`) |
+| `/etc/luna/security.enabled` | systemowy włącznik (`1`/`0`; brak = włączony) |
 | `$XDG_RUNTIME_DIR/luna-security/state` | migawka dla powłoki (TSV) |
 | `$XDG_RUNTIME_DIR/luna-security/decision` | decyzje z modala/CLI do przetworzenia |
 | `$XDG_RUNTIME_DIR/luna-security/ready` | PID działającego daemona |
+| `$XDG_RUNTIME_DIR/luna-security/frozen` | PID-y w `SIGSTOP` (odporność na restart) |
 | `~/.local/state/luna/security.log` | dziennik zdarzeń i decyzji |
 
 Format `security.conf`:
@@ -73,7 +77,12 @@ Format `security.conf`:
 allow=firefox:network,mic
 allow=google-chrome:network
 deny=com.play0ad.zeroad:network
+freeze_on_ask=true
 ```
+
+`freeze_on_ask` (opcjonalny) wstrzymuje proces (`SIGSTOP`) w momencie
+pojawienia się prośby o mikrofon/kamerę i wznawia go (`SIGCONT`) natychmiast po
+decyzji. Składniki Luny i narzędzia tła nigdy nie są zamrażane.
 
 `state` jest listą linii TSV (`activity` / `prompt`) — łatwo ją czytać i testować
 bez D-Busa.
@@ -90,12 +99,30 @@ XDG_STATE_HOME=/tmp/luna-sec/state \
 luna-security daemon
 ```
 
+## Egzekwowanie
+
+- **Sieć** — PID-y aplikacji z `deny` trafiają do cgroup v2 `luna-security-deny`,
+a reguła `nftables` (`socket cgroupv2 … drop`) odrzuca ich ruch wychodzący.
+Wymaga `CAP_NET_ADMIN`, `nft` i cgroup v2; bez nich daemon loguje
+`enforce network fallback` i pozostaje monitorem (bez wywracania procesu).
+- **Mikrofon/kamera** — aktywny strumień wejściowy PipeWire jest niszczony
+(`pw-cli destroy`) i wyciszany (`wpctl set-mute`). Bezpośrednie otwarcie
+`/dev/video*` lub `/dev/snd/pcm*c` mimo `deny` kończy się `SIGKILL`
+(w trybie `freeze_on_ask` — wstrzymaniem).
+- **Restart** — PID-y wstrzymane przez daemona są zapisywane w
+`$XDG_RUNTIME_DIR/luna-security/frozen`; start i zamknięcie daemona zawsze
+wysyłają `SIGCONT`, więc awaria nie zostawia procesów w `SIGSTOP`.
+
 ## Prywatność i ograniczenia
 
 - Daemon czyta **metadane** (`/proc`, `pw-dump`), nie treść pakietów ani dźwięk.
-- `deny` nie blokuje połączenia — oznacza brak zgody, loguje naruszenie i pokazuje
-  alert. Blokowanie wymaga reguł nftables/BPF (planowane).
+- `deny` blokuje zasób tylko, gdy daemon ma wymagane uprawnienia systemowe;
+w przeciwnym razie działa jak dotąd (alert + dziennik) — stan widać w
+`luna-security status`.
 - PipeWire pokazuje strumienie tylko klientów, którzy zgłosili `application.process.id`;
-  gdy go brak, dopasowujemy po `application.name`.
+gdy go brak, dopasowujemy po `application.name`.
 - Aplikacje mogą otwierać urządzenia przez zewnętrzne usługi (np. portal).
-  Wtedy widzimy strumień PipeWire, a nie deskryptor aplikacji — to zamierzone.
+Wtedy widzimy strumień PipeWire, a nie deskryptor aplikacji — to zamierzone.
+- Przełącznik **Prywatność → Monitor prywatności** w Ustawieniach (oraz
+`set-enabled`) zmienia `/etc/luna/security.enabled` i wymaga hasła administratora.
+Po wyłączeniu daemon pozostaje bezczynny, czyści stan i zdejmuje egzekwowanie.

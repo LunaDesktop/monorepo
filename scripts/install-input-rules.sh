@@ -4,8 +4,8 @@
 #   sudo ./scripts/install-input-rules.sh
 #
 # Naprawia /dev/uinput (domyślnie 0600 root:root) oraz dostęp do kontrolerów
-# Valve. Bez tego Steam z Flatpaka pokazuje „Missing permissions for input
-# devices”, a pady nie działają w grach.
+# Valve przez ACL aktywnej sesji (`uaccess`). Bez tego Steam z Flatpaka pokazuje
+# „Missing permissions for input devices”, a pady nie działają w grach.
 
 set -eu
 
@@ -38,12 +38,11 @@ udevadm settle 2>/dev/null || true
 
 if [ -e /dev/uinput ]; then
     ls -l /dev/uinput
-    echo "Gotowe: /dev/uinput dostępny dla grupy 'input' i aktywnej sesji (uaccess)."
+    echo "Gotowe: /dev/uinput dostępny dla aktywnej sesji przez ACL (uaccess)."
 else
     echo "Uwaga: /dev/uinput nadal nie istnieje — sprawdź, czy moduł 'uinput' jest dostępny." >&2
 fi
 
 echo
-echo "Użytkownik musi być w grupie 'input' (na wypadek braku ACL z logind):"
-echo "  sudo usermod -aG input \"\${SUDO_USER:-\$USER}\""
-echo "Po zmianie grupy wyloguj się i zaloguj ponownie."
+echo "Nie dodawaj użytkownika do grupy 'input' — wystarczy ACL z logind/udev."
+echo "Po zmianie reguł wyloguj się i zaloguj ponownie (albo uruchom 'udevadm trigger')."

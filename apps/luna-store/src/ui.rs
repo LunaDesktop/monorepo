@@ -599,6 +599,12 @@ pub fn paint(app: &App, scene: &mut Scene, size: Size, theme: &Theme, text: &Tex
     if let Some(confirm) = &app.confirm_update_all {
         confirm.paint(&mut ctx, size);
     }
+    if let Some(rollback) = &app.rollback {
+        rollback.dialog.paint(&mut ctx, size);
+    }
+    if let Some(info) = &app.info {
+        info.paint(&mut ctx, size);
+    }
     if app.auth.is_some() {
         paint_auth(app, &mut ctx, size);
     }
@@ -1041,6 +1047,7 @@ fn operation_line(record: &OpRecord) -> String {
                 ActionKind::Install => tr("Installed"),
                 ActionKind::Remove => tr("Removed"),
                 ActionKind::Update => tr("Updated"),
+                ActionKind::Rollback => tr("Restored"),
                 ActionKind::UpdateAll => unreachable!(),
             };
             if record.success {
@@ -1686,7 +1693,12 @@ pub fn handle_events(
         handle_auth_events(app, events, size, theme, text);
         return;
     }
-    if app.about.is_some() || app.config_info.is_some() || app.confirm_update_all.is_some() {
+    if app.about.is_some()
+        || app.config_info.is_some()
+        || app.confirm_update_all.is_some()
+        || app.rollback.is_some()
+        || app.info.is_some()
+    {
         handle_info_dialog_events(app, events, size, theme, text);
         return;
     }
@@ -1695,6 +1707,10 @@ pub fn handle_events(
         match event {
             Event::PointerMotion { position, .. } => {
                 app.pointer = Some(*position);
+                // Przeciągnięcie rozpoczęte w polu wyszukiwania przesuwa okno.
+                if app.search.take_window_drag(*position, 5.0) {
+                    app.pending.begin_move = true;
+                }
                 if matches!(app.scroll.handle_pointer(event, theme), ScrollDrag::Moved) {
                     continue;
                 }
@@ -1762,6 +1778,7 @@ pub fn handle_events(
                 app.search.set_hover_clear(false);
             }
             Event::PointerButton(button) if button.state == ButtonState::Pressed => {
+                app.search.cancel_drag();
                 match button.button {
                     PointerButton::Left => {
                         if !matches!(
@@ -1777,6 +1794,7 @@ pub fn handle_events(
                 }
             }
             Event::PointerButton(button) if button.state == ButtonState::Released => {
+                app.search.cancel_drag();
                 app.scroll.handle_pointer(event, theme);
             }
             Event::Scroll(scroll)
@@ -1859,18 +1877,40 @@ fn handle_info_dialog_events(
                         None if dismiss => app.config_info = None,
                         None => {}
                     }
-                } else if let Some(dialog) = app.about.as_ref() {
+                } else if let Some(about) = app.about.as_ref() {
+                    let close = about.action_at(size, theme, text, pe.position).is_some()
+                        || dialog_dismiss(about, size, theme, text, pe.position);
+                    if close {
+                        app.about = None;
+                    }
+                } else if app.rollback.is_some() {
+                    let (action, dismiss) = {
+                        let dialog = &app.rollback.as_ref().unwrap().dialog;
+                        (
+                            dialog.action_at(size, theme, text, pe.position),
+                            dialog_dismiss(dialog, size, theme, text, pe.position),
+                        )
+                    };
+                    match action {
+                        Some(0) => app.answer_rollback(true),
+                        Some(_) => app.answer_rollback(false),
+                        None if dismiss => app.answer_rollback(false),
+                        None => {}
+                    }
+                } else if let Some(dialog) = app.info.as_ref() {
                     let close = dialog.action_at(size, theme, text, pe.position).is_some()
                         || dialog_dismiss(dialog, size, theme, text, pe.position);
                     if close {
-                        app.about = None;
+                        app.info = None;
                     }
                 }
             }
             Event::Key(ke) if ke.state == ButtonState::Pressed && ke.keysym == 0xff1b => {
                 app.about = None;
                 app.config_info = None;
+                app.info = None;
                 app.answer_update_all(false);
+                app.answer_rollback(false);
             }
             _ => {}
         }
@@ -2063,6 +2103,7 @@ fn paint_auth(app: &App, ctx: &mut PaintCtx, size: Size) {
         crate::app::PendingAuth::InstallMany(packages) => {
             tr_args("Install all ({n})", &[("n", &packages.len().to_string())])
         }
+        crate::app::PendingAuth::Rollback { .. } => tr("Restore"),
     };
     let pointer = app.pointer;
     let mut submit = Button::new(label).variant(ButtonVariant::Suggested);
@@ -2180,6 +2221,9 @@ fn handle_click(
         if app.search.clear_at(lay.search, theme, point) {
             app.search.clear();
             app.on_query_changed();
+        } else {
+            // Klik bez ruchu ustawia kursor; ruch powyżej progu przesuwa okno.
+            app.search.begin_drag(point);
         }
         return;
     }
@@ -2622,6 +2666,37 @@ mod tests {
         assert!(
             app.sheet.progress() > 0.99,
             "panel szczegółów musi być w pełni wysunięty"
+        );
+    }
+
+    #[test]
+    fn dragging_the_search_field_moves_the_window() {
+        use libluna_core::{ButtonState, Event, Modifiers, PointerButton, PointerEvent};
+        let mut app = test_app();
+        let theme = theme();
+        let text = TextEngine::none();
+        let size = Size::new(1120.0, 760.0);
+        let lay = layout(size, &theme, app.sidebar_visible, app.select_mode);
+        app.search_active = true;
+        let start = lay.search.center();
+
+        let press = Event::PointerButton(PointerEvent {
+            position: start,
+            button: PointerButton::Left,
+            state: ButtonState::Pressed,
+            modifiers: Modifiers::NONE,
+        });
+        handle_events(&mut app, &[press], size, &theme, &text);
+        assert!(!app.pending.begin_move, "klik bez ruchu nie przesuwa okna");
+
+        let drag = Event::PointerMotion {
+            position: Point::new(start.x + 12.0, start.y),
+            modifiers: Modifiers::NONE,
+        };
+        handle_events(&mut app, &[drag], size, &theme, &text);
+        assert!(
+            app.pending.begin_move,
+            "przeciągnięcie z pola przesuwa okno"
         );
     }
 

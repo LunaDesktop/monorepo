@@ -165,6 +165,15 @@ struct ContextMenu {
     actions: Vec<Option<ContextAction>>,
 }
 
+/// Stan wyszukiwania w buforze aktywnej zakładki.
+#[derive(Debug, Default)]
+struct SearchState {
+    active: bool,
+    query: String,
+    hits: Vec<crate::term::SearchHit>,
+    current: Option<usize>,
+}
+
 /// Stan aplikacji.
 pub struct App {
     panes: Vec<Pane>,
@@ -194,6 +203,8 @@ pub struct App {
     typed: String,
     /// Scena księżycowego jajka (otwarta kodem wpisanym w terminalu).
     egg: Option<EggState>,
+    /// Wyszukiwanie w buforze aktywnej zakładki.
+    search: SearchState,
 }
 
 impl App {
@@ -225,6 +236,7 @@ impl App {
             pending_move: false,
             typed: String::new(),
             egg: None,
+            search: SearchState::default(),
         }
     }
 
@@ -443,17 +455,71 @@ impl App {
     }
 
     fn copy_selection(&mut self, frame: &mut Frame) {
-        let Some(selection) = self.selection else {
+        let Some(text) = self.selected_text() else {
             return;
         };
-        let Some(pane) = self.panes.get(self.active) else {
-            return;
-        };
-        let (start, end) = selection.normalized();
-        let text = pane.term.text_between(start, end);
-        if !text.is_empty() {
-            frame.copy_to_clipboard(text);
+        frame.copy_to_clipboard(text);
+    }
+
+    /// Wysyła bieżące zaznaczenie do **selekcji pierwotnej** (PRIMARY).
+    ///
+    /// Tak działa X11: zaznaczenie od razu trafia do PRIMARY i środkowy przycisk
+    /// wkleja je w innym oknie, bez `Ctrl+C`.
+    fn copy_selection_to_primary(&mut self, frame: &mut Frame) {
+        if let Some(text) = self.selected_text() {
+            frame.copy_to_primary(text);
         }
+    }
+
+    /// Zaznaczony tekst z aktywnej zakładki (przycięty po bokach, jak w Xtermie).
+    fn selected_text(&self) -> Option<String> {
+        let sel = self.selection?;
+        let (start, end) = sel.normalized();
+        let text = self.pane().term.text_between(start, end);
+        (!text.is_empty()).then_some(text)
+    }
+
+    /// Otwiera pasek wyszukiwania i od razu szuka bieżącej frazy.
+    fn open_search(&mut self, frame: &mut Frame) {
+        self.search.active = true;
+        self.recompute_search();
+        frame.request_frame();
+    }
+
+    fn close_search(&mut self) {
+        self.search.active = false;
+        self.search.query.clear();
+        self.search.hits.clear();
+        self.search.current = None;
+    }
+
+    /// Przelicza trafienia po zmianie frazy i pokazuje pierwsze z nich.
+    fn recompute_search(&mut self) {
+        self.search.hits = self.pane().term.find(&self.search.query);
+        self.search.current = (!self.search.hits.is_empty()).then_some(0);
+        self.scroll_to_current_search();
+    }
+
+    fn scroll_to_current_search(&mut self) {
+        if let Some(hit) = self
+            .search
+            .current
+            .and_then(|index| self.search.hits.get(index).copied())
+        {
+            self.pane_mut().term.scroll_to_line(hit.line);
+        }
+    }
+
+    /// Przejście do kolejnego (`1`) albo poprzedniego (`-1`) trafienia.
+    fn search_step(&mut self, delta: i32) {
+        let total = self.search.hits.len();
+        if total == 0 {
+            self.search.current = None;
+            return;
+        }
+        let current = self.search.current.unwrap_or(0) as i32;
+        self.search.current = Some((current + delta).rem_euclid(total as i32) as usize);
+        self.scroll_to_current_search();
     }
 
     fn paste(&mut self, text: &str) {
@@ -593,6 +659,45 @@ impl App {
             return;
         }
 
+        // Wyszukiwanie przechwytuje klawiaturę: Ctrl+Shift+F zamyka, Esc zamyka,
+        // Enter/Shift+Enter skacze po trafieniach, a wpisany tekst jest frazą.
+        if self.search.active {
+            if ctrl && shift && matches!(ke.keysym, 0x46 | 0x66) {
+                self.close_search();
+                frame.request_frame();
+                return;
+            }
+            match ke.keysym {
+                0xff1b => {
+                    self.close_search();
+                    frame.request_frame();
+                    return;
+                }
+                0xff0d | 0xff8d => {
+                    self.search_step(if shift { -1 } else { 1 });
+                    frame.request_frame();
+                    return;
+                }
+                0xff08 => {
+                    self.search.query.pop();
+                    self.recompute_search();
+                    frame.request_frame();
+                    return;
+                }
+                _ => {}
+            }
+            if !ctrl && !ke.modifiers.alt {
+                if let Some(text) = &ke.text {
+                    if !text.is_empty() && !text.chars().any(char::is_control) {
+                        self.search.query.push_str(text);
+                        self.recompute_search();
+                        frame.request_frame();
+                    }
+                }
+            }
+            return;
+        }
+
         // Scena jajka przechwytuje klawiaturę; Esc ją zamyka.
         if self.egg.is_some() {
             if ke.keysym == 0xff1b {
@@ -627,6 +732,10 @@ impl App {
                 }
                 0x4e | 0x6e => {
                     open_window();
+                    return;
+                }
+                0x46 | 0x66 => {
+                    self.open_search(frame);
                     return;
                 }
                 _ => {}
@@ -812,7 +921,16 @@ impl App {
                 }
                 Event::Scroll(scroll) => self.scroll(lay, theme, text, scroll),
                 Event::Key(key) if key.state == ButtonState::Pressed => self.key(frame, key, lay),
-                Event::Paste(text) => self.paste(text),
+                Event::Paste(text) => {
+                    if self.search.active {
+                        let clean: String = text.chars().filter(|c| !c.is_control()).collect();
+                        self.search.query.push_str(&clean);
+                        self.recompute_search();
+                        frame.request_frame();
+                    } else {
+                        self.paste(text);
+                    }
+                }
                 // Upuszczenie plików w oknie terminala wstawia ich ścieżki
                 // (w cudzysłowach, gotowe do użycia w powłoce).
                 Event::Drop { paths, .. } => {
@@ -921,10 +1039,15 @@ impl App {
                 if self.selection.is_some_and(Selection::is_empty) {
                     self.selection = None;
                 }
+                // Zaznaczenie od razu staje się PRIMARY — środkowy przycisk
+                // w innym oknie wklei je bez `Ctrl+Shift+C`.
+                self.copy_selection_to_primary(frame);
             }
             (PointerButton::Middle, ButtonState::Pressed) => {
                 if !self.settings_open && lay.area.contains(p) {
-                    frame.paste_from_clipboard();
+                    // Środkowy przycisk = selekcja pierwotna (konwencja X11),
+                    // a nie schowek; `Ctrl+Shift+V` nadal wkleja schowek.
+                    frame.paste_from_primary();
                 }
             }
             (PointerButton::Right, ButtonState::Pressed) => {
@@ -1217,9 +1340,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
     {
         prefs.font_size = size;
     }
-    let system_dark = std::env::var("LUNA_SYSTEM_DARK")
-        .map(|v| !v.is_empty() && v != "0")
-        .unwrap_or(false);
+    let system_dark = libluna_core::system_dark();
 
     let config = AppConfig::new("Terminal")
         .app_id("eu.luna.Terminal")
@@ -1278,6 +1399,11 @@ pub fn run() -> Result<(), Box<dyn Error>> {
             font_size: app.prefs.font_size,
             prefs: &app.prefs,
             egg: app.egg.as_ref(),
+            search: app.search.active.then(|| ui::SearchView {
+                query: &app.search.query,
+                current: app.search.current,
+                hits: &app.search.hits,
+            }),
         };
         ui::paint(frame.scene, &theme, frame.text, frame.size, &view);
         if app.settings_open {

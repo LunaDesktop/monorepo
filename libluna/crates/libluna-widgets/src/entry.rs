@@ -8,9 +8,12 @@
 
 use libluna_core::style::weight;
 use libluna_core::{Point, Rect, Theme};
+use libluna_render::TextEngine;
+use unicode_segmentation::UnicodeSegmentation;
 
 use crate::ctx::PaintCtx;
 use crate::icon;
+use crate::word::{self, WordMode};
 
 /// Ikona wiodąca pola (przed tekstem).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -25,7 +28,7 @@ pub enum EntryIcon {
 #[derive(Debug, Clone, Default)]
 pub struct Entry {
     text: String,
-    /// Pozycja kursora jako indeks bajtowy (zawsze na granicy znaku).
+    /// Pozycja kursora jako indeks bajtowy (zawsze na granicy grafu).
     cursor: usize,
     placeholder: String,
     leading: Option<EntryIcon>,
@@ -44,6 +47,10 @@ pub struct Entry {
     blink: bool,
     /// Kursor ukryty w bieżącej fazie migania.
     hide_caret: bool,
+    /// Punkt wciśnięcia, które może zamienić się w przeciąganie okna.
+    ///
+    /// Origin of a press that may turn into a window drag (header entries).
+    drag_origin: Option<Point>,
 }
 
 impl Entry {
@@ -150,6 +157,34 @@ impl Entry {
 
     pub fn set_hover_clear(&mut self, hovered: bool) {
         self.hover_clear = hovered;
+    }
+
+    /// Zapamiętuje wciśnięcie w polu, które może zamienić się w ruch okna.
+    ///
+    /// Sam klik nadal ustawia kursor; dopiero ruch powyżej progu
+    /// (patrz [`Entry::take_window_drag`]) przesuwa okno.
+    pub fn begin_drag(&mut self, origin: Point) {
+        self.drag_origin = Some(origin);
+    }
+
+    /// Zwraca `true`, gdy gest należy potraktować jako przeciąganie okna.
+    ///
+    /// Consumes the candidate so a single press moves the window only once.
+    pub fn take_window_drag(&mut self, position: Point, threshold: f64) -> bool {
+        let Some(origin) = self.drag_origin else {
+            return false;
+        };
+        if (position.x - origin.x).hypot(position.y - origin.y) >= threshold {
+            self.drag_origin = None;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Anuluje kandydata na przeciąganie (zwolnienie przycisku, klik poza polem).
+    pub fn cancel_drag(&mut self) {
+        self.drag_origin = None;
     }
 
     pub fn clear(&mut self) {
@@ -285,6 +320,74 @@ impl Entry {
         self.cursor = next_boundary(&self.text, self.cursor);
     }
 
+    /// Ruch o słowo w lewo (Ctrl+←), z `shift` rozciąga zaznaczenie.
+    ///
+    /// Word-wise move left (Ctrl+←); `shift` extends the selection.
+    pub fn move_word_left(&mut self) {
+        self.move_word_left_selecting(false);
+    }
+
+    /// Ruch o słowo w prawo (Ctrl+→).
+    ///
+    /// Word-wise move right (Ctrl+→).
+    pub fn move_word_right(&mut self) {
+        self.move_word_right_selecting(false);
+    }
+
+    pub fn move_word_left_selecting(&mut self, shift: bool) {
+        self.begin_or_clear(shift);
+        self.cursor = word::prev_word_boundary(&self.text, self.cursor, WordMode::Prose);
+    }
+
+    pub fn move_word_right_selecting(&mut self, shift: bool) {
+        self.begin_or_clear(shift);
+        self.cursor = word::next_word_boundary(&self.text, self.cursor, WordMode::Prose);
+    }
+
+    /// Usuwa słowo przed kursorem (Ctrl+Backspace).
+    ///
+    /// Deletes the word before the cursor (Ctrl+Backspace).
+    pub fn delete_word_backward(&mut self) {
+        if self.has_selection() {
+            self.delete_selection();
+            return;
+        }
+        let start = word::prev_word_boundary(&self.text, self.cursor, WordMode::Prose);
+        if start < self.cursor {
+            self.text.replace_range(start..self.cursor, "");
+            self.cursor = start;
+        }
+    }
+
+    /// Usuwa słowo za kursorem (Ctrl+Delete).
+    ///
+    /// Deletes the word after the cursor (Ctrl+Delete).
+    pub fn delete_word_forward(&mut self) {
+        if self.has_selection() {
+            self.delete_selection();
+            return;
+        }
+        let end = word::next_word_boundary(&self.text, self.cursor, WordMode::Prose);
+        if end > self.cursor {
+            self.text.replace_range(self.cursor..end, "");
+        }
+    }
+
+    /// Zaznacza słowo pod indeksem bajtowym (dwuklik).
+    /// `false`, gdy indeks trafił w czystą spację.
+    ///
+    /// Selects the word at `index` (double click); `false` on pure whitespace.
+    pub fn select_word_at(&mut self, index: usize) -> bool {
+        match word::word_range_at(&self.text, index, WordMode::Prose) {
+            Some((start, end)) => {
+                self.anchor = Some(start);
+                self.cursor = end;
+                true
+            }
+            None => false,
+        }
+    }
+
     pub fn home(&mut self) {
         self.home_selecting(false);
     }
@@ -330,7 +433,7 @@ impl Entry {
     /// Tekst do wyświetlenia (z uwzględnieniem maski hasła i podglądu).
     fn display_text(&self) -> String {
         match (self.mask, self.peek) {
-            (Some(ch), false) => ch.to_string().repeat(self.text.chars().count()),
+            (Some(ch), false) => ch.to_string().repeat(self.text.graphemes(true).count()),
             _ => self.text.clone(),
         }
     }
@@ -339,7 +442,7 @@ impl Entry {
     fn display_prefix_at(&self, index: usize) -> String {
         let upto = &self.text[..index];
         match (self.mask, self.peek) {
-            (Some(ch), false) => ch.to_string().repeat(upto.chars().count()),
+            (Some(ch), false) => ch.to_string().repeat(upto.graphemes(true).count()),
             _ => upto.to_string(),
         }
     }
@@ -356,6 +459,86 @@ impl Entry {
             Some(_) => rect.x() + m.pad_x + m.icon + 8.0,
             None => rect.x() + m.pad_x,
         }
+    }
+
+    /// Przesunięcie tekstu w lewo, gdy kursor wychodzi za prawe pole.
+    ///
+    /// Pola jednowierszowe nie zawijają, więc bez tego długi temat lub adres
+    /// chował kursor za krawędzią i nie dało się dopisać końcówki.
+    fn scroll_offset(&self, rect: Rect, theme: &Theme, text: &TextEngine) -> f64 {
+        if !self.focused {
+            return 0.0;
+        }
+        let m = theme.metrics.entry;
+        let text_x = self.text_x(rect, theme);
+        let clear_space = if self.clearable { m.icon + 8.0 } else { 0.0 };
+        let text_right = rect.right() - m.pad_x - clear_space - self.trailing;
+        let visible = (text_right - text_x).max(0.0);
+        if visible <= 0.0 {
+            return 0.0;
+        }
+        let size = theme.typography.body.size;
+        let caret = text
+            .measure(&self.display_prefix(), size, weight::NORMAL)
+            .width;
+        if caret > visible {
+            // Pół znaku zapasu, żeby kursor nie stykał się z krawędzią.
+            caret - visible + size * 0.5
+        } else {
+            0.0
+        }
+    }
+
+    /// Indeks bajtowy najbliższy poziomemu położeniu `width` (w pikselach od
+    /// początku tekstu). Zawsze zwraca granicę znaku.
+    fn index_at_width(&self, theme: &Theme, text: &TextEngine, width: f64) -> usize {
+        let size = theme.typography.body.size;
+        let mut best = 0;
+        let mut best_distance = f64::INFINITY;
+        let boundaries = self
+            .text
+            .grapheme_indices(true)
+            .map(|(index, _)| index)
+            .chain(std::iter::once(self.text.len()));
+        for index in boundaries {
+            let prefix = self.display_prefix_at(index);
+            let prefix_width = text.measure(&prefix, size, weight::NORMAL).width;
+            let distance = (prefix_width - width).abs();
+            if distance < best_distance {
+                best_distance = distance;
+                best = index;
+            }
+        }
+        best
+    }
+
+    /// Ustawia kursor na podstawie kliknięcia w pole (z uwzględnieniem
+    /// przewinięcia tekstu). `extend` = Shift rozciąga zaznaczenie.
+    ///
+    /// Zwraca `true`, gdy punkt trafił w pole.
+    pub fn place_cursor(
+        &mut self,
+        rect: Rect,
+        theme: &Theme,
+        text: &TextEngine,
+        p: Point,
+        extend: bool,
+    ) -> bool {
+        if !rect.contains(p) {
+            return false;
+        }
+        let previous = self.cursor;
+        let shift = self.scroll_offset(rect, theme, text);
+        let relative = (p.x - self.text_x(rect, theme) + shift).max(0.0);
+        self.cursor = self.index_at_width(theme, text, relative);
+        if extend {
+            if self.anchor.is_none() {
+                self.anchor = Some(previous);
+            }
+        } else {
+            self.anchor = None;
+        }
+        true
     }
 
     pub fn paint(&self, ctx: &mut PaintCtx, rect: Rect) {
@@ -394,6 +577,8 @@ impl Entry {
             }
         }
         let text_x = self.text_x(rect, &theme);
+        let shift = self.scroll_offset(rect, &theme, ctx.text);
+        let draw_x = text_x - shift;
 
         if self.text.is_empty() {
             ctx.label_left(
@@ -423,8 +608,8 @@ impl Entry {
             // Podświetlenie zaznaczenia (pod tekstem).
             if let Some((a, b)) = self.selection() {
                 let size = theme.typography.body.size;
-                let x1 = text_x + ctx.measure(&self.display_prefix_at(a), size, weight::NORMAL);
-                let x2 = text_x + ctx.measure(&self.display_prefix_at(b), size, weight::NORMAL);
+                let x1 = draw_x + ctx.measure(&self.display_prefix_at(a), size, weight::NORMAL);
+                let x2 = draw_x + ctx.measure(&self.display_prefix_at(b), size, weight::NORMAL);
                 ctx.scene.fill_rect(
                     Rect::from_xywh(
                         x1,
@@ -437,7 +622,7 @@ impl Entry {
             }
             let display = self.display_text();
             ctx.label_left(
-                text_x,
+                draw_x,
                 cy,
                 &display,
                 theme.typography.body.size,
@@ -446,7 +631,7 @@ impl Entry {
             );
             if self.focused && self.caret_visible() {
                 let prefix = self.display_prefix();
-                let cx = text_x + ctx.measure(&prefix, theme.typography.body.size, weight::NORMAL);
+                let cx = draw_x + ctx.measure(&prefix, theme.typography.body.size, weight::NORMAL);
                 ctx.scene.fill_rect(
                     Rect::from_xywh(cx, rect.y() + 6.0, 1.5, (rect.height() - 12.0).max(0.0)),
                     colors.text,
@@ -552,24 +737,41 @@ impl TextInput for Entry {
 }
 
 fn prev_boundary(s: &str, i: usize) -> usize {
+    let i = clamp_boundary(s, i);
     s[..i]
-        .char_indices()
+        .grapheme_indices(true)
         .next_back()
         .map(|(j, _)| j)
         .unwrap_or(0)
 }
 
 fn next_boundary(s: &str, i: usize) -> usize {
-    s[i..].chars().next().map(|c| i + c.len_utf8()).unwrap_or(i)
+    let i = clamp_boundary(s, i);
+    s[i..]
+        .graphemes(true)
+        .next()
+        .map(|g| i + g.len())
+        .unwrap_or(i)
 }
 
-/// Przybliża indeks do najbliższej granicy znaku (w dół) i do długości napisu.
+/// Przybliża indeks do najbliższej granicy grafu (w dół) i do długości napisu.
 fn clamp_boundary(s: &str, i: usize) -> usize {
-    let mut b = i.min(s.len());
-    while b > 0 && !s.is_char_boundary(b) {
-        b -= 1;
+    let limit = i.min(s.len());
+    let mut last = 0usize;
+    for (index, grapheme) in s.grapheme_indices(true) {
+        if index == limit || index + grapheme.len() == limit {
+            return limit;
+        }
+        if index > limit {
+            break;
+        }
+        last = index;
     }
-    b
+    if limit == s.len() {
+        limit
+    } else {
+        last
+    }
 }
 
 #[cfg(test)]
@@ -604,6 +806,38 @@ mod tests {
         e.move_left();
         e.backspace();
         assert_eq!(e.text(), "ą");
+    }
+
+    #[test]
+    fn backspace_removes_whole_grapheme_cluster() {
+        let mut e = Entry::new("");
+        e.set_text("e\u{301}x");
+        e.backspace();
+        assert_eq!(e.text(), "e\u{301}");
+        e.backspace();
+        assert_eq!(e.text(), "");
+        assert_eq!(e.cursor(), 0);
+    }
+
+    #[test]
+    fn arrows_move_by_grapheme_cluster() {
+        let mut e = Entry::new("");
+        e.set_text("👩\u{200d}💻x");
+        let len = e.text().len();
+        assert_eq!(e.cursor(), len);
+        e.move_left();
+        assert_eq!(e.cursor(), len - 1);
+        e.move_left();
+        assert_eq!(e.cursor(), 0, "kursor nie może wejść w ZWJ");
+        e.move_right();
+        assert_eq!(e.cursor(), len - 1);
+    }
+
+    #[test]
+    fn masked_password_counts_graphemes() {
+        let mut e = Entry::new("").masked('•');
+        e.set_text("e\u{301}👩\u{200d}💻");
+        assert_eq!(e.display_text(), "••");
     }
 
     #[test]
@@ -701,5 +935,48 @@ mod tests {
         e.set_caret_visible(true);
         assert!(e.caret_visible());
         assert!(e.is_blinking());
+    }
+
+    #[test]
+    fn word_navigation_skips_punctuation() {
+        let mut e = Entry::new("");
+        e.set_text("hello, brave world");
+        e.move_word_left();
+        assert_eq!(e.cursor(), 13);
+        e.move_word_left();
+        assert_eq!(e.cursor(), 7);
+        e.move_word_right();
+        assert_eq!(e.cursor(), 12);
+        e.move_word_right();
+        assert_eq!(e.cursor(), 18);
+    }
+
+    #[test]
+    fn word_selection_and_deletion() {
+        let mut e = Entry::new("");
+        e.set_text("alpha beta gamma");
+        e.move_word_left();
+        assert_eq!(e.cursor(), 11);
+        e.move_word_left_selecting(true);
+        assert_eq!(e.selection(), Some((6, 11)));
+        assert_eq!(e.selected_text(), Some("beta "));
+
+        e.set_text("alpha beta gamma");
+        e.delete_word_backward();
+        assert_eq!(e.text(), "alpha beta ");
+
+        e.set_text("alpha beta gamma");
+        e.set_selection(6, 6);
+        e.delete_word_forward();
+        assert_eq!(e.text(), "alpha  gamma");
+    }
+
+    #[test]
+    fn double_click_selects_word() {
+        let mut e = Entry::new("");
+        e.set_text("alpha beta");
+        assert!(e.select_word_at(7));
+        assert_eq!(e.selected_text(), Some("beta"));
+        assert_eq!(e.cursor(), 10);
     }
 }

@@ -1600,6 +1600,14 @@ fn handle_picker(app: &mut App, event: &Event, lay: &Layout, _theme: &Theme) -> 
                 return true;
             }
             match key.keysym {
+                0xff08 if key.modifiers.ctrl => picker.query.delete_word_backward(),
+                0xffff if key.modifiers.ctrl => picker.query.delete_word_forward(),
+                0xff51 if key.modifiers.ctrl => {
+                    picker.query.move_word_left_selecting(key.modifiers.shift)
+                }
+                0xff53 if key.modifiers.ctrl => {
+                    picker.query.move_word_right_selecting(key.modifiers.shift)
+                }
                 0xff08 => picker.query.backspace(),
                 0xffff => picker.query.delete_forward(),
                 0xff51 => picker.query.move_left(),
@@ -1609,16 +1617,6 @@ fn handle_picker(app: &mut App, event: &Event, lay: &Layout, _theme: &Theme) -> 
                 _ => insert_key_text(&mut picker.query, key),
             }
             picker.hover = None;
-            true
-        }
-        Event::Text(value) => {
-            if let Some(picker) = app.chat.picker.as_mut() {
-                let plain: String = value.chars().filter(|ch| !ch.is_control()).collect();
-                if !plain.is_empty() {
-                    picker.query.insert_str(&plain);
-                    picker.hover = None;
-                }
-            }
             true
         }
         Event::Paste(value) => {
@@ -1727,6 +1725,15 @@ pub fn handle_events(
                 return true;
             }
             match key.keysym {
+                0xff08 if key.modifiers.ctrl => app.chat.input.delete_word_backward(),
+                0xffff if key.modifiers.ctrl => app.chat.input.delete_word_forward(),
+                0xff51 if key.modifiers.ctrl => {
+                    app.chat.input.move_word_left_selecting(key.modifiers.shift)
+                }
+                0xff53 if key.modifiers.ctrl => app
+                    .chat
+                    .input
+                    .move_word_right_selecting(key.modifiers.shift),
                 0xff08 => app.chat.input.backspace(),
                 0xffff => app.chat.input.delete_forward(),
                 0xff51 => app.chat.input.move_left(),
@@ -1735,16 +1742,6 @@ pub fn handle_events(
                 0xff57 => app.chat.input.end(),
                 0x61 if key.modifiers.ctrl => app.chat.input.select_all(),
                 _ => insert_key_text(&mut app.chat.input, key),
-            }
-            true
-        }
-        Event::Text(value) => {
-            if !app.chat.focused {
-                return false;
-            }
-            let plain: String = value.chars().filter(|ch| !ch.is_control()).collect();
-            if !plain.is_empty() {
-                app.chat.input.insert_str(&plain);
             }
             true
         }
@@ -1760,7 +1757,10 @@ pub fn handle_events(
 }
 
 fn insert_key_text(entry: &mut Entry, key: &KeyEvent) {
-    if key.modifiers.ctrl || key.modifiers.alt {
+    // `Event::Text` nie jest wysyłany przez platformę — tekst jest w `key.text`.
+    // `AltGr` (`level3`) przychodzi jako ctrl+alt, więc nie blokujemy go.
+    let plain_shortcut = (key.modifiers.ctrl && !key.modifiers.level3) || key.modifiers.logo;
+    if plain_shortcut {
         return;
     }
     if let Some(value) = &key.text {

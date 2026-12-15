@@ -9,6 +9,7 @@
 
 pub mod accounts_admin;
 pub mod app;
+pub mod avatar;
 pub mod greeter_admin;
 pub mod notify;
 pub mod pages;

@@ -43,6 +43,23 @@ panel:
 Położenie panelu (góra/dół/lewo/prawo) i tryb tray’a (ikony / ikona+nazwa)
 ustawia się w **Ustawieniach → Wygląd → Panel**, nie w motywie.
 
+## Dekoracje okien
+
+Motyw może wybrać wygląd przycisków okna:
+
+```ini
+decorations = colorful   # luna (domyślne, monochromatyczne) | colorful (kolorowe)
+```
+
+W **Ustawienia → Wygląd → Dekoracje okien** wybierasz z listy z podglądem:
+
+- **Dekoracje domyślne** — zawsze monochromatyczne ikony Luny,
+- **Dekoracje motywu** — to, co deklaruje aktywny motyw (`decorations`),
+- **Kolorowe przyciski** — wymuszone kolorowe, niezależnie od motywu.
+
+Ten sam wybór dotyczy okien rysowanych przez aplikacje (CSD) i ramek
+kompozytora (SSD), więc pasek tytułu jest zawsze spójny z treścią.
+
 ## Motywy 2.0 (grafiki dla przycisków itd.)
 
 Plan rozszerzenia silnika o assety (PNG/SVG, 9-slice, stany kontrolek) jest

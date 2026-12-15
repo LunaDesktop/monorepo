@@ -29,6 +29,8 @@ pub struct EditState {
     pub entry: TextEntry,
     pub rename: Option<PathBuf>,
     pub new_folder: bool,
+    /// Tryb zmiany nazwy wielu plików: zaznaczone ścieżki, a pole to wzorzec.
+    pub rename_many: Vec<PathBuf>,
 }
 
 impl EditState {
@@ -41,6 +43,7 @@ impl EditState {
             entry,
             rename: None,
             new_folder: false,
+            rename_many: Vec::new(),
         }
     }
 
@@ -57,6 +60,21 @@ impl EditState {
             entry,
             rename: Some(path.to_path_buf()),
             new_folder: false,
+            rename_many: Vec::new(),
+        }
+    }
+
+    /// Wzorcowa zmiana nazwy wielu plików (`%n`, `%f`, `%e`).
+    pub fn batch_rename(paths: &[PathBuf]) -> Self {
+        let mut entry = TextEntry::new(tr("Pattern"));
+        entry.set_text(crate::ops::suggest_pattern(paths));
+        entry.set_focused(true);
+        entry.select_all();
+        Self {
+            entry,
+            rename: None,
+            new_folder: false,
+            rename_many: paths.to_vec(),
         }
     }
 }
@@ -1390,9 +1408,7 @@ pub fn run(title_key: &str, app_id: &str) -> Result<(), Box<dyn Error>> {
     let title = tr(&title_key);
 
     let settings = ThemeSettings::load();
-    let system_dark = std::env::var("LUNA_SYSTEM_DARK")
-        .map(|v| !v.is_empty() && v != "0")
-        .unwrap_or(false);
+    let system_dark = libluna_core::system_dark();
 
     let start = std::env::args()
         .nth(1)

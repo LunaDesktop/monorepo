@@ -5,7 +5,7 @@
 #  Pokazuje wszystkie obsługiwane klucze w czytelnym zapisie:
 #    ::Name - Nazwa          nazwa widoczna w Ustawieniach
 #    sekcja:                 colors / syntax / spacing / radius / typography /
-#                            metrics / panel
+#                            metrics / panel / decorations
 #    -klucz: wartość         myślnik jest opcjonalny
 #
 #  Wartości można też podawać w starym zapisie `klucz = wartość`.
@@ -21,6 +21,8 @@
 
 # Bazowy wariant palety: dark albo light.
 appearance: dark
+# Przyciski okna: luna (monochromatyczne) albo colorful (kolorowe).
+decorations: colorful
 
 # Akcent: nazwa (blue, teal, green, yellow, orange, red, pink, purple, slate)
 # albo dowolny kolor, np. `accent: #7c5cff`.

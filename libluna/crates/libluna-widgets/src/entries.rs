@@ -5,6 +5,7 @@
 
 use libluna_core::style::weight;
 use libluna_core::{Point, Rect, Theme};
+use libluna_render::TextEngine;
 
 use crate::ctx::PaintCtx;
 use crate::entry::{Entry, EntryIcon, TextInput};
@@ -69,6 +70,18 @@ impl PasswordEntry {
         self.entry.set_placeholder(placeholder);
     }
 
+    /// Ustawia kursor na podstawie kliknięcia w pole hasła.
+    pub fn place_cursor(
+        &mut self,
+        rect: Rect,
+        theme: &Theme,
+        text: &TextEngine,
+        p: Point,
+        extend: bool,
+    ) -> bool {
+        self.entry.place_cursor(rect, theme, text, p, extend)
+    }
+
     pub fn clear(&mut self) {
         self.entry.clear();
     }
@@ -93,16 +106,32 @@ impl PasswordEntry {
         self.entry.move_left();
     }
 
+    pub fn move_left_selecting(&mut self, shift: bool) {
+        self.entry.move_left_selecting(shift);
+    }
+
     pub fn move_right(&mut self) {
         self.entry.move_right();
+    }
+
+    pub fn move_right_selecting(&mut self, shift: bool) {
+        self.entry.move_right_selecting(shift);
     }
 
     pub fn home(&mut self) {
         self.entry.home();
     }
 
+    pub fn home_selecting(&mut self, shift: bool) {
+        self.entry.home_selecting(shift);
+    }
+
     pub fn end(&mut self) {
         self.entry.end();
+    }
+
+    pub fn end_selecting(&mut self, shift: bool) {
+        self.entry.end_selecting(shift);
     }
 
     pub fn selection(&self) -> Option<(usize, usize)> {

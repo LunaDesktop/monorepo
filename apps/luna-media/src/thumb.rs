@@ -62,6 +62,7 @@ impl Thumbnails {
                         MediaKind::Video => {
                             crate::video::thumbnail(&request.path, THUMB_MAX).map(Arc::new)
                         }
+                        MediaKind::Audio => None,
                         MediaKind::Pdf => {
                             crate::decode::pdf_page(&request.path, 0, THUMB_MAX).map(Arc::new)
                         }

@@ -44,9 +44,7 @@ pub fn run_widgets() -> Result<(), Box<dyn Error>> {
 fn run_docs() -> Result<(), Box<dyn Error>> {
     let settings = libluna_core::ThemeSettings::load();
     let preference = settings.preference();
-    let system_dark = std::env::var("LUNA_SYSTEM_DARK")
-        .map(|v| !v.is_empty() && v != "0")
-        .unwrap_or(false);
+    let system_dark = libluna_core::system_dark();
 
     let config = AppConfig::new("Dokumentacja widgetów")
         .app_id("eu.paganlinux.Luna.Widgets")

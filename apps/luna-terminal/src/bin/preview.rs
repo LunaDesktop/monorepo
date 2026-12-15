@@ -65,6 +65,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         font_size: FONT,
         prefs: &prefs,
         egg: None,
+        search: None,
     };
 
     let mut scene = Scene::new();
@@ -116,6 +117,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         font_size: FONT,
         prefs: &prefs,
         egg: Some(&egg),
+        search: None,
     };
     let mut scene = Scene::new();
     ui::paint(&mut scene, &theme, &text, size, &view);

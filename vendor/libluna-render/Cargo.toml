@@ -1,0 +1,28 @@
+[package]
+name = "libluna-render"
+version = "0.0.9"
+edition = "2021"
+license = "MPL-2.0"
+rust-version = "1.80"
+authors = ["Patryk Szkudlarek / libLuna contributors"]
+repository = "https://github.com/LunaDesktop/libLuna"
+description = "Warstwa rysowania libLuny: graf sceny i backend software (tiny-skia + fontdue)."
+
+# Snapshot libLuny 0.0.9 z poprawkami renderera SDF (obrysy i środki okręgów).
+# Używany przez aplikacje, które nie zostały jeszcze przeniesione na lokalne
+# `../libluna`. Ten crate MUSI pozostać zgodny API ze snapshotem 0.0.9, dlatego
+# zależy od `libluna-core` z tego samego commita.
+#
+# Vendored libLuna 0.0.9 snapshot with SDF renderer fixes (strokes and circle
+# centres). Used by apps not yet migrated to the local `../libluna`. This crate
+# must stay API-compatible with snapshot 0.0.9, so it depends on `libluna-core`
+# from the same commit.
+
+[dependencies]
+libluna-core = { git = "https://github.com/LunaDesktop/libLuna.git", version = "0.0.9" }
+tiny-skia = "0.11"
+fontdue = "0.9"
+resvg = { version = "0.44", default-features = false }
+cosmic-text = "0.17.0"
+
+[workspace]

@@ -29,6 +29,17 @@ use libluna_render::{
 use smithay_client_toolkit::reexports::calloop::{EventLoop, LoopHandle};
 use smithay_client_toolkit::reexports::calloop_wayland_source::WaylandSource;
 use smithay_client_toolkit::reexports::csd_frame::WindowState;
+use smithay_client_toolkit::reexports::protocols::wp::fractional_scale::v1::client::{
+    wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1,
+    wp_fractional_scale_v1::{self as fractional_scale, WpFractionalScaleV1},
+};
+use smithay_client_toolkit::reexports::protocols::wp::primary_selection::zv1::client::{
+    zwp_primary_selection_device_v1::ZwpPrimarySelectionDeviceV1,
+    zwp_primary_selection_source_v1::ZwpPrimarySelectionSourceV1,
+};
+use smithay_client_toolkit::reexports::protocols::wp::viewporter::client::{
+    wp_viewport::WpViewport, wp_viewporter::WpViewporter,
+};
 use smithay_client_toolkit::reexports::protocols::xdg::shell::client::xdg_toplevel;
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState},
@@ -39,10 +50,17 @@ use smithay_client_toolkit::{
         DataDeviceManagerState, ReadPipe, WritePipe,
     },
     delegate_compositor, delegate_data_device, delegate_keyboard, delegate_layer, delegate_output,
-    delegate_pointer, delegate_registry, delegate_seat, delegate_shm, delegate_xdg_shell,
-    delegate_xdg_window,
+    delegate_pointer, delegate_primary_selection, delegate_registry, delegate_seat, delegate_shm,
+    delegate_simple, delegate_xdg_shell, delegate_xdg_window,
     output::{OutputHandler, OutputState},
-    registry::{ProvidesRegistryState, RegistryState},
+    primary_selection::{
+        device::{
+            PrimarySelectionDevice, PrimarySelectionDeviceData, PrimarySelectionDeviceHandler,
+        },
+        selection::{PrimarySelectionSource, PrimarySelectionSourceHandler},
+        PrimarySelectionManagerState,
+    },
+    registry::{ProvidesRegistryState, RegistryState, SimpleGlobal},
     registry_handlers,
     seat::{
         keyboard::{KeyEvent as SctkKeyEvent, KeyboardHandler, Keysym, Modifiers as KbModifiers},
@@ -66,6 +84,7 @@ use smithay_client_toolkit::{
     },
 };
 use wayland_client::{
+    delegate_noop,
     globals::registry_queue_init,
     protocol::{
         wl_data_device::WlDataDevice,
@@ -135,6 +154,8 @@ pub struct AppConfig {
     pub escape_to_exit: bool,
     /// Czy tekst ma być rysowany fontem o stałej szerokości (terminal, edytor kodu).
     pub monospace: bool,
+    /// Włącza `Event::ClipboardChanged` przy każdej zmianie selekcji w `wl_data_device`.
+    pub watch_clipboard: bool,
 }
 
 /// Region wejścia powierzchni.
@@ -328,6 +349,7 @@ impl AppConfig {
             transparent: false,
             escape_to_exit: false,
             monospace: false,
+            watch_clipboard: false,
         }
     }
 
@@ -377,6 +399,12 @@ impl AppConfig {
         self.monospace = enabled;
         self
     }
+
+    /// Włącza powiadomienia o zmianie schowka (`Event::ClipboardChanged`).
+    pub fn watch_clipboard(mut self, watch: bool) -> Self {
+        self.watch_clipboard = watch;
+        self
+    }
 }
 
 /// Akcje okna zgłaszane przez aplikację (przez [`Frame::close`] itd.).
@@ -395,6 +423,10 @@ pub struct WindowActions {
     pub drag: Option<Vec<PathBuf>>,
     /// Prośba o odczyt schowka; wynik przyjdzie jako [`Event::Paste`].
     pub paste_requested: bool,
+    /// Tekst do selekcji pierwotnej (`zwp_primary_selection_v1`, middle-click).
+    pub primary: Option<String>,
+    /// Prośba o odczyt selekcji pierwotnej; wynik jako [`Event::Paste`].
+    pub primary_paste: bool,
     /// Nowy tytuł okna (dla `xdg_toplevel`); używane przy zmianie języka.
     pub title: Option<String>,
 }
@@ -489,6 +521,16 @@ impl Frame<'_> {
     /// [`Event::Paste`](libluna_core::Event::Paste) w jednej z kolejnych klatek.
     pub fn paste_from_clipboard(&mut self) {
         self.actions.paste_requested = true;
+    }
+
+    /// Ustawia tekst selekcji pierwotnej (X11 PRIMARY, middle-click).
+    pub fn copy_to_primary(&mut self, text: impl Into<String>) {
+        self.actions.primary = Some(text.into());
+    }
+
+    /// Prosi o odczyt selekcji pierwotnej; wynik wraca jako [`Event::Paste`].
+    pub fn paste_from_primary(&mut self) {
+        self.actions.primary_paste = true;
     }
 
     /// Rozpoczyna przeciąganie plików **poza aplikację** (Wayland DnD).
@@ -744,6 +786,8 @@ where
     let shm = Shm::bind(&globals, &qh).map_err(|e| format!("wl_shm unavailable: {e}"))?;
     // Schowek jest opcjonalny: bez `wl_data_device_manager` reszta UI działa dalej.
     let data_device_manager = DataDeviceManagerState::bind(&globals, &qh).ok();
+    // Selekcja pierwotna też — starsze kompozytory jej nie mają.
+    let primary_manager = PrimarySelectionManagerState::bind(&globals, &qh).ok();
 
     // Stan wyjść tworzymy **przed** powierzchnią warstwową — pozwala to wybrać monitor,
     // do którego kotwiczymy panel (`LUNA_OUTPUT=<indeks>`). Dzięki temu każdy monitor ma
@@ -755,6 +799,24 @@ where
         .and_then(|idx| output_state.outputs().nth(idx));
 
     let surface = compositor.create_surface(&qh);
+
+    // Skalowanie ułamkowe (np. 1.5×): sam `wl_output.scale` jest całkowity, więc bez
+    // `wp_fractional_scale_v1` powłoka rysowała w 1×, a kompozytor rozciągał bufor —
+    // tekst był rozmyty. Wymagamy obu protokołów naraz: fractional podaje dokładny
+    // współczynnik, a viewporter mapuje fizyczny bufor na logiczny rozmiar powierzchni.
+    let viewporter = SimpleGlobal::<WpViewporter, 1>::bind(&globals, &qh).ok();
+    let fractional_manager =
+        SimpleGlobal::<WpFractionalScaleManagerV1, 1>::bind(&globals, &qh).ok();
+    let (viewport, fractional_scale) = match (viewporter.as_ref(), fractional_manager.as_ref()) {
+        (Some(v), Some(m)) => match (v.get(), m.get()) {
+            (Ok(vp), Ok(fs)) => (
+                Some(vp.get_viewport(&surface, &qh, ())),
+                Some(fs.get_fractional_scale(&surface, &qh, ())),
+            ),
+            _ => (None, None),
+        },
+        _ => (None, None),
+    };
     // Dwa tryby: zwykłe okno `xdg-shell` (CSD) albo powierzchnia warstwowa (panel/dock).
     let target = match &config.layer {
         Some(layer_cfg) => {
@@ -824,7 +886,7 @@ where
 
     // Wybrany zestaw i styl ikon są wspólne dla wszystkich procesów libLuny.
     let icons = IconSettings::load();
-    libluna_core::icons::set_active_icon_set(icons.external);
+    libluna_core::icons::set_active_icon_set(icons.effective_external());
     libluna_core::icons::set_active_icon_theme(icons.theme);
 
     let mut app = App {
@@ -841,10 +903,14 @@ where
         system_dark: config.system_dark,
         system_dark_config: config.system_dark,
         theme_stamp: None,
+        window_stamp: None,
         locale_stamp: libluna_i18n::locale_config_path()
             .and_then(|p| std::fs::metadata(p).ok())
             .and_then(|m| m.modified().ok()),
         icons_stamp: IconSettings::config_path()
+            .and_then(|p| std::fs::metadata(p).ok())
+            .and_then(|m| m.modified().ok()),
+        font_stamp: libluna_core::fonts::FontSettings::config_path()
             .and_then(|p| std::fs::metadata(p).ok())
             .and_then(|m| m.modified().ok()),
         transparent: config.transparent,
@@ -853,6 +919,8 @@ where
         target,
         configured: config.layer.is_none(),
         compositor: compositor.clone(),
+        viewport,
+        fractional_scale,
         qh: qh.clone(),
         keyboard: None,
         pointer: None,
@@ -864,6 +932,10 @@ where
         data_device: None,
         clipboard_source: None,
         clipboard_text: None,
+        primary_manager,
+        primary_device: None,
+        primary_source: None,
+        primary_text: None,
         drag_source: None,
         drag_paths: None,
         drag_pos: None,
@@ -907,6 +979,7 @@ where
         window_title: config.title.clone(),
         wake,
         escape_to_exit: config.escape_to_exit,
+        watch_clipboard: config.watch_clipboard,
     };
 
     while !app.exit {
@@ -957,6 +1030,14 @@ where
             app.redraw();
         }
     }
+    // Zamknij połączenie Waylanda **przed** powrotem: klient powłoki, który tworzy
+    // kolejne okna w jednym procesie (np. agent polkit), nie może zostawiać
+    // żywej powierzchni poprzedniego okna. Sam `Drop` tylko kolejkuje
+    // `xdg_toplevel.destroy`; bez `flush` kompozytor go nie dostaje.
+    drop(app);
+    drop(event_loop);
+    let _ = conn.flush();
+    drop(conn);
     Ok(())
 }
 
@@ -977,10 +1058,14 @@ struct App {
     system_dark_config: bool,
     /// Znacznik czasu `theme.conf` — wykrywa zmiany motywu w innych procesach.
     theme_stamp: Option<std::time::SystemTime>,
+    /// Znacznik czasu `window.conf` — zmiana dekoracji powoduje przemalowanie okna.
+    window_stamp: Option<std::time::SystemTime>,
     /// Znacznik czasu `locale.conf` — język zmieniony w Ustawieniach działa od razu.
     locale_stamp: Option<std::time::SystemTime>,
     /// Znacznik czasu `icons.conf` — wybór zestawu ikon działa w całym systemie.
     icons_stamp: Option<std::time::SystemTime>,
+    /// Znacznik czasu `font.conf` — czcionka z Ustawień działa bez restartu.
+    font_stamp: Option<std::time::SystemTime>,
     /// Czy tło powierzchni ma być przezroczyste (panele/OSD).
     transparent: bool,
     buffer: Option<Buffer>,
@@ -990,6 +1075,10 @@ struct App {
     /// Powierzchnia warstwowa ma sens dopiero po pierwszej konfiguracji.
     configured: bool,
     compositor: CompositorState,
+    /// `wp_viewport` — mapuje bufor o rozmiarze fizycznym na logiczny rozmiar powierzchni.
+    viewport: Option<WpViewport>,
+    /// `wp_fractional_scale_v1` — dokładny (ułamkowy) współczynnik skali powierzchni.
+    fractional_scale: Option<WpFractionalScaleV1>,
     /// Kolejka zdarzeń — potrzebna do tworzenia regionów wejścia w trakcie działania.
     qh: QueueHandle<App>,
     keyboard: Option<wl_keyboard::WlKeyboard>,
@@ -1013,6 +1102,14 @@ struct App {
     clipboard_source: Option<CopyPasteSource>,
     /// Tekst aktualnie oferowany w schowku (wysyłany na żądanie innej aplikacji).
     clipboard_text: Option<String>,
+    /// Menedżer selekcji pierwotnej (opcjonalny).
+    primary_manager: Option<PrimarySelectionManagerState>,
+    /// Urządzenie selekcji pierwotnej dla aktywnego seat.
+    primary_device: Option<PrimarySelectionDevice>,
+    /// Źródło PRIMARY musi żyć, dopóki jest bieżącą selekcją.
+    primary_source: Option<PrimarySelectionSource>,
+    /// Tekst oferowany w selekcji pierwotnej.
+    primary_text: Option<String>,
     /// Aktywne źródło przeciągania plików — musi żyć do końca operacji.
     drag_source: Option<DragSource>,
     /// Pliki oferowane w trwającym przeciąganiu.
@@ -1095,6 +1192,8 @@ struct App {
     wake: WakeHandle,
     /// Czy `Escape` zamyka aplikację (patrz [`AppConfig::escape_to_exit`]).
     escape_to_exit: bool,
+    /// Czy nasłuchiwać zmian schowka (`Event::ClipboardChanged`).
+    watch_clipboard: bool,
 }
 
 /// Powierzchnia docelowa: zwykłe okno albo powierzchnia warstwowa (panel/dock).
@@ -1160,6 +1259,20 @@ impl App {
         }
     }
 
+    /// Klawisz powtarzany przez SCTK — przekazywany jako `Pressed` z `repeat: true`.
+    ///
+    /// A key repeated by SCTK's timer, forwarded as `Pressed` with `repeat: true`.
+    fn key_repeat(&mut self, event: SctkKeyEvent) {
+        self.queue(Event::Key(KeyEvent {
+            keysym: u32::from(event.keysym),
+            keycode: event.raw_code,
+            text: event.utf8.clone(),
+            state: ButtonState::Pressed,
+            modifiers: self.modifiers,
+            repeat: true,
+        }));
+    }
+
     /// Wykrywa zmiany motywu zapisane przez inny proces (np. Quick Panel w powłoce)
     /// i aktualizuje stan „system ciemny” dla trybu Auto.
     fn refresh_appearance(&mut self) {
@@ -1174,6 +1287,15 @@ impl App {
             if self.stats {
                 eprintln!("luna-platform: przeładowano motyw z pliku");
             }
+        }
+        // Zmiana dekoracji okien (`window.conf`) nie wymaga przeliczenia motywu:
+        // `HeaderBar` czyta preferencję przy rysowaniu. Wystarczy przemalować okno.
+        let window_stamp = libluna_core::WindowSettings::config_path()
+            .and_then(|p| std::fs::metadata(p).ok())
+            .and_then(|m| m.modified().ok());
+        if window_stamp != self.window_stamp {
+            self.window_stamp = window_stamp;
+            self.needs_redraw = true;
         }
         let effective = self.system_dark_config || libluna_core::appearance::system_dark();
         if effective != self.system_dark {
@@ -1193,7 +1315,7 @@ impl App {
         if icons_stamp != self.icons_stamp {
             self.icons_stamp = icons_stamp;
             let icons = IconSettings::load();
-            libluna_core::icons::set_active_icon_set(icons.external.clone());
+            libluna_core::icons::set_active_icon_set(icons.effective_external());
             libluna_core::icons::set_active_icon_theme(icons.theme);
             self.needs_redraw = true;
             if self.stats {
@@ -1222,6 +1344,23 @@ impl App {
                     "luna-platform: język = {}",
                     libluna_i18n::locale().language()
                 );
+            }
+        }
+
+        // Czcionka wybrana w Ustawieniach: `font.conf` zmienia się bez restartu
+        // aplikacji. Każdy proces libLuny sprawdza plik przy przebudzeniu pętli.
+        //
+        // Font chosen in Settings: `font.conf` changes without an app restart.
+        // Every libLuna process checks the file when the loop wakes up.
+        let font_stamp = libluna_core::fonts::FontSettings::config_path()
+            .and_then(|p| std::fs::metadata(p).ok())
+            .and_then(|m| m.modified().ok());
+        if font_stamp != self.font_stamp {
+            self.font_stamp = font_stamp;
+            self.renderer.reload_fonts();
+            self.needs_redraw = true;
+            if self.stats {
+                eprintln!("luna-platform: przeładowano czcionki");
             }
         }
     }
@@ -1357,6 +1496,22 @@ impl App {
                 None => self.request_paste(),
             }
         }
+        if let Some(text) = self.actions.primary.take() {
+            self.set_primary(text);
+        }
+        if self.actions.primary_paste {
+            self.actions.primary_paste = false;
+            // Selekcja pierwotna często jest nasza (właśnie zaznaczyliśmy tekst),
+            // więc nie ma po co pytać kompozytora.
+            let local = self
+                .primary_source
+                .as_ref()
+                .and_then(|_| self.primary_text.clone());
+            match local {
+                Some(text) => self.queue(Event::Paste(text)),
+                None => self.request_primary_paste(),
+            }
+        }
         if self.actions.close {
             if std::env::var("LUNA_DEBUG_INPUT").is_ok() {
                 eprintln!("platform: actions.close → exit");
@@ -1443,6 +1598,28 @@ impl App {
         self.clipboard_source = Some(source);
     }
 
+    /// Ustawia selekcję pierwotną (PRIMARY). Nie wymaga formatów — to zawsze tekst.
+    fn set_primary(&mut self, text: String) {
+        if self.last_serial == 0 {
+            return;
+        }
+        let (Some(manager), Some(device)) = (&self.primary_manager, &self.primary_device) else {
+            return;
+        };
+        let source = manager.create_selection_source(
+            &self.qh,
+            [
+                "text/plain;charset=utf-8",
+                "text/plain",
+                "UTF8_STRING",
+                "STRING",
+            ],
+        );
+        source.set_selection(device, self.last_serial);
+        self.primary_text = Some(text);
+        self.primary_source = Some(source);
+    }
+
     /// Rozpoczyna Wayland DnD z listą plików (`text/uri-list`).
     ///
     /// Serial musi pochodzić z wciśnięcia przycisku — bierzemy ostatni zapisany
@@ -1494,6 +1671,35 @@ impl App {
                 }
                 busy.store(false, Ordering::SeqCst);
                 // Wybudź pętlę: wynik trafi do aplikacji jako `Event::Paste`.
+                wake.wake();
+            });
+        if spawned.is_err() {
+            self.paste_busy.store(false, Ordering::SeqCst);
+        }
+    }
+
+    /// To samo dla selekcji pierwotnej (środkowy przycisk myszy).
+    fn request_primary_paste(&mut self) {
+        if self.paste_busy.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let Some(device) = self.primary_device.as_ref().map(|d| d.inner().clone()) else {
+            self.paste_busy.store(false, Ordering::SeqCst);
+            return;
+        };
+        let conn = self.conn.clone();
+        let serial = self.last_serial;
+        let slot = Arc::clone(&self.paste_text);
+        let busy = Arc::clone(&self.paste_busy);
+        let wake = self.wake.clone();
+        let spawned = std::thread::Builder::new()
+            .name("luna-primary-paste".into())
+            .spawn(move || {
+                let text = read_primary(&device, &conn, serial);
+                if let Ok(mut guard) = slot.lock() {
+                    *guard = text;
+                }
+                busy.store(false, Ordering::SeqCst);
                 wake.wake();
             });
         if spawned.is_err() {
@@ -1709,6 +1915,16 @@ impl App {
         copy_region(canvas, pixels, phys_w, damage, direct);
 
         let surface = self.target.surface();
+        if let Some(viewport) = &self.viewport {
+            // Bufor ma `phys_w × phys_h`, a powierzchnia logiczne `width × height`.
+            // Viewport mapuje cały bufor na ten rozmiar — kompozytor nie rozciąga
+            // już gotowego obrazu 1×, więc napisy pozostają ostre przy 1.25/1.5×.
+            viewport.set_destination(width as i32, height as i32);
+        } else {
+            // Bez viewportera skala musi być całkowita; `set_buffer_scale` mówi
+            // kompozytorowi, ile pikseli fizycznych ma jednostka logiczna.
+            surface.set_buffer_scale(self.scale.round().max(1.0) as i32);
+        }
         surface.damage_buffer(
             damage.x as i32,
             damage.y as i32,
@@ -1805,24 +2021,13 @@ fn copy_region(dst: &mut [u8], src: &[u8], width: u32, damage: DamageRect, direc
             d.copy_from_slice(s);
             continue;
         }
-        #[cfg(target_endian = "little")]
-        {
-            // Po 4 bajty naraz (u32): podmiana R↔B to kilka operacji bitowych.
-            let s32 = unsafe { std::slice::from_raw_parts(s.as_ptr() as *const u32, end - start) };
-            let d32 =
-                unsafe { std::slice::from_raw_parts_mut(d.as_mut_ptr() as *mut u32, end - start) };
-            for (dd, &ss) in d32.iter_mut().zip(s32.iter()) {
-                *dd = (ss & 0xFF00_FF00) | ((ss & 0x00FF_0000) >> 16) | ((ss & 0x0000_00FF) << 16);
-            }
-        }
-        #[cfg(not(target_endian = "little"))]
-        {
-            for (dd, ss) in d.chunks_exact_mut(4).zip(s.chunks_exact(4)) {
-                dd[0] = ss[2];
-                dd[1] = ss[1];
-                dd[2] = ss[0];
-                dd[3] = ss[3];
-            }
+        // Po 4 bajty naraz, bez rzutowania `[u8]` na `[u32]` (align 1 ≠ align 4
+        // byłoby UB). Podmieniamy R↔B bajt po bajcie.
+        for (dd, ss) in d.chunks_exact_mut(4).zip(s.chunks_exact(4)) {
+            dd[0] = ss[2];
+            dd[1] = ss[1];
+            dd[2] = ss[0];
+            dd[3] = ss[3];
         }
     }
 }
@@ -1849,6 +2054,34 @@ fn read_clipboard(device: &WlDataDevice, conn: &Connection, serial: u32) -> Opti
     Some(String::from_utf8_lossy(&bytes).into_owned())
 }
 
+/// Czyta selekcję pierwotną (PRIMARY) — zawsze jako tekst.
+///
+/// SCTK nie wystawia `zwp_primary_selection_offer_v1.accept`, ale źródła
+/// Wayland wysyłają dane po samym `receive`; `accept` jest tylko podpowiedzią
+/// dla źródeł X11 (most obsługuje XWM).
+fn read_primary(
+    device: &ZwpPrimarySelectionDeviceV1,
+    conn: &Connection,
+    _serial: u32,
+) -> Option<String> {
+    let data = device.data::<PrimarySelectionDeviceData>()?;
+    let offer = data.selection_offer()?;
+    let mime = offer.with_mime_types(pick_text_mime)?;
+    let pipe = offer.receive(mime).ok()?;
+    let _ = conn.flush();
+    let bytes = read_selection_pipe(&pipe)?;
+    Some(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// Najlepszy tekstowy typ MIME z listy oferty.
+fn pick_text_mime(types: &[String]) -> Option<String> {
+    types
+        .iter()
+        .filter_map(|mime| clipboard_mime_rank(mime).map(|rank| (rank, mime)))
+        .min_by_key(|(rank, _)| *rank)
+        .map(|(_, mime)| mime.clone())
+}
+
 /// Wybiera najlepszy dostępny typ MIME dla wklejanego tekstu.
 ///
 /// Kolejność: UTF-8 → `text/plain` → `UTF8_STRING` → starsze typy X11.
@@ -1861,6 +2094,13 @@ fn pick_clipboard_mime(offer: &SelectionOffer) -> Option<String> {
             .filter_map(|available| clipboard_mime_rank(available).map(|rank| (rank, available)))
             .min_by_key(|(rank, _)| *rank)
             .map(|(_, available)| available.clone())
+    })
+}
+
+fn is_password_manager_hint_mime(mime: &str) -> bool {
+    mime.trim().split(';').next().is_some_and(|name| {
+        name.trim()
+            .eq_ignore_ascii_case("application/x-kde-passwordmanagerhint")
     })
 }
 
@@ -1990,6 +2230,11 @@ fn map_button(code: u32) -> PointerButton {
     }
 }
 
+/// Skala z `wp_fractional_scale_v1` jest w 120-tnych (180 = 1.5×).
+fn fractional_scale_factor(raw: u32) -> f64 {
+    (raw as f64 / 120.0).max(1.0)
+}
+
 /// Bitmaska krawędzi (1=góra, 2=dół, 4=lewo, 8=prawo) → `xdg_toplevel::ResizeEdge`.
 fn resize_edge(bits: u8) -> xdg_toplevel::ResizeEdge {
     match bits & 0xf {
@@ -2013,8 +2258,18 @@ impl CompositorHandler for App {
         _surface: &wl_surface::WlSurface,
         new_factor: i32,
     ) {
-        self.scale = new_factor as f64;
-        self.queue(Event::Window(WindowEvent::ScaleChanged(self.scale)));
+        // Gdy mamy `wp_fractional_scale_v1`, całkowity hint jest tylko przybliżeniem —
+        // dokładną wartość (np. 1.5) dostarczy zdarzenie PreferredScale.
+        if self.fractional_scale.is_some() {
+            return;
+        }
+        let scale = new_factor.max(1) as f64;
+        if (self.scale - scale).abs() > f64::EPSILON {
+            self.scale = scale;
+            // Bufor ma rozmiar fizyczny — po zmianie skali trzeba go zaalokować od nowa.
+            self.buffer = None;
+            self.queue(Event::Window(WindowEvent::ScaleChanged(scale)));
+        }
     }
 
     fn transform_changed(
@@ -2152,8 +2407,30 @@ impl SeatHandler for App {
                 self.data_device = Some(manager.get_data_device(qh, &seat));
             }
         }
+        if self.primary_device.is_none() {
+            if let Some(manager) = &self.primary_manager {
+                self.primary_device = Some(manager.get_selection_device(qh, &seat));
+            }
+        }
         if capability == Capability::Keyboard && self.keyboard.is_none() {
-            if let Ok(keyboard) = self.seat_state.get_keyboard(qh, &seat, None) {
+            // `get_keyboard_with_repeat` (a nie `get_keyboard`) uruchamia timer
+            // auto-repeat SCTK: kompozytor wysyła tylko `repeat_info`, a powtarzanie
+            // klawiszy jest zadaniem klienta. Bez tego przytrzymana strzałka czy
+            // Backspace nie powtarzają się w żadnej aplikacji Luny.
+            //
+            // `get_keyboard_with_repeat` (rather than `get_keyboard`) installs
+            // SCTK's repeat timer: the compositor only sends `repeat_info`, and
+            // key repetition is the client's job.
+            let loop_handle = self.loop_handle.clone();
+            if let Ok(keyboard) = self.seat_state.get_keyboard_with_repeat(
+                qh,
+                &seat,
+                None,
+                loop_handle,
+                Box::new(|app: &mut App, _: &wl_keyboard::WlKeyboard, event| {
+                    app.key_repeat(event);
+                }),
+            ) {
                 self.keyboard = Some(keyboard);
             }
         }
@@ -2270,6 +2547,41 @@ impl KeyboardHandler for App {
     }
 }
 
+impl App {
+    /// Edge bitmask for client-side resize (`1` top, `2` bottom, `4` left, `8` right).
+    ///
+    /// Luna apps draw their own CSD header, so they must ask the compositor for a
+    /// resize grab when the pointer is near the surface border — exactly like the
+    /// header asks for `move`.
+    ///
+    /// Aplikacje Luny rysują własny HeaderBar (CSD), więc przy krawędzi muszą
+    /// poprosić kompozytor o grab resize — tak samo, jak pasek tytułu prosi o move.
+    fn resize_edges_at(&self, position: Point) -> Option<u8> {
+        if self.maximized || !matches!(self.target, Target::Window(_)) {
+            return None;
+        }
+        const EDGE: f64 = 8.0;
+        let w = f64::from(self.width);
+        let h = f64::from(self.height);
+        if w <= EDGE * 2.0 || h <= EDGE * 2.0 {
+            return None;
+        }
+
+        let mut edges = 0u8;
+        if position.x <= EDGE {
+            edges |= 4; // left
+        } else if position.x >= w - EDGE {
+            edges |= 8; // right
+        }
+        if position.y <= EDGE {
+            edges |= 1; // top
+        } else if position.y >= h - EDGE {
+            edges |= 2; // bottom
+        }
+        (edges != 0).then_some(edges)
+    }
+}
+
 impl PointerHandler for App {
     fn pointer_frame(
         &mut self,
@@ -2313,6 +2625,22 @@ impl PointerHandler for App {
                     // Serial jest wymagany przez `xdg_toplevel.move`/`resize`.
                     self.last_serial = serial;
                     self.last_pointer_serial = serial;
+
+                    // Krawędź/róg okna CSD: przejmujemy wciśnięcie i prosimy
+                    // kompozytor o resize. Nie przekazujemy go do aplikacji,
+                    // inaczej HeaderBar rozpocząłby jeszcze `move`.
+                    if map_button(button) == PointerButton::Left {
+                        if let Some(edges) = self.resize_edges_at(position) {
+                            if let (Target::Window(window), Some(seat)) =
+                                (&self.target, self.seat.as_ref())
+                            {
+                                window.resize(seat, serial, resize_edge(edges));
+                                self.needs_redraw = true;
+                                continue;
+                            }
+                        }
+                    }
+
                     self.queue(Event::PointerButton(PointerEvent {
                         position,
                         button: map_button(button),
@@ -2450,6 +2778,56 @@ impl DataSourceHandler for App {
     fn action(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataSource, _: DndAction) {}
 }
 
+impl PrimarySelectionDeviceHandler for App {
+    fn selection(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &ZwpPrimarySelectionDeviceV1,
+    ) {
+    }
+}
+
+impl PrimarySelectionSourceHandler for App {
+    fn send_request(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        source: &ZwpPrimarySelectionSourceV1,
+        _mime: String,
+        mut fd: WritePipe,
+    ) {
+        use std::io::Write;
+        let is_primary = self
+            .primary_source
+            .as_ref()
+            .is_some_and(|owned| owned.inner().id() == source.id());
+        if !is_primary {
+            return;
+        }
+        if let Some(text) = self.primary_text.as_deref() {
+            let _ = fd.write_all(text.as_bytes());
+            let _ = fd.flush();
+        }
+    }
+
+    fn cancelled(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        source: &ZwpPrimarySelectionSourceV1,
+    ) {
+        let is_primary = self
+            .primary_source
+            .as_ref()
+            .is_some_and(|owned| owned.inner().id() == source.id());
+        if is_primary {
+            self.primary_source = None;
+            self.primary_text = None;
+        }
+    }
+}
+
 impl DataDeviceHandler for App {
     fn enter(
         &mut self,
@@ -2489,7 +2867,21 @@ impl DataDeviceHandler for App {
         });
     }
 
-    fn selection(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataDevice) {}
+    fn selection(&mut self, _: &Connection, _: &QueueHandle<Self>, device: &WlDataDevice) {
+        // Nie powiadamiaj obserwatorów historii o zawartości oznaczonej przez
+        // menedżer haseł; zwykłe żądania wklejenia pozostają niezależne.
+        let password_manager_offer = device
+            .data::<DataDeviceData>()
+            .and_then(|data| data.selection_offer())
+            .is_some_and(|offer| {
+                offer.with_mime_types(|types| {
+                    types.iter().any(|mime| is_password_manager_hint_mime(mime))
+                })
+            });
+        if self.watch_clipboard && !password_manager_offer {
+            self.queue(Event::ClipboardChanged);
+        }
+    }
 
     fn drop_performed(&mut self, _: &Connection, _: &QueueHandle<Self>, device: &WlDataDevice) {
         self.read_drop(device);
@@ -2590,6 +2982,32 @@ impl DataOfferHandler for App {
     }
 }
 
+impl Dispatch<WpFractionalScaleV1, (), App> for App {
+    fn event(
+        state: &mut Self,
+        _proxy: &WpFractionalScaleV1,
+        event: <WpFractionalScaleV1 as Proxy>::Event,
+        _data: &(),
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+    ) {
+        if let fractional_scale::Event::PreferredScale { scale } = event {
+            // Protokół podaje skalę w 120-tnych (np. 180 = 1.5×).
+            let factor = fractional_scale_factor(scale);
+            if (state.scale - factor).abs() > 1e-4 {
+                state.scale = factor;
+                // Bufor ma rozmiar fizyczny — po zmianie skali trzeba go zaalokować od nowa.
+                state.buffer = None;
+                state.queue(Event::Window(WindowEvent::ScaleChanged(factor)));
+            }
+        }
+    }
+}
+
+delegate_noop!(App: ignore WpViewport);
+delegate_simple!(App, WpViewporter, 1);
+delegate_simple!(App, WpFractionalScaleManagerV1, 1);
+
 delegate_compositor!(App);
 delegate_output!(App);
 delegate_shm!(App);
@@ -2600,6 +3018,7 @@ delegate_xdg_shell!(App);
 delegate_xdg_window!(App);
 delegate_layer!(App);
 delegate_data_device!(App);
+delegate_primary_selection!(App);
 delegate_registry!(App);
 
 impl ProvidesRegistryState for App {
@@ -2835,11 +3254,32 @@ mod tests {
     }
 
     #[test]
+    fn fractional_scale_uses_120ths() {
+        assert_eq!(fractional_scale_factor(120), 1.0);
+        assert_eq!(fractional_scale_factor(150), 1.25);
+        assert_eq!(fractional_scale_factor(180), 1.5);
+        assert_eq!(fractional_scale_factor(240), 2.0);
+        // Wartości poniżej 1× nie mają sensu dla powłoki — zostaje 1×.
+        assert_eq!(fractional_scale_factor(0), 1.0);
+    }
+
+    #[test]
     fn escape_to_exit_is_opt_in() {
         // Esc nie może zamykać aplikacji przez przypadek.
         assert!(!AppConfig::new("App").escape_to_exit);
         // Narzędzie, które naprawdę tego chce, może to włączyć jawnie.
         assert!(AppConfig::new("App").escape_to_exit(true).escape_to_exit);
+    }
+
+    #[test]
+    fn clipboard_password_manager_hint_is_detected_case_insensitively() {
+        assert!(is_password_manager_hint_mime(
+            "application/x-kde-passwordManagerHint"
+        ));
+        assert!(is_password_manager_hint_mime(
+            "application/x-kde-passwordmanagerhint;version=1"
+        ));
+        assert!(!is_password_manager_hint_mime("text/plain;charset=utf-8"));
     }
 
     #[test]

@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use libluna_widgets::CodeView;
+use unicode_segmentation::UnicodeSegmentation;
 
 use crate::syntax::{self, Language};
 
@@ -140,17 +141,191 @@ impl Document {
     }
 
     fn replace_selection(&mut self, insert: &str) {
+        let cursor_before = self.view.cursor();
+        // Prostokąt: jedna zmiana otaczającego regionu (undo = jeden krok).
+        if self.view.rect_selection().is_some() {
+            if let Some((start, removed, inserted)) = self.view.replace_rect(insert) {
+                self.record(start, removed, inserted, cursor_before);
+            }
+            return;
+        }
         let (start, end) = self
             .view
             .selection()
             .unwrap_or((self.view.cursor(), self.view.cursor()));
         let removed = self.view.text()[start..end].to_owned();
-        let cursor_before = self.view.cursor();
         self.view.replace_range(start, end, insert);
         self.record(start, removed, insert.to_owned(), cursor_before);
     }
 
+    /// Usuwa prostokąt jako jedną zmianę; `true`, gdy zaznaczenie było prostokątne.
+    fn delete_rect(&mut self) -> bool {
+        if self.view.rect_selection().is_none() {
+            return false;
+        }
+        let cursor_before = self.view.cursor();
+        if let Some((start, removed, inserted)) = self.view.replace_rect("") {
+            self.record(start, removed, inserted, cursor_before);
+        }
+        true
+    }
+
     pub fn insert_text(&mut self, text: &str) {
+        let plain: String = text
+            .chars()
+            .filter(|ch| *ch == '\n' || *ch == '\t' || !ch.is_control())
+            .collect();
+        if plain.is_empty() {
+            return;
+        }
+        if self.try_auto_pair(&plain) {
+            return;
+        }
+        self.replace_selection(&plain);
+    }
+
+    /// Automatyczne domykanie nawiasów i cudzysłowów.
+    ///
+    /// - pojedynczy znak zamykający nad identycznym znakiem → kursor przeskakuje,
+    /// - pojedynczy znak otwierający z zaznaczeniem → owija zaznaczenie,
+    /// - pojedynczy znak otwierający bez zaznaczenia → wstawia parę, kursor w środku.
+    ///
+    /// Auto-closing brackets and quotes: skip over a closing char, wrap the
+    /// selection, or insert an empty pair with the caret in the middle.
+    fn try_auto_pair(&mut self, plain: &str) -> bool {
+        let mut chars = plain.chars();
+        let Some(ch) = chars.next() else {
+            return false;
+        };
+        if chars.next().is_some() {
+            return false;
+        }
+        // Prostokąt obsługuje `replace_selection` — pary tylko dla kursora/zwykłego zaznaczenia.
+        if self.view.rect_selection().is_some() {
+            return false;
+        }
+        let cursor = self.view.cursor();
+        let prev = self.view.text()[..cursor].chars().next_back();
+        let next = self.view.text()[cursor..].chars().next();
+
+        // Domykanie: taki sam znak już stoi za kursorem — tylko przeskocz.
+        if is_closing(ch) && !self.view.has_selection() && next == Some(ch) {
+            let position = next_boundary(self.view.text(), cursor);
+            self.view.set_cursor(position);
+            return true;
+        }
+
+        let Some(close) = auto_pair_for(ch) else {
+            return false;
+        };
+
+        // Cudzysłowy nie tworzą pary w środku słowa (`don't`, `&'a`).
+        if matches!(ch, '\'' | '"' | '`') {
+            if prev.is_some_and(char::is_alphanumeric) || prev == Some('&') {
+                return false;
+            }
+            if next.is_some_and(char::is_alphanumeric) {
+                return false;
+            }
+        }
+
+        // Zaznaczenie: owiń parą i zostaw wnętrze zaznaczone.
+        if let Some((start, end)) = self.view.selection() {
+            let selected = self.view.text()[start..end].to_owned();
+            let wrapped = format!("{ch}{selected}{close}");
+            let cursor_before = cursor;
+            self.view.replace_range(start, end, &wrapped);
+            self.record(start, selected.clone(), wrapped, cursor_before);
+            let inner = start + ch.len_utf8();
+            self.view.set_selection(inner, inner + selected.len());
+            return true;
+        }
+
+        // Pusta para z kursorem w środku.
+        let pair = format!("{ch}{close}");
+        let cursor_before = cursor;
+        self.view.replace_range(cursor, cursor, &pair);
+        self.record(cursor, String::new(), pair, cursor_before);
+        self.view.set_cursor(cursor + ch.len_utf8());
+        true
+    }
+
+    /// Przełącza komentarz liniowy na zaznaczonych liniach (Ctrl+/).
+    ///
+    /// Toggles line comments on the selected lines (Ctrl+/).
+    pub fn toggle_comment(&mut self) {
+        let Some(prefix) = self.language.line_comment() else {
+            return;
+        };
+        let (first, last) = match self.view.selection() {
+            Some((start, end)) => {
+                let last_byte = if end > start { end - 1 } else { end };
+                (self.view.line_of(start), self.view.line_of(last_byte))
+            }
+            None => {
+                let line = self.view.cursor_line();
+                (line, line)
+            }
+        };
+        let start = self.view.line_start(first);
+        let end = self.view.line_end(last);
+        let region = self.view.text()[start..end].to_owned();
+        let cursor_before = self.view.cursor();
+        let had_selection = self.view.has_selection();
+
+        let lines: Vec<&str> = region.split('\n').collect();
+        let filled: Vec<&str> = lines
+            .iter()
+            .copied()
+            .filter(|line| !line.trim().is_empty())
+            .collect();
+        let remove = !filled.is_empty()
+            && filled
+                .iter()
+                .all(|line| line.trim_start().starts_with(prefix));
+
+        let mut output = String::with_capacity(region.len() + lines.len() * prefix.len());
+        for (index, line) in lines.iter().enumerate() {
+            if index > 0 {
+                output.push('\n');
+            }
+            let indent_len = line.len() - line.trim_start().len();
+            let (indent, rest) = line.split_at(indent_len);
+            output.push_str(indent);
+            if remove {
+                let stripped = rest.strip_prefix(prefix).unwrap_or(rest);
+                output.push_str(stripped.strip_prefix(' ').unwrap_or(stripped));
+            } else {
+                output.push_str(prefix);
+                if !rest.is_empty() && !rest.starts_with(' ') {
+                    output.push(' ');
+                }
+                output.push_str(rest);
+            }
+        }
+        if output == region {
+            return;
+        }
+
+        self.view.replace_range(start, end, &output);
+        self.record(start, region, output.clone(), cursor_before);
+        if had_selection {
+            self.view.set_selection(start, start + output.len());
+        } else {
+            let offset = cursor_before.saturating_sub(start);
+            let moved = if remove {
+                offset.saturating_sub(prefix.len() + 1)
+            } else {
+                offset + prefix.len() + 1
+            };
+            self.view.set_cursor(start + moved.min(output.len()));
+        }
+    }
+
+    /// Wkleja tekst ze schowka — dosłownie, bez automatycznych par.
+    ///
+    /// Pastes clipboard text literally, without auto-pairing.
+    pub fn paste_text(&mut self, text: &str) {
         let plain: String = text
             .chars()
             .filter(|ch| *ch == '\n' || *ch == '\t' || !ch.is_control())
@@ -206,15 +381,25 @@ impl Document {
     }
 
     pub fn backspace(&mut self) {
+        if self.delete_rect() {
+            return;
+        }
         let (start, end) = if let Some(selection) = self.view.selection() {
             selection
         } else if self.view.cursor() == 0 {
             return;
         } else {
-            (
-                prev_boundary(self.view.text(), self.view.cursor()),
-                self.view.cursor(),
-            )
+            let cursor = self.view.cursor();
+            let prev = prev_boundary(self.view.text(), cursor);
+            let open = self.view.text()[prev..cursor].chars().next();
+            let close = self.view.text()[cursor..].chars().next();
+            // Backspace między pustą parą `()`/`""` usuwa obie połówki.
+            let empty_pair = matches!((open, close), (Some(open), Some(close)) if auto_pair_for(open) == Some(close));
+            if empty_pair {
+                (prev, next_boundary(self.view.text(), cursor))
+            } else {
+                (prev, cursor)
+            }
         };
         let removed = self.view.text()[start..end].to_owned();
         let cursor_before = self.view.cursor();
@@ -223,6 +408,9 @@ impl Document {
     }
 
     pub fn delete_forward(&mut self) {
+        if self.delete_rect() {
+            return;
+        }
         let (start, end) = if let Some(selection) = self.view.selection() {
             selection
         } else if self.view.cursor() >= self.view.text().len() {
@@ -233,6 +421,149 @@ impl Document {
                 next_boundary(self.view.text(), self.view.cursor()),
             )
         };
+        let removed = self.view.text()[start..end].to_owned();
+        let cursor_before = self.view.cursor();
+        self.view.replace_range(start, end, "");
+        self.record(start, removed, String::new(), cursor_before);
+    }
+
+    /// Usuwa token przed kursorem (Ctrl+Backspace) — z undo, jak zwykły Backspace.
+    ///
+    /// Deletes the token before the cursor (Ctrl+Backspace), undo-aware.
+    pub fn delete_word_backward(&mut self) {
+        if self.delete_rect() {
+            return;
+        }
+        let (start, end) = if let Some(selection) = self.view.selection() {
+            selection
+        } else {
+            let start = self.view.word_start_before_cursor();
+            if start >= self.view.cursor() {
+                return;
+            }
+            (start, self.view.cursor())
+        };
+        let removed = self.view.text()[start..end].to_owned();
+        let cursor_before = self.view.cursor();
+        self.view.replace_range(start, end, "");
+        self.record(start, removed, String::new(), cursor_before);
+    }
+
+    /// Usuwa token za kursorem (Ctrl+Delete) — z undo.
+    ///
+    /// Deletes the token after the cursor (Ctrl+Delete), undo-aware.
+    pub fn delete_word_forward(&mut self) {
+        if self.delete_rect() {
+            return;
+        }
+        let (start, end) = if let Some(selection) = self.view.selection() {
+            selection
+        } else {
+            let end = self.view.word_end_after_cursor();
+            if end <= self.view.cursor() {
+                return;
+            }
+            (self.view.cursor(), end)
+        };
+        let removed = self.view.text()[start..end].to_owned();
+        let cursor_before = self.view.cursor();
+        self.view.replace_range(start, end, "");
+        self.record(start, removed, String::new(), cursor_before);
+    }
+
+    /// Linie objęte zaznaczeniem (albo linia kursora), 0-based.
+    fn selected_lines(&self) -> (usize, usize) {
+        if let Some((start, end)) = self.view.selection() {
+            let last_byte = if end > start { end - 1 } else { end };
+            (self.view.line_of(start), self.view.line_of(last_byte))
+        } else {
+            let line = self.view.cursor_line();
+            (line, line)
+        }
+    }
+
+    /// Przesuwa zaznaczone linie o `direction` (−1 = w górę, 1 = w dół).
+    ///
+    /// Moves the selected lines by `direction` (−1 = up, 1 = down).
+    pub fn move_lines(&mut self, direction: isize) {
+        if direction == 0 {
+            return;
+        }
+        let (first, last) = self.selected_lines();
+        let count = self.view.line_count();
+        let (region_first, region_last) = if direction < 0 {
+            if first == 0 {
+                return;
+            }
+            (first - 1, last)
+        } else {
+            if last + 1 >= count {
+                return;
+            }
+            (first, last + 1)
+        };
+        let start = self.view.line_start(region_first);
+        let end = if region_last + 1 < count {
+            self.view.line_start(region_last + 1)
+        } else {
+            self.view.text().len()
+        };
+        let region = self.view.text()[start..end].to_owned();
+        let trailing_newline = region.ends_with('\n');
+        let body = region.strip_suffix('\n').unwrap_or(&region);
+        let mut lines: Vec<&str> = body.split('\n').collect();
+        if direction < 0 {
+            lines.rotate_left(1);
+        } else {
+            lines.rotate_right(1);
+        }
+        let mut rebuilt = lines.join("\n");
+        if trailing_newline {
+            rebuilt.push('\n');
+        }
+
+        let cursor_before = self.view.cursor();
+        let (cursor_line, column) = self.view.line_col();
+        let column = column.saturating_sub(1);
+        let had_selection = self.view.has_selection();
+        self.view.replace_range(start, end, &rebuilt);
+        self.record(start, region, rebuilt, cursor_before);
+
+        let new_line = (cursor_line as isize - 1 + direction)
+            .clamp(0, self.view.line_count() as isize - 1) as usize;
+        let line_text = self.view.line_text(new_line);
+        let target = self.view.line_start(new_line) + byte_at_grapheme(line_text, column);
+        if had_selection {
+            let block = last - first;
+            let first_new = (first as isize + direction).clamp(0, count as isize - 1) as usize;
+            let last_new = (first_new + block).min(self.view.line_count() - 1);
+            let sel_start = self.view.line_start(first_new);
+            let sel_end = self.view.line_end(last_new);
+            self.view.set_selection(sel_start, sel_end);
+        } else {
+            self.view.set_cursor(target);
+        }
+    }
+
+    /// Usuwa zaznaczone linie (albo bieżącą) razem z końcem linii — Ctrl+Shift+K.
+    ///
+    /// Deletes the selected lines (or the current one) including the line break.
+    pub fn delete_line(&mut self) {
+        let (first, last) = self.selected_lines();
+        let count = self.view.line_count();
+        let mut start = self.view.line_start(first);
+        let end = if last + 1 < count {
+            self.view.line_start(last + 1)
+        } else {
+            self.view.text().len()
+        };
+        // Pusta ostatnia linia: usuwamy poprzedzający znak nowej linii.
+        if start == end && start > 0 {
+            start -= 1;
+        }
+        if start >= end {
+            return;
+        }
         let removed = self.view.text()[start..end].to_owned();
         let cursor_before = self.view.cursor();
         self.view.replace_range(start, end, "");
@@ -464,25 +795,51 @@ pub fn find_all(text: &str, query: &str) -> Vec<(usize, usize)> {
 }
 
 fn prev_boundary(text: &str, index: usize) -> usize {
+    let index = index.min(text.len());
     text[..index]
-        .char_indices()
+        .grapheme_indices(true)
         .next_back()
         .map(|(position, _)| position)
         .unwrap_or(0)
 }
 
 fn next_boundary(text: &str, index: usize) -> usize {
+    let index = index.min(text.len());
     text[index..]
-        .chars()
+        .graphemes(true)
         .next()
-        .map(|ch| index + ch.len_utf8())
+        .map(|grapheme| index + grapheme.len())
         .unwrap_or(text.len())
+}
+
+/// Indeks bajtowy kolumny grafu w linii.
+fn byte_at_grapheme(text: &str, column: usize) -> usize {
+    text.grapheme_indices(true)
+        .nth(column)
+        .map(|(index, _)| index)
+        .unwrap_or(text.len())
+}
+
+/// Znak zamykający, który po wpisaniu można „przeskoczyć”.
+fn is_closing(ch: char) -> bool {
+    matches!(ch, ')' | ']' | '}' | '"' | '\'' | '`')
+}
+
+/// Domykający znak pary (cudzysłowy domykają się same).
+fn auto_pair_for(ch: char) -> Option<char> {
+    match ch {
+        '(' => Some(')'),
+        '[' => Some(']'),
+        '{' => Some('}'),
+        '"' | '\'' | '`' => Some(ch),
+        _ => None,
+    }
 }
 
 fn display_column(text: &str, tab_width: usize) -> usize {
     let mut column = 0;
-    for ch in text.chars() {
-        if ch == '\t' {
+    for grapheme in text.graphemes(true) {
+        if grapheme == "\t" {
             column += tab_width.max(1) - column % tab_width.max(1);
         } else {
             column += 1;
@@ -569,5 +926,142 @@ mod tests {
         std::fs::write(&path, b"abc\0def").unwrap();
         assert!(read_document(&path).is_err());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn typing_a_bracket_inserts_a_pair() {
+        let mut doc = Document::new();
+        doc.insert_text("(");
+        assert_eq!(doc.view.text(), "()");
+        assert_eq!(doc.view.cursor(), 1);
+        doc.insert_text(")");
+        assert_eq!(doc.view.text(), "()", "zamykający przeskakuje, nie dubluje");
+        assert_eq!(doc.view.cursor(), 2);
+    }
+
+    #[test]
+    fn wrapping_a_selection_keeps_it_inside() {
+        let mut doc = Document::new();
+        doc.insert_text("abc");
+        doc.view.set_selection(0, 3);
+        doc.insert_text("[");
+        assert_eq!(doc.view.text(), "[abc]");
+        assert_eq!(doc.view.selection(), Some((1, 4)));
+        assert_eq!(doc.view.selected_text(), Some("abc"));
+    }
+
+    #[test]
+    fn apostrophes_inside_words_are_not_paired() {
+        let mut doc = Document::new();
+        doc.insert_text("don");
+        doc.insert_text("'");
+        assert_eq!(doc.view.text(), "don'");
+        assert_eq!(doc.view.cursor(), 4);
+    }
+
+    #[test]
+    fn backspace_removes_an_empty_pair() {
+        let mut doc = Document::new();
+        doc.insert_text("{");
+        assert_eq!(doc.view.text(), "{}");
+        doc.backspace();
+        assert_eq!(doc.view.text(), "");
+        assert_eq!(doc.view.cursor(), 0);
+    }
+
+    #[test]
+    fn auto_pair_is_a_single_undo_step() {
+        let mut doc = Document::new();
+        doc.insert_text("(");
+        doc.undo();
+        assert_eq!(doc.view.text(), "");
+    }
+
+    #[test]
+    fn pasted_brackets_are_literal() {
+        let mut doc = Document::new();
+        doc.paste_text("(");
+        assert_eq!(doc.view.text(), "(", "schowek nie tworzy pary");
+        assert_eq!(doc.view.cursor(), 1);
+    }
+
+    #[test]
+    fn rectangular_delete_is_one_undo_step() {
+        let mut doc = Document::new();
+        doc.insert_text("aaa\nbbb\nccc");
+        doc.view.set_rect_anchor(1);
+        doc.view.extend_rect_to("aaa\nbbb\n".len() + 2);
+        doc.backspace();
+        assert_eq!(doc.view.text(), "aa\nbb\ncc");
+        doc.undo();
+        assert_eq!(doc.view.text(), "aaa\nbbb\nccc");
+    }
+
+    #[test]
+    fn moving_lines_swaps_neighbours_and_undoes() {
+        let mut doc = Document::new();
+        doc.insert_text("one\ntwo\nthree");
+        doc.view.set_cursor(doc.view.line_start(1) + 1);
+        doc.move_lines(-1);
+        assert_eq!(doc.view.text(), "two\none\nthree");
+        assert_eq!(doc.view.cursor(), 1, "kursor jedzie z linią");
+        doc.move_lines(1);
+        assert_eq!(doc.view.text(), "one\ntwo\nthree");
+        assert_eq!(doc.view.cursor(), 5);
+        doc.undo();
+        assert_eq!(doc.view.text(), "two\none\nthree");
+    }
+
+    #[test]
+    fn moving_the_last_line_down_does_nothing() {
+        let mut doc = Document::new();
+        doc.insert_text("a\nb");
+        doc.view.set_cursor(doc.view.line_start(1));
+        doc.move_lines(1);
+        assert_eq!(doc.view.text(), "a\nb");
+    }
+
+    #[test]
+    fn deleting_a_line_removes_its_break() {
+        let mut doc = Document::new();
+        doc.insert_text("a\nb\nc");
+        doc.view.set_cursor(doc.view.line_start(1));
+        doc.delete_line();
+        assert_eq!(doc.view.text(), "a\nc");
+        doc.undo();
+        assert_eq!(doc.view.text(), "a\nb\nc");
+    }
+
+    #[test]
+    fn deleting_the_empty_last_line_trims_the_previous_break() {
+        let mut doc = Document::new();
+        doc.insert_text("a\nb\n");
+        doc.delete_line();
+        assert_eq!(doc.view.text(), "a\nb");
+    }
+
+    #[test]
+    fn deleting_selected_lines_removes_the_block() {
+        let mut doc = Document::new();
+        doc.insert_text("a\nb\nc\nd");
+        doc.view.set_selection(0, "a\nb\n".len());
+        doc.delete_line();
+        assert_eq!(doc.view.text(), "c\nd");
+    }
+
+    #[test]
+    fn toggle_comment_works_on_one_and_many_lines() {
+        let mut doc = Document::with_text(Some(PathBuf::from("/tmp/x.rs")), "let a = 1;");
+        doc.toggle_comment();
+        assert_eq!(doc.view.text(), "// let a = 1;");
+        doc.toggle_comment();
+        assert_eq!(doc.view.text(), "let a = 1;");
+
+        let mut doc = Document::with_text(Some(PathBuf::from("/tmp/x.py")), "a = 1\nb = 2\nc = 3");
+        doc.view.set_selection(0, "a = 1\nb = 2".len());
+        doc.toggle_comment();
+        assert_eq!(doc.view.text(), "# a = 1\n# b = 2\nc = 3");
+        doc.toggle_comment();
+        assert_eq!(doc.view.text(), "a = 1\nb = 2\nc = 3");
     }
 }

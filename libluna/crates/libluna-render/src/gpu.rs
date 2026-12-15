@@ -731,6 +731,7 @@ uniform vec4 color;
 uniform vec4 clip;
 uniform vec4 round;
 uniform float round_r;
+uniform float color_glyph;
 float sd_round(vec2 p, vec2 size, float r) {
     r = min(r, min(size.x, size.y) * 0.5);
     vec2 q = abs(p - size * 0.5) - (size * 0.5 - vec2(r));
@@ -740,12 +741,19 @@ void main() {
     if (local.x < clip.x || local.y < clip.y ||
         local.x > clip.x + clip.z || local.y > clip.y + clip.w) discard;
     vec2 t = (local - rect.xy) / rect.zw;
-    float a = texture2D(tex, uv.xy + t * uv.zw).a;
+    vec4 texel = texture2D(tex, uv.xy + t * uv.zw);
+    float a = texel.a;
+    float cov = 1.0;
     if (round.z > 0.0 && round.w > 0.0 && round_r > 0.0) {
         float d = sd_round(local - round.xy, round.zw, round_r);
-        a *= clamp(0.5 - d, 0.0, 1.0);
+        cov = clamp(0.5 - d, 0.0, 1.0);
     }
-    gl_FragColor = color * a;
+    if (color_glyph > 0.5) {
+        // Kolorowa bitmapa jest premnożona — skalujemy ją tylko kryciem tekstu.
+        gl_FragColor = texel * (color.a * cov);
+    } else {
+        gl_FragColor = color * (a * cov);
+    }
 }";
 
 /// Shader wypełnionych wielokątów: pozycje bezwzględne + do trzech płaszczyzn
@@ -821,6 +829,7 @@ struct GlyphProgram {
     clip: Glint,
     round: Glint,
     round_r: Glint,
+    color_glyph: Glint,
     tex: Glint,
 }
 
@@ -891,6 +900,10 @@ pub struct GpuRenderer {
     /// `LUNA_GPU_CPU_PATHS=1` wymusza dawną warstwę CPU (diagnostyka/fallback).
     native_paths: bool,
     text: TextEngine,
+    /// Whether the text engine uses the monospace face (terminal/editor).
+    ///
+    /// Czy silnik tekstu używa fontu o stałej szerokości (terminal/edytor).
+    mono: bool,
     /// Atlas glifów (krycie w kanale alfa) i cache glifów per (znak, rozmiar).
     atlas: Atlas,
     glyphs: HashMap<GlyphKey, Glyph>,
@@ -973,6 +986,7 @@ impl GpuRenderer {
                 .map(|v| v.is_empty() || v == "0")
                 .unwrap_or(true),
             text,
+            mono,
             layer: if mono {
                 SoftwareRenderer::new_mono(1, 1)
             } else {
@@ -1656,7 +1670,7 @@ impl GpuRenderer {
             return;
         }
         let screen = Rect::from_xywh(0.0, 0.0, self.width as f64, self.height as f64);
-        let (clip, round) = clip_for(clip_stack, screen);
+        let (clip, round) = clip_for(clip_stack, screen, k);
         let [cr, cg, cb, ca] = run.color.to_rgba8();
         let af = f32::from(ca) / 255.0;
         let color = (
@@ -1667,8 +1681,14 @@ impl GpuRenderer {
         );
         let mut pen = run.origin.x * k;
         let baseline = run.origin.y * k;
-        for ch in run.text.chars() {
-            let Some(g) = self.glyph(ch, px as f32, run.weight) else {
+        // Shaping (bidi, ligatury, GPOS-kerning) daje te same pozycje co
+        // `measure` — atlas tylko rasteryzuje gotowe glify.
+        //
+        // Shaping yields the same positions as `measure`; the atlas only
+        // rasterises the resulting glyphs.
+        let shaped = self.text.shape(&run.text, px as f32, run.weight);
+        for glyph in &shaped {
+            let Some(g) = self.glyph_indexed(glyph.face, glyph.id, px as f32, run.weight) else {
                 continue;
             };
             if g.tw > 0 && g.th > 0 {
@@ -1681,26 +1701,29 @@ impl GpuRenderer {
                 // so a fractional position samples between texels and blurs the
                 // text. `pen` still accumulates the exact `advance`, keeping the
                 // spacing faithful while the bitmap maps 1:1.
-                let x = (pen + f64::from(g.xmin)).round();
-                let y = (baseline - f64::from(g.th as i32 + g.ymin)).round();
+                let x = (pen + f64::from(glyph.dx) + f64::from(g.xmin)).round();
+                let y = (baseline - f64::from(glyph.dy) - f64::from(g.th as i32 + g.ymin)).round();
                 let rect = Rect::from_xywh(x, y, f64::from(g.tw), f64::from(g.th));
                 self.draw_glyph(g, rect, color, clip, round);
             }
-            pen += f64::from(g.advance);
+            pen += f64::from(glyph.advance);
         }
     }
 
     /// Zwraca glif z cache, w razie potrzeby rasteryzując go do atlasu.
+    /// `face` i `glyph` pochodzą z `TextEngine::shape`.
+    ///
     /// `None` = brak fontu (tryb `TextEngine::none`).
-    fn glyph(&mut self, ch: char, px: f32, weight: u16) -> Option<Glyph> {
+    fn glyph_indexed(&mut self, face: usize, glyph: u32, px: f32, weight: u16) -> Option<Glyph> {
         let bold = weight >= libluna_core::style::weight::BOLD;
         let size_key = (px.max(1.0) * 2.0).round() as u32;
-        let key = (ch as u32, size_key, bold);
+        let key = (face as u32, glyph, size_key, bold);
         if let Some(g) = self.glyphs.get(&key) {
             return Some(*g);
         }
-        let raster = self.text.glyph(ch, px, weight)?;
+        let raster = self.text.glyph_indexed(face, glyph, px, weight)?;
         let (tw, th) = (raster.width as u32, raster.height as u32);
+        let color = raster.rgba.is_some();
         let mut glyph = Glyph {
             u: 0.0,
             v: 0.0,
@@ -1708,7 +1731,7 @@ impl GpuRenderer {
             th: 0,
             xmin: raster.xmin,
             ymin: raster.ymin,
-            advance: raster.advance,
+            color,
         };
         // Glif bez bitmapy (spacja) zapamiętujemy od razu — tylko `advance`.
         if tw == 0 || th == 0 {
@@ -1733,8 +1756,12 @@ impl GpuRenderer {
         // Tymczasowo pakujemy krycie jako RGBA (RGB=0, A=krycie), bo
         // `glTexSubImage2D` w GLES2 czyta wiersze bez odstępu.
         let mut tmp = vec![0u8; (tw * th * 4) as usize];
-        for i in 0..(tw * th) as usize {
-            tmp[i * 4 + 3] = raster.coverage[i];
+        if let Some(rgba) = &raster.rgba {
+            tmp.copy_from_slice(rgba);
+        } else {
+            for i in 0..(tw * th) as usize {
+                tmp[i * 4 + 3] = raster.coverage[i];
+            }
         }
         self.atlas_ensure();
         unsafe {
@@ -1819,6 +1846,7 @@ impl GpuRenderer {
             );
             (self.gl.uniform_4f)(p.uv, g.u, g.v, g.tw as f32 / size, g.th as f32 / size);
             (self.gl.uniform_4f)(p.color, color.0, color.1, color.2, color.3);
+            (self.gl.uniform_1f)(p.color_glyph, if g.color { 1.0 } else { 0.0 });
             (self.gl.uniform_4f)(
                 p.clip,
                 clip.x() as f32,
@@ -1964,6 +1992,29 @@ impl GpuRenderer {
     }
 }
 
+impl GpuRenderer {
+    /// Przeładowuje czcionkę i czyści atlas/cache glifów (bez restartu aplikacji).
+    ///
+    /// Reloads the font and clears the glyph atlas/cache (no app restart).
+    pub fn reload_fonts(&mut self) {
+        self.text = if self.mono {
+            TextEngine::mono()
+        } else {
+            TextEngine::system()
+        };
+        self.glyphs.clear();
+        if self.atlas.tex != 0 {
+            let tex = self.atlas.tex;
+            unsafe {
+                (self.gl.delete_textures)(1, &tex);
+            }
+            self.atlas.tex = 0;
+        }
+        self.atlas.reset();
+        self.layer.reload_fonts();
+    }
+}
+
 impl Renderer for GpuRenderer {
     fn name(&self) -> &'static str {
         "gpu"
@@ -2078,7 +2129,7 @@ impl Renderer for GpuRenderer {
                 } => {
                     if self.native_paths {
                         self.flush_run(&mut run, &mut run_bounds, k, &clip_stack);
-                        let (clip, round) = clip_for(&clip_stack, screen);
+                        let (clip, round) = clip_for(&clip_stack, screen, k);
                         self.draw_capsule(*from, *to, *width, *color, k, clip, round);
                     } else {
                         extend(&mut run_bounds, crate::scene::command_area(cmd, &self.text));
@@ -2092,7 +2143,7 @@ impl Renderer for GpuRenderer {
                 } => {
                     if self.native_paths && points.len() >= 2 {
                         self.flush_run(&mut run, &mut run_bounds, k, &clip_stack);
-                        let (clip, round) = clip_for(&clip_stack, screen);
+                        let (clip, round) = clip_for(&clip_stack, screen, k);
                         // Każdy segment jako kapsułka: zaokrąglone końce dają
                         // dokładnie round-join, tak jak `tiny-skia`.
                         for seg in points.windows(2) {
@@ -2106,7 +2157,7 @@ impl Renderer for GpuRenderer {
                 DrawCommand::FillPolygon { points, color } => {
                     if self.native_paths && self.build_triangles(points, k) {
                         self.flush_run(&mut run, &mut run_bounds, k, &clip_stack);
-                        let (clip, round) = clip_for(&clip_stack, screen);
+                        let (clip, round) = clip_for(&clip_stack, screen, k);
                         self.draw_triangles(*color, clip, round);
                     } else {
                         // Niejednoznaczny wielokąt → dotychczasowa warstwa CPU.
@@ -2129,7 +2180,7 @@ impl Renderer for GpuRenderer {
                     }
                     let tex = self.image_texture(data);
                     if tex != 0 {
-                        let (clip, round) = clip_for(&clip_stack, screen);
+                        let (clip, round) = clip_for(&clip_stack, screen, k);
                         let phys = phys_rect(rect, k);
                         self.draw_texture(tex, phys, clip, round);
                     }
@@ -2141,14 +2192,14 @@ impl Renderer for GpuRenderer {
                     }
                     let tex = self.dmabuf_texture(data);
                     if tex != 0 {
-                        let (clip, round) = clip_for(&clip_stack, screen);
+                        let (clip, round) = clip_for(&clip_stack, screen, k);
                         let phys = phys_rect(rect, k);
                         self.draw_texture(tex, phys, clip, round);
                     }
                 }
                 DrawCommand::FillRect { rect, color } => {
                     self.flush_run(&mut run, &mut run_bounds, k, &clip_stack);
-                    let (clip, round) = clip_for(&clip_stack, screen);
+                    let (clip, round) = clip_for(&clip_stack, screen, k);
                     self.draw_shape(phys_rect(rect, k), *color, 0, 0.0, 0.0, clip, round);
                 }
                 DrawCommand::FillRoundedRect {
@@ -2157,7 +2208,7 @@ impl Renderer for GpuRenderer {
                     color,
                 } => {
                     self.flush_run(&mut run, &mut run_bounds, k, &clip_stack);
-                    let (clip, round) = clip_for(&clip_stack, screen);
+                    let (clip, round) = clip_for(&clip_stack, screen, k);
                     let mode = if *radius <= 0.0 { 0 } else { 1 };
                     self.draw_shape(
                         phys_rect(rect, k),
@@ -2176,7 +2227,7 @@ impl Renderer for GpuRenderer {
                     color,
                 } => {
                     self.flush_run(&mut run, &mut run_bounds, k, &clip_stack);
-                    let (clip, round) = clip_for(&clip_stack, screen);
+                    let (clip, round) = clip_for(&clip_stack, screen, k);
                     // SDF rysuje obwódkę wokół ścieżki — poszerzamy prostokąt o pół
                     // grubości, żeby zewnętrzna krawędź wypadła jak w tiny-skia.
                     let half = width * k * 0.5;
@@ -2202,7 +2253,7 @@ impl Renderer for GpuRenderer {
                     color,
                 } => {
                     self.flush_run(&mut run, &mut run_bounds, k, &clip_stack);
-                    let (clip, round) = clip_for(&clip_stack, screen);
+                    let (clip, round) = clip_for(&clip_stack, screen, k);
                     let r = radius * k;
                     let c = Point::new(center.x * k, center.y * k);
                     self.draw_shape(
@@ -2222,7 +2273,7 @@ impl Renderer for GpuRenderer {
                     color,
                 } => {
                     self.flush_run(&mut run, &mut run_bounds, k, &clip_stack);
-                    let (clip, round) = clip_for(&clip_stack, screen);
+                    let (clip, round) = clip_for(&clip_stack, screen, k);
                     // SDF rysuje obwódkę wewnątrz podanego promienia, więc quad
                     // obejmuje promień ścieżki powiększony o pół grubości (jak
                     // `StrokeRoundedRect`).
@@ -2273,6 +2324,10 @@ impl Renderer for GpuRenderer {
     fn text_engine(&self) -> &TextEngine {
         &self.text
     }
+
+    fn reload_fonts(&mut self) {
+        GpuRenderer::reload_fonts(self);
+    }
 }
 
 impl GpuRenderer {
@@ -2288,14 +2343,14 @@ impl GpuRenderer {
             return;
         };
         let screen = Rect::from_xywh(0.0, 0.0, self.width as f64, self.height as f64);
-        let (clip, round) = clip_for(clip_stack, screen);
+        let (clip, round) = clip_for(clip_stack, screen, scale);
         let cmds = std::mem::take(run);
         self.flush_cpu_layer(&cmds, b, scale, clip, round);
     }
 }
 
-/// Klucz cache glifów: znak, rozmiar w px×2 (albo 0 dla „bez bitmapy”) i pogrubienie.
-type GlyphKey = (u32, u32, bool);
+/// Klucz cache glifów: indeks twarzy, indeks glifu, rozmiar w px×2 i pogrubienie.
+type GlyphKey = (u32, u32, u32, bool);
 
 /// Wpis w atlasie: pozycja UV, rozmiar bitmapy i metryki wstawienia.
 #[derive(Clone, Copy)]
@@ -2306,7 +2361,8 @@ struct Glyph {
     th: u32,
     xmin: i32,
     ymin: i32,
-    advance: f32,
+    /// Czy bitmapa w atlasie jest kolorowa (emoji/COLR) — wtedy shader używa jej RGB.
+    color: bool,
 }
 
 /// Atlas glifów: jedna tekstura RGBA, krycie w alfie, pakowanie półkowe.
@@ -2524,13 +2580,18 @@ fn tessellate_polygon(points: &[Point], k: f64, out: &mut Vec<f32>) -> bool {
     true
 }
 
-fn clip_for(stack: &[(Rect, f64)], screen: Rect) -> (Rect, Option<(Rect, f64)>) {
+fn clip_for(stack: &[(Rect, f64)], screen: Rect, k: f64) -> (Rect, Option<(Rect, f64)>) {
     let Some((rect, radius)) = stack.last().copied() else {
         return (screen, None);
     };
-    let rect = rect.intersection(&screen).unwrap_or(Rect::ZERO);
+    // Stos clipów jest w pikselach **logicznych** (tak budują go polecenia sceny),
+    // a geometria GPU jest fizyczna. Bez tego przeliczenia przy skali 1.25/1.5
+    // clip trafiał w złe miejsce i obcinał tekst (np. w kafelkach Quick Panelu).
+    let rect = phys_rect(&rect, k)
+        .intersection(&screen)
+        .unwrap_or(Rect::ZERO);
     if radius > 0.0 {
-        (rect, Some((rect, radius)))
+        (rect, Some((rect, radius * k)))
     } else {
         (rect, None)
     }
@@ -2707,6 +2768,10 @@ impl GlyphProgram {
                 clip: (gl.get_uniform_location)(id, b"clip\0".as_ptr() as *const Glchar),
                 round: (gl.get_uniform_location)(id, b"round\0".as_ptr() as *const Glchar),
                 round_r: (gl.get_uniform_location)(id, b"round_r\0".as_ptr() as *const Glchar),
+                color_glyph: (gl.get_uniform_location)(
+                    id,
+                    b"color_glyph\0".as_ptr() as *const Glchar,
+                ),
                 tex: (gl.get_uniform_location)(id, b"tex\0".as_ptr() as *const Glchar),
             })
         }
@@ -2861,6 +2926,21 @@ mod tests {
     use crate::scene::DmabufPlane;
     use libluna_core::Color;
 
+    /// Clip sceny jest logiczny, a geometria GPU fizyczna — musi być przeskalowany.
+    ///
+    /// Regresja: przy 1.25/1.5× clip trafiał w złe miejsce i obcinał tekst
+    /// (m.in. tytuły kafelków Quick Panelu i obraz awatara).
+    #[test]
+    fn clip_is_scaled_to_physical_pixels() {
+        let screen = Rect::from_xywh(0.0, 0.0, 2000.0, 1000.0);
+        let stack = [(Rect::from_xywh(10.0, 20.0, 100.0, 50.0), 4.0)];
+        let (clip, round) = clip_for(&stack, screen, 1.5);
+        assert_eq!(clip, Rect::from_xywh(15.0, 30.0, 150.0, 75.0));
+        let (rounded, radius) = round.expect("zaokrąglony clip");
+        assert_eq!(rounded, clip);
+        assert_eq!(radius, 6.0);
+    }
+
     /// Dwa renderery (jak dwa monitory) muszą rysować **własne** klatki.
     ///
     /// Regresja: każdy `GpuRenderer` tworzy własny kontekst EGL, a `eglMakeCurrent`
@@ -2924,6 +3004,39 @@ mod tests {
         assert_eq!(px(12, 12), (0xff, 0x40, 0x20));
         assert_eq!(px(0, 0), (0x10, 0x20, 0x30));
         assert!(gpu.encode_png().is_some());
+    }
+
+    /// Clip sceny jest logiczny, a geometria GPU fizyczna — przy skali ≠ 1 musi
+    /// zostać przeskalowany, inaczej obcina zły obszar (tekst w Quick Panelu).
+    #[test]
+    fn gpu_scaled_clip_stays_in_place() {
+        if !available() {
+            eprintln!("pominięto: brak EGL/GPU");
+            return;
+        }
+        let mut gpu = match GpuRenderer::new(200, 100) {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("pominięto: {e}");
+                return;
+            }
+        };
+        let mut scene = Scene::new();
+        // Logiczny clip (10,10)-(50,30) → fizyczny (20,20)-(100,60).
+        scene.push_clip(Rect::from_xywh(10.0, 10.0, 40.0, 20.0));
+        scene.fill_rect(
+            Rect::from_xywh(0.0, 0.0, 100.0, 50.0),
+            Color::from_rgba8(0xff, 0xff, 0xff, 0xff),
+        );
+        scene.pop_clip();
+        gpu.draw(&scene, 2.0, Color::BLACK);
+        let px = |x: usize, y: usize| {
+            let i = (y * 200 + x) * 4;
+            (gpu.data()[i], gpu.data()[i + 1], gpu.data()[i + 2])
+        };
+        assert_eq!(px(60, 25), (0xff, 0xff, 0xff), "clip za wąski");
+        assert_eq!(px(10, 10), (0, 0, 0), "clip wyszedł przed obszar");
+        assert_eq!(px(150, 80), (0, 0, 0), "clip wyszedł za obszar");
     }
 
     /// Tekstura z `wl_shm` (`DrawCommand::Image`) musi być widoczna — to treść
@@ -3112,6 +3225,57 @@ mod tests {
         scene.pop_clip();
         gpu.draw(&scene, 1.0, Color::BLACK);
         assert!(lit(&gpu) > 40, "tekst w clipie zaokrąglonym niewidoczny");
+    }
+
+    /// Kolorowe emoji muszą przejść przez atlas RGBA i gałąź `color_glyph`
+    /// shadera, nie przez mnożenie szarości przez kolor tekstu.
+    ///
+    /// Colour emoji must go through the RGBA atlas and the shader's `color_glyph`
+    /// branch instead of tinting a grey coverage mask.
+    #[test]
+    fn gpu_draws_color_emoji() {
+        if !available() {
+            eprintln!("pominięto: brak EGL/GPU");
+            return;
+        }
+        let mut gpu = match GpuRenderer::new(64, 64) {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("pominięto: {e}");
+                return;
+            }
+        };
+        let glyphs = gpu
+            .text
+            .shape("😀", 32.0, libluna_core::style::weight::NORMAL);
+        let Some(glyph) = glyphs.iter().find(|glyph| glyph.face != 0 && glyph.id != 0) else {
+            eprintln!("pominięto: brak kolorowego emoji-fontu");
+            return;
+        };
+        let Some(raster) = gpu.text.glyph_indexed(
+            glyph.face,
+            glyph.id,
+            32.0,
+            libluna_core::style::weight::NORMAL,
+        ) else {
+            return;
+        };
+        if raster.rgba.is_none() {
+            return;
+        }
+
+        let run = TextRun::new(Point::new(4.0, 52.0), "😀", 32.0)
+            .with_color(Color::from_rgba8(0xff, 0xff, 0xff, 0xff));
+        let mut scene = Scene::new();
+        scene.text(run);
+        gpu.draw(&scene, 1.0, Color::BLACK);
+
+        let coloured = gpu
+            .data()
+            .chunks_exact(4)
+            .filter(|px| px[3] > 0 && (px[0] != px[1] || px[1] != px[2]))
+            .count();
+        assert!(coloured > 10, "brak kolorowych pikseli emoji na GPU");
     }
 
     /// Pełny round-trip: tekstura GL → eksport MESA do `dmabuf` → import przez

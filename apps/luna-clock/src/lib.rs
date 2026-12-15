@@ -7,6 +7,7 @@
 pub mod app;
 pub use libluna_core::holidays;
 pub mod prefs;
+pub mod remind;
 pub mod store;
 pub mod time;
 pub mod ui;

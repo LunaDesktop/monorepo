@@ -96,6 +96,7 @@ impl SoftwareRenderer {
             pixmap,
             text,
             paths,
+            mono: _,
         } = self;
         let scale = Scale::new(scale);
         let transform = Transform::from_scale(scale.factor() as f32, scale.factor() as f32);
@@ -225,10 +226,19 @@ impl SoftwareRenderer {
                 }
                 DrawCommand::PushClipRounded { rect, radius } => {
                     let (effective, effective_radius) = match clip_stack.last() {
-                        Some((current, current_radius)) => (
-                            current.intersection(rect).unwrap_or(Rect::ZERO),
-                            radius.min(*current_radius),
-                        ),
+                        Some((current, current_radius)) => {
+                            let effective = current.intersection(rect).unwrap_or(Rect::ZERO);
+                            // Zaokrąglenie zostaje, gdy nowy clip mieści się cały w
+                            // prostokątnym rodzicu (np. awatar w przewijanym obszarze).
+                            let radius = if effective == *current {
+                                *current_radius
+                            } else if effective == *rect {
+                                *radius
+                            } else {
+                                0.0
+                            };
+                            (effective, radius)
+                        }
                         None => (*rect, *radius),
                     };
                     clip_stack.push((effective, effective_radius));
@@ -924,6 +934,27 @@ mod tests {
 
         // Narożnik poza promieniem pozostaje tłem, środek jest wypełniony.
         assert_eq!(pixel(&r, 1, 1), [255, 255, 255, 255]);
+        assert_eq!(pixel(&r, 20, 20), [255, 0, 0, 255]);
+    }
+
+    #[test]
+    fn rounded_clip_survives_inside_a_rectangular_clip() {
+        let mut r = SoftwareRenderer::new(40, 40);
+        let mut scene = Scene::new();
+        scene
+            .push_clip(Rect::from_xywh(0.0, 0.0, 40.0, 40.0))
+            .push_clip_rounded(Rect::from_xywh(10.0, 10.0, 20.0, 20.0), 10.0)
+            .fill_rect(
+                Rect::from_xywh(0.0, 0.0, 40.0, 40.0),
+                Color::from_rgba8(255, 0, 0, 255),
+            )
+            .pop_clip()
+            .pop_clip();
+        r.draw(&scene, 1.0, Color::WHITE);
+
+        // Rodzic prostokątny nie może zgubić zaokrąglenia dziecka (np. awatar
+        // w przewijanym obszarze). Narożnik koła zostaje tłem, środek jest czerwony.
+        assert_eq!(pixel(&r, 11, 11), [255, 255, 255, 255]);
         assert_eq!(pixel(&r, 20, 20), [255, 0, 0, 255]);
     }
 

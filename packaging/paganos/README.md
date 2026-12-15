@@ -22,6 +22,8 @@ pliki instalowane do `${PKGDIR}`.
 | `de/luna-shell/PAGBUILD.yaml` | pakiet `luna-shell` — powłoka, ekran blokady, keyring, agent polkit, korektor dźwięku, pomocnik kont |
 | `de/luna-greeter/PAGBUILD.yaml` | pakiet `luna-greeter` — ekran logowania (frontend greetd), skrypt sesji greetera i domyślna tapeta |
 | `de/luna-desktop/PAGBUILD.yaml` | **metapakiet** `luna-desktop` — kompozytor, powłoka, Ustawienia i usługi systemowe w jednej instalacji |
+| `de/xdg-desktop-portal-luna/PAGBUILD.yaml` | pakiet `xdg-desktop-portal-luna` — natywny backend portali (FileChooser + Settings) na libLunie, bez GTK/GNOME |
+| `de/luna-package/PAGBUILD.yaml` | pakiet `luna-package` — CLI + GUI (`luna-package-gui`) do uruchamiania paczek (deb, rpm, Arch, AppImage, pag, exe/msi przez Wine) z sandboxem `bubblewrap` |
 | `make-tarball.sh` | generuje tarball i składa gotowy katalog `out/` z uzupełnionymi sha256 |
 
 Oba pakiety budują się z **tego samego** tarballa, ale każdy z **własnego workspace'u**

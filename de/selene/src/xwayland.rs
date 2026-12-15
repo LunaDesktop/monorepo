@@ -122,6 +122,12 @@ impl Dispatch<XwaylandSurfaceV1, XwaylandSurfaceData> for State {
 /// nie może przewrócić sesji Wayland.
 pub fn spawn(wayland_socket: &str) -> Option<u32> {
     let display = free_display()?;
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR")?;
+    let auth_path = PathBuf::from(runtime).join(".Xauthority-luna");
+    let _ = std::fs::remove_file(&auth_path);
+    write_xauthority(&auth_path)?;
+    // XWM (`x11rb`) czyta to samo ciasteczko co Xwayland.
+    std::env::set_var("XAUTHORITY", &auth_path);
     let mut cmd = std::process::Command::new("Xwayland");
     cmd.arg(format!(":{display}"))
         // **`-rootless` jest kluczowe.** Xwayland domyślnie startuje w trybie
@@ -132,14 +138,15 @@ pub fn spawn(wayland_socket: &str) -> Option<u32> {
         // Rootless wymaga menedżera okien — nasz XWM nim jest (`SubstructureRedirect`).
         .arg("-rootless")
         .arg("-noreset")
-        // `-ac`: bez pliku ciasteczek X11. Nasze połączenie XWM (`x11rb`) nie wysyła
-        // ciasteczka, a gniazdo X jest lokalne i per-użytkownik — to standardowy wybór
-        // dla Xwaylanda uruchamianego przez kompozytor.
-        .arg("-ac")
+        // Ciasteczko X11 zamiast `-ac`: inne procesy tego użytkownika nie mogą
+        // podłączyć się do serwera X bez znajomości `XAUTHORITY`.
+        .arg("-auth")
+        .arg(&auth_path)
         .arg("-nolisten")
         .arg("tcp")
         // Xwayland łączy się z nami jak zwykły klient Wayland.
-        .env("WAYLAND_DISPLAY", wayland_socket);
+        .env("WAYLAND_DISPLAY", wayland_socket)
+        .env("XAUTHORITY", &auth_path);
     if std::env::var("SELENE_XWAYLAND_VERBOSE").is_ok() {
         cmd.arg("-verbose");
     }
@@ -167,6 +174,37 @@ pub fn spawn(wayland_socket: &str) -> Option<u32> {
     // `DISPLAY` ustawiamy **dopiero**, gdy XWM faktycznie połączy się z X11 (`xwm.rs`) —
     // samo powstanie gniazda nie znaczy, że serwer już przyjmuje klientów.
     Some(display)
+}
+
+/// Zapisuje ciasteczko MIT-MAGIC-COOKIE-1 w formacie Xauthority (`0600`).
+fn write_xauthority(path: &std::path::Path) -> Option<()> {
+    use std::io::{Read, Write};
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let mut cookie = [0u8; 16];
+    std::fs::File::open("/dev/urandom")
+        .ok()?
+        .read_exact(&mut cookie)
+        .ok()?;
+    let name = b"MIT-MAGIC-COOKIE-1";
+    let mut data = Vec::with_capacity(64);
+    data.extend_from_slice(&0xFFFFu16.to_be_bytes()); // FamilyWild
+    data.extend_from_slice(&0u16.to_be_bytes()); // address
+    data.extend_from_slice(&0u16.to_be_bytes()); // number
+    data.extend_from_slice(&(name.len() as u16).to_be_bytes());
+    data.extend_from_slice(name);
+    data.extend_from_slice(&(cookie.len() as u16).to_be_bytes());
+    data.extend_from_slice(&cookie);
+
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true).mode(0o600);
+    // Linux: O_NOFOLLOW — nie podstawimy dowiązania do innego pliku.
+    #[cfg(target_os = "linux")]
+    options.custom_flags(0o400000);
+    let mut file = options.open(path).ok()?;
+    file.write_all(&data).ok()?;
+    file.flush().ok()?;
+    Some(())
 }
 
 /// Pierwszy wolny numer ekranu X11 (brak `/tmp/.X11-unix/Xn`).

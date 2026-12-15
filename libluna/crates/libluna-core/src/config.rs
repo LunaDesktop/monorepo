@@ -38,44 +38,43 @@ pub fn parse_pairs(text: &str) -> Vec<(String, String)> {
 
 /// Zapisuje tekst atomowo (plik tymczasowy + `rename`), z prawami 0644.
 pub fn save_atomic(path: &Path, text: &str) -> io::Result<()> {
-    use std::io::Write;
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
-    {
-        let mut file = std::fs::File::create(&tmp)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            file.set_permissions(std::fs::Permissions::from_mode(0o644))?;
-        }
-        file.write_all(text.as_bytes())?;
-        file.sync_all().ok();
-    }
-    std::fs::rename(&tmp, path).inspect_err(|_| {
-        let _ = std::fs::remove_file(&tmp);
-    })
+    write_atomic(path, text, 0o644)
 }
 
 /// Zapisuje tekst atomowo z prawami `0600` (dane prywatne użytkownika).
 pub fn save_atomic_private(path: &Path, text: &str) -> io::Result<()> {
+    write_atomic(path, text, 0o600)
+}
+
+fn write_atomic(path: &Path, text: &str, mode: u32) -> io::Result<()> {
     use std::io::Write;
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
-    {
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .open(&tmp)?;
+
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    std::fs::create_dir_all(parent)?;
+    if mode & 0o077 == 0 {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+            let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
         }
+    }
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "config".to_owned());
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0);
+    let tmp = parent.join(format!(".{name}.tmp.{}.{stamp}", std::process::id()));
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true).mode(mode);
+        // Linux: O_NOFOLLOW — nie zapisujemy przez podstawione dowiązanie.
+        #[cfg(target_os = "linux")]
+        options.custom_flags(0o400000);
+        let mut file = options.open(&tmp)?;
         file.write_all(text.as_bytes())?;
         file.sync_all().ok();
     }

@@ -1,0 +1,31 @@
+[package]
+name = "luna-package"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+rust-version = "1.80"
+authors = ["Patryk Szkudlarek / libLuna contributors"]
+description = "Uniwersalny ekstraktor i launcher pakietów (deb, rpm, Arch, AppImage, pag) z sandboxem bubblewrap."
+
+[workspace]
+resolver = "2"
+
+[lib]
+name = "luna_package"
+path = "src/lib.rs"
+
+[[bin]]
+name = "luna-package"
+path = "src/main.rs"
+
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.dev]
+opt-level = 1
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true

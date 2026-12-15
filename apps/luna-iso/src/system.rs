@@ -71,6 +71,23 @@ impl CriticalTool {
     }
 }
 
+/// Wykryte środowisko graficzne systemu bazowego.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DesktopInfo {
+    /// `luna`, `kde`, `xfce`, `gnome` albo `unknown`.
+    pub id: String,
+    pub name: String,
+}
+
+impl DesktopInfo {
+    fn luna() -> Self {
+        Self {
+            id: "luna".to_owned(),
+            name: "Luna".to_owned(),
+        }
+    }
+}
+
 /// Wszystko, co aplikacja wie o systemie bazowym.
 #[derive(Debug, Clone)]
 pub struct SystemFacts {
@@ -95,6 +112,7 @@ pub struct SystemFacts {
     pub keyboard_layout: String,
     pub keyboard_variant: String,
     pub keyboard_model: String,
+    pub desktop: DesktopInfo,
 }
 
 impl SystemFacts {
@@ -111,6 +129,7 @@ impl SystemFacts {
             .map(|theme| (theme.id, theme.name))
             .collect();
         let settings = libluna_core::ThemeSettings::load();
+        let desktop = detect_desktop(&installed);
 
         Self {
             os_name: release.name.clone(),
@@ -137,6 +156,7 @@ impl SystemFacts {
             keyboard_layout: keyboard("XKBLAYOUT").unwrap_or_else(|| "us".to_owned()),
             keyboard_variant: keyboard("XKBVARIANT").unwrap_or_default(),
             keyboard_model: keyboard("XKBMODEL").unwrap_or_else(|| "pc105".to_owned()),
+            desktop,
         }
     }
 
@@ -187,6 +207,7 @@ impl SystemFacts {
             keyboard_layout: "pl".to_owned(),
             keyboard_variant: String::new(),
             keyboard_model: "pc105".to_owned(),
+            desktop: DesktopInfo::luna(),
         }
     }
 
@@ -222,8 +243,16 @@ impl SystemFacts {
         identity.keyboard_layout = self.keyboard_layout.clone();
         identity.keyboard_variant = self.keyboard_variant.clone();
         identity.keyboard_model = self.keyboard_model.clone();
+        if let Some((user, full_name)) = current_user() {
+            identity.live_user = user;
+            if !full_name.is_empty() {
+                identity.live_full_name = full_name;
+            }
+        }
         plan.identity = identity;
         plan.base_source = self.base_source.display().to_string();
+        plan.source_desktop = self.desktop.id.clone();
+        plan.desktop_environment = self.desktop.id.clone();
         plan.repositories = load_repositories();
         plan.style = StyleOptions {
             clone_current: true,
@@ -653,6 +682,91 @@ fn find_any(base: &Path, prefixes: &[&str]) -> Option<PathBuf> {
         })
 }
 
+fn detect_desktop(installed: &BTreeMap<String, InstalledPackage>) -> DesktopInfo {
+    let env = [
+        "XDG_CURRENT_DESKTOP",
+        "XDG_SESSION_DESKTOP",
+        "DESKTOP_SESSION",
+    ]
+    .iter()
+    .filter_map(|key| std::env::var(key).ok())
+    .collect::<Vec<_>>()
+    .join(":")
+    .to_ascii_lowercase();
+    let has = |name: &str| installed.contains_key(name);
+    let id = if env.contains("kde") || env.contains("plasma") {
+        "kde"
+    } else if env.contains("xfce") {
+        "xfce"
+    } else if env.contains("gnome") {
+        "gnome"
+    } else if env.contains("luna") {
+        "luna"
+    } else if has("luna") {
+        "luna"
+    } else if has("kde-plasma") || has("plasma-workspace") {
+        "kde"
+    } else if has("xfce4") || has("xfce4-session") {
+        "xfce"
+    } else if has("gnome-shell") {
+        "gnome"
+    } else {
+        "unknown"
+    };
+    let name = match id {
+        "luna" => "Luna",
+        "kde" => "KDE Plasma",
+        "xfce" => "Xfce",
+        "gnome" => "GNOME",
+        _ => "Unknown",
+    };
+    DesktopInfo {
+        id: id.to_owned(),
+        name: name.to_owned(),
+    }
+}
+
+/// Login i imię bieżącego użytkownika z `/etc/passwd` (GECOS).
+fn current_user() -> Option<(String, String)> {
+    let user = std::env::var("USER")
+        .or_else(|_| std::env::var("LOGNAME"))
+        .ok()
+        .filter(|value| !value.trim().is_empty())?;
+    let mut login: String = user
+        .trim()
+        .to_ascii_lowercase()
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || ch == '_' || ch == '-' {
+                ch
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    while login.starts_with('-') {
+        login.remove(0);
+    }
+    if login.is_empty() || !login.as_bytes()[0].is_ascii_alphabetic() && login.as_bytes()[0] != b'_'
+    {
+        login = format!("user-{login}");
+    }
+    let full_name = std::fs::read_to_string("/etc/passwd")
+        .ok()
+        .and_then(|text| {
+            text.lines().find_map(|line| {
+                let fields: Vec<&str> = line.split(':').collect();
+                if fields.len() >= 5 && fields[0] == user {
+                    Some(fields[4].split(',').next().unwrap_or("").trim().to_owned())
+                } else {
+                    None
+                }
+            })
+        })
+        .unwrap_or_default();
+    Some((login, full_name))
+}
+
 fn read_locale() -> String {
     if let Ok(text) = std::fs::read_to_string("/etc/locale.conf") {
         for line in text.lines() {
@@ -744,9 +858,10 @@ pub fn load_repositories() -> Vec<Repository> {
     urls.dedup();
 
     let mut repos = Vec::new();
+    let trusted = trusted_fingerprints();
     for (index, url) in urls.into_iter().enumerate() {
-        if url == "https://repo.paganlinux.eu/stable" {
-            repos.push(Repository::pagan());
+        let mut repo = if url == "https://repo.paganlinux.eu/stable" {
+            Repository::pagan()
         } else {
             let id = format!("repo{}", index + 1);
             let name = url
@@ -755,13 +870,35 @@ pub fn load_repositories() -> Vec<Repository> {
                 .next()
                 .unwrap_or(&id)
                 .to_owned();
-            repos.push(Repository::custom(id, name, url));
+            Repository::custom(id, name, url.clone())
+        };
+        if let Some(fingerprint) = trusted.get(repo.url.trim_end_matches('/')) {
+            repo.fingerprint = fingerprint.clone();
         }
+        repos.push(repo);
     }
     if repos.is_empty() {
         repos.push(Repository::pagan());
     }
     repos
+}
+
+/// Fingerprinty zaufane przez systemowy PAG (`/etc/pag/trusted.json`).
+fn trusted_fingerprints() -> BTreeMap<String, String> {
+    let mut map = BTreeMap::new();
+    let Ok(text) = std::fs::read_to_string("/etc/pag/trusted.json") else {
+        return map;
+    };
+    let Ok(entries) = serde_json::from_str::<BTreeMap<String, String>>(&text) else {
+        return map;
+    };
+    for (url, fingerprint) in entries {
+        let fingerprint = fingerprint.trim().to_ascii_uppercase();
+        if fingerprint.len() == 40 || fingerprint.len() == 64 {
+            map.insert(url.trim_end_matches('/').to_owned(), fingerprint);
+        }
+    }
+    map
 }
 
 fn parse_repo_lines(text: &str) -> Vec<String> {

@@ -29,23 +29,23 @@ use crate::state::{self, Prefs};
 use crate::users::{initials, User};
 
 /// Szerokość karty logowania (jak w makiecie — wąska, lekka karta).
-const CARD_W: f64 = 380.0;
+const CARD_W: f64 = 420.0;
 /// Odstęp poziomy wewnątrz karty.
-const CARD_PAD: f64 = 26.0;
+const CARD_PAD: f64 = 30.0;
 /// Promień karty — `theme.radius.large` + 4 px.
-const CARD_RADIUS: f64 = 16.0;
+const CARD_RADIUS: f64 = 20.0;
 /// Wysokość przycisku logowania.
-const LOGIN_H: f64 = 42.0;
+const LOGIN_H: f64 = 44.0;
 /// Wysokość stopki karty (Opcje systemu / Sesja / Wyłącz).
 const FOOTER_H: f64 = 24.0;
 /// Wysokość linii komunikatu (rezerwacja, żeby układ nie skakał).
-const MESSAGE_H: f64 = 18.0;
+const MESSAGE_H: f64 = 20.0;
 /// Średnica awatara (normalna / kompaktowa).
-const AVATAR_NORMAL: f64 = 90.0;
-const AVATAR_COMPACT: f64 = 76.0;
+const AVATAR_NORMAL: f64 = 104.0;
+const AVATAR_COMPACT: f64 = 84.0;
 /// Kafelek konta w trybie „Inne konto”.
-const USER_CHIP: f64 = 40.0;
-const USER_CHIP_COMPACT: f64 = 36.0;
+const USER_CHIP: f64 = 44.0;
+const USER_CHIP_COMPACT: f64 = 40.0;
 /// Domyślna tapeta greetera instalowana przez pakiet (`luna-greeter`).
 const DEFAULT_WALLPAPER: &str = "/usr/share/wallpapers/luna/luna-desktop.png";
 
@@ -234,7 +234,7 @@ impl GreeterApp {
         let show_username = first.trim().is_empty();
         let mut username = Entry::new(tr("Username"));
         username.set_text(first);
-        let password = PasswordEntry::new(tr("Password"));
+        let password = PasswordEntry::new("");
         let mut app = Self {
             users,
             avatars,
@@ -557,8 +557,15 @@ impl GreeterApp {
                 self.phase = Phase::Starting;
                 self.set_message(tr("Starting session…"), MessageKind::Info);
                 if let (Some(worker), Some(session)) = (&self.worker, self.current_session()) {
+                    // greetd ma w `PATH` `/usr/local/bin` przed `~/.local/bin`.
+                    // Wskazujemy jawnie skrypt sesji użytkownika, żeby działały
+                    // jego aktualizacje (install.sh --user), a nie stara kopia.
+                    let cmd = crate::sessions::resolve_session_command(
+                        self.username.text().trim(),
+                        &session.command,
+                    );
                     worker.send(Command::Start {
-                        cmd: session.command.clone(),
+                        cmd,
                         env: session.env(),
                     });
                 }
@@ -1071,6 +1078,8 @@ pub struct Layout {
     pub user_rects: Vec<Rect>,
     pub username_label: Point,
     pub username: Rect,
+    /// Etykieta nad polem hasła.
+    pub password_label: Point,
     pub password: Rect,
     pub login: Rect,
     pub message: Rect,
@@ -1122,20 +1131,20 @@ pub fn layout(
     show_username: bool,
 ) -> Layout {
     let compact = size.height < 760.0 || size.width < 520.0;
-    let pad = if compact { 22.0 } else { CARD_PAD };
+    let pad = if compact { 24.0 } else { CARD_PAD };
     let avatar_sz = if compact {
         AVATAR_COMPACT
     } else {
         AVATAR_NORMAL
     };
     let name_h = theme.typography.title.line_height;
-    let label_h = theme.typography.caption.line_height;
+    let label_h = theme.typography.body.line_height;
     let entry_h = theme
         .metrics
         .entry
         .height
-        .max(if compact { 38.0 } else { 42.0 });
-    let button_h = if compact { 40.0 } else { LOGIN_H };
+        .max(if compact { 42.0 } else { 46.0 });
+    let button_h = if compact { 42.0 } else { LOGIN_H };
     let chip = if compact {
         USER_CHIP_COMPACT
     } else {
@@ -1173,12 +1182,14 @@ pub fn layout(
 
     let card_h = pad
         + avatar_sz
-        + 14.0
+        + 16.0
         + name_h
-        + 8.0
+        + 10.0
         + username_block
         + chips_h
         + 14.0
+        + label_h
+        + 6.0
         + entry_h
         + 12.0
         + button_h
@@ -1199,9 +1210,9 @@ pub fn layout(
     let mut y = card.y() + pad;
 
     let avatar = Rect::from_xywh(cx - avatar_sz / 2.0, y, avatar_sz, avatar_sz);
-    y += avatar_sz + 14.0;
+    y += avatar_sz + 16.0;
     let greeting = Point::new(cx, y + name_h / 2.0);
-    y += name_h + 8.0;
+    y += name_h + 10.0;
 
     let account_link;
     let mut username_label = Point::new(0.0, 0.0);
@@ -1242,6 +1253,8 @@ pub fn layout(
         y += 12.0;
     }
 
+    let password_label = Point::new(inner_x, y + label_h / 2.0);
+    y += label_h + 6.0;
     let password = Rect::from_xywh(inner_x, y, inner_w, entry_h);
     y += entry_h + 12.0;
     let login = Rect::from_xywh(inner_x, y, inner_w, button_h);
@@ -1265,6 +1278,7 @@ pub fn layout(
         user_rects,
         username_label,
         username,
+        password_label,
         password,
         login,
         message,
@@ -1412,10 +1426,16 @@ fn paint_top_bar(
     let logo_y = if compact { 14.0 } else { 18.0 };
     let logo = Rect::from_xywh(margin, logo_y, logo_sz, logo_sz);
     paint_icon_themed(ctx, IconName::Moon, logo, white, IconTheme::Monochrome);
+    let hostname = app.hostname.trim();
+    let label = if hostname.is_empty() {
+        "Luna"
+    } else {
+        hostname
+    };
     ctx.label_left(
         logo.right() + 10.0,
         logo.center().y,
-        "luna-greeter",
+        label,
         if compact { 14.0 } else { 15.0 },
         weight::MEDIUM,
         white,
@@ -1428,7 +1448,7 @@ fn paint_top_bar(
             icons_left - 14.0,
             logo.center().y,
             &text,
-            if compact { 11.0 } else { 12.0 },
+            if compact { 12.0 } else { 13.0 },
             weight::NORMAL,
             dim,
         );
@@ -1469,25 +1489,27 @@ fn paint_main_avatar(
 ) {
     let theme = *ctx.theme;
     let radius = rect.width().min(rect.height()) / 2.0;
+    // Soft accent halo behind the avatar.
     ctx.scene.fill_circle(
         rect.center(),
-        radius + 8.0,
-        theme.colors.accent.scale_alpha(0.08),
+        radius + 10.0,
+        theme.colors.accent.scale_alpha(0.10),
     );
+    // Always clip to a circle: profile pictures must never show square corners.
+    ctx.scene.push_clip_rounded(rect, radius);
     if let Some(image) = image {
-        ctx.scene.push_clip_rounded(rect, radius);
         let mut picture = Picture::with_image(image.clone());
         picture.set_fit(ContentFit::Cover);
         picture.paint(ctx, rect);
-        ctx.scene.pop_clip();
     } else {
         Avatar::new(initials).paint(ctx, rect);
     }
+    ctx.scene.pop_clip();
     ctx.scene.stroke_circle(
         rect.center(),
         radius + 1.0,
-        1.5,
-        Color::WHITE.scale_alpha(0.28),
+        2.0,
+        theme.colors.accent.scale_alpha(0.55),
     );
 }
 
@@ -1500,18 +1522,21 @@ fn paint_chip_avatar(
 ) {
     let theme = *ctx.theme;
     let radius = rect.width().min(rect.height()) / 2.0;
+    ctx.scene.push_clip_rounded(rect, radius);
     if let Some(image) = image {
-        ctx.scene.push_clip_rounded(rect, radius);
         let mut picture = Picture::with_image(image.clone());
         picture.set_fit(ContentFit::Cover);
         picture.paint(ctx, rect);
-        ctx.scene.pop_clip();
     } else {
         Avatar::new(initials).paint(ctx, rect);
     }
+    ctx.scene.pop_clip();
     if selected {
         ctx.scene
             .stroke_circle(rect.center(), radius + 2.0, 2.0, theme.colors.accent);
+    } else {
+        ctx.scene
+            .stroke_circle(rect.center(), radius, 1.0, theme.colors.border);
     }
 }
 
@@ -1544,14 +1569,22 @@ fn paint_login_card(
             lay.username_label.x,
             lay.username_label.y,
             &tr("Username"),
-            theme.typography.caption.size,
+            theme.typography.body.size,
             weight::BOLD,
-            theme.colors.dim_text,
+            theme.colors.text,
         );
         app.username.paint(ctx, lay.username);
         paint_user_chips(ctx, lay, theme, app, compact);
     }
 
+    ctx.label_left(
+        lay.password_label.x,
+        lay.password_label.y,
+        &tr("Password"),
+        theme.typography.body.size,
+        weight::BOLD,
+        theme.colors.text,
+    );
     app.password.paint(ctx, lay.password);
 
     let mut button = Button::new(app.login_label()).variant(ButtonVariant::Suggested);
@@ -1574,7 +1607,7 @@ fn paint_account_link(ctx: &mut PaintCtx, lay: &Layout, theme: &Theme, app: &Gre
     let color = if app.hover_account {
         theme.colors.accent
     } else {
-        theme.colors.dim_text
+        theme.colors.accent.scale_alpha(0.88)
     };
     if app.hover_account {
         ctx.scene
@@ -1584,7 +1617,7 @@ fn paint_account_link(ctx: &mut PaintCtx, lay: &Layout, theme: &Theme, app: &Gre
         lay.account_link.center().x,
         lay.account_link.center().y,
         &label,
-        theme.typography.caption.size,
+        theme.typography.body.size,
         weight::MEDIUM,
         color,
     );
@@ -1604,7 +1637,7 @@ fn paint_user_chips(
         lay.users_label.x,
         lay.users_label.y,
         &tr("Select an account"),
-        theme.typography.caption.size,
+        theme.typography.body.size,
         weight::BOLD,
         theme.colors.dim_text,
     );
@@ -1665,17 +1698,28 @@ fn paint_message(ctx: &mut PaintCtx, lay: &Layout, theme: &Theme, app: &GreeterA
         MessageKind::Error => theme.colors.error,
         MessageKind::Success => theme.colors.success,
     };
+    // Errors and confirmations get a soft tinted pill; plain info stays airy.
+    if !matches!(message.kind, MessageKind::Info) {
+        let pill = Rect::from_xywh(
+            lay.message.x() - 8.0,
+            lay.message.y() - 3.0,
+            lay.message.width() + 16.0,
+            lay.message.height() + 6.0,
+        );
+        ctx.scene
+            .fill_rounded_rect(pill, theme.radius.small, color.scale_alpha(0.12));
+    }
     let text = ellipsize(
         &message.text,
         lay.message.width(),
-        theme.typography.caption.size,
+        theme.typography.body.size,
         ctx.text,
     );
     ctx.label_center(
         lay.message.center().x,
         lay.message.center().y,
         &text,
-        theme.typography.caption.size,
+        theme.typography.body.size,
         weight::MEDIUM,
         color,
     );
@@ -1693,7 +1737,10 @@ fn paint_footer(ctx: &mut PaintCtx, lay: &Layout, theme: &Theme, app: &GreeterAp
         theme,
     );
 
-    let session = tr("Session");
+    let session = app
+        .current_session()
+        .map(|session| session.name.clone())
+        .unwrap_or_else(|| tr("Session"));
     let session = ellipsize(
         &session,
         lay.footer_session.width() - 18.0,
@@ -1930,7 +1977,7 @@ fn paint_back_button(ctx: &mut PaintCtx, rect: Rect, theme: &Theme, hovered: boo
 }
 
 fn paint_card_shell(ctx: &mut PaintCtx, card: &Rect, theme: &Theme) {
-    for (dy, spread, alpha) in [(12.0, 8.0, 0.10), (5.0, 3.0, 0.12)] {
+    for (dy, spread, alpha) in [(16.0, 10.0, 0.12), (6.0, 4.0, 0.14)] {
         let shadow = Rect::from_xywh(
             card.x() - spread,
             card.y() + dy - spread,

@@ -1,0 +1,17 @@
+[Desktop Entry]
+Type=Application
+Name=Packages
+Name[pl]=Paczki
+Name[de]=Pakete
+Comment=Run deb, rpm, Arch, AppImage and pag packages without installing them (EXE/MSI via Wine)
+Comment[pl]=Uruchamiaj paczki deb, rpm, Arch, AppImage i pag bez instalowania ich w systemie (EXE/MSI przez Wine)
+Comment[de]=Deb-, RPM-, Arch-, AppImage- und pag-Pakete ohne Systeminstallation ausführen (EXE/MSI über Wine)
+Exec=luna-package-gui %f
+TryExec=luna-package-gui
+Icon=package-x-generic
+Terminal=false
+Categories=System;PackageManager;Utility;
+MimeType=application/vnd.debian.binary-package;application/x-rpm;application/vnd.appimage;application/x-iso9660-appimage;application/x-appimage;application/x-pagan-package;application/x-arch-package;application/x-msdownload;application/vnd.microsoft.portable-executable;application/x-msi;
+Keywords=package;deb;rpm;arch;appimage;pag;flatpak;
+Keywords[pl]=paczka;pakiet;deb;rpm;arch;appimage;pag;
+Keywords[de]=Paket;deb;rpm;arch;appimage;pag;

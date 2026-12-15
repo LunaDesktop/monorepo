@@ -31,6 +31,15 @@ impl OutputMode {
             Some((size, refresh)) => (size, refresh.trim_end_matches("Hz").parse::<u16>().ok()?),
             None => (text, 0),
         };
+        // Starsze migawki zapisywały odświeżanie w mHz (np. `@59939`);
+        // normalizujemy do Hz, żeby picker i `displays.conf` były spójne.
+        //
+        // Older snapshots used millihertz; normalise to Hz.
+        let refresh = if refresh > 1000 {
+            (f64::from(refresh) / 1000.0).round() as u16
+        } else {
+            refresh
+        };
         let (width, height) = size.split_once(['x', 'X'])?;
         Some(Self {
             width: width.trim().parse().ok()?,
@@ -69,13 +78,17 @@ impl OutputMode {
     }
 }
 
-/// Preferencje jednego złącza: tryb i pozycja w układzie.
+/// Preferencje jednego złącza: tryb, pozycja w układzie i skala interfejsu.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct OutputPreference {
     /// Zapisany tryb (`None` = automatyczny/natywny).
     pub mode: Option<OutputMode>,
     /// Pozycja logiczna (lewy górny róg) w globalnej przestrzeni układu.
     pub position: Option<(i32, i32)>,
+    /// Skala interfejsu w procentach (100 = 1.0); `None` = 100%.
+    ///
+    /// Procent (a nie `f64`) trzyma `Eq` i pokrywa się z wyborem w Ustawieniach.
+    pub scale: Option<u16>,
 }
 
 /// Preferencje wyświetlaczy (wszystkie pola opcjonalne).
@@ -140,6 +153,25 @@ impl DisplaySettings {
         self.outputs.entry(output.to_owned()).or_default().position = position;
     }
 
+    /// Skala zapisana dla złącza w procentach (100 = 1.0).
+    pub fn scale_percent_for(&self, output: &str) -> Option<u16> {
+        self.outputs
+            .get(output)
+            .and_then(|preference| preference.scale)
+    }
+
+    /// Skala zapisana dla złącza jako mnożnik (1.0 = 100%).
+    pub fn scale_for(&self, output: &str) -> Option<f64> {
+        self.scale_percent_for(output)
+            .map(|percent| f64::from(percent) / 100.0)
+    }
+
+    /// Zapisuje skalę w procentach (`None` = 100%, wartość obcinana do 50–400%).
+    pub fn set_scale_percent(&mut self, output: &str, percent: Option<u16>) {
+        self.outputs.entry(output.to_owned()).or_default().scale =
+            percent.map(|value| value.clamp(50, 400));
+    }
+
     /// Złącza z jawną preferencją (także „auto”).
     pub fn outputs(&self) -> impl Iterator<Item = (&str, OutputPreference)> {
         self.outputs
@@ -196,6 +228,12 @@ impl DisplaySettings {
                         .or_default()
                         .position = Some(position);
                 }
+                "scale" => {
+                    let Some(percent) = parse_scale(value) else {
+                        continue;
+                    };
+                    settings.outputs.entry(name.to_owned()).or_default().scale = Some(percent);
+                }
                 _ => {}
             }
         }
@@ -207,6 +245,17 @@ impl DisplaySettings {
 fn parse_position(value: &str) -> Option<(i32, i32)> {
     let (x, y) = value.split_once(',')?;
     Some((x.trim().parse().ok()?, y.trim().parse().ok()?))
+}
+
+/// Czyta skalę: `1.25` (mnożnik) albo `125` (procent). Zakres 50–400%.
+fn parse_scale(value: &str) -> Option<u16> {
+    let value: f64 = value.trim().trim_end_matches('%').parse().ok()?;
+    if !value.is_finite() || value <= 0.0 {
+        return None;
+    }
+    // Wartości poniżej 10 traktujemy jak mnożnik (1.25), resztę jak procent (125).
+    let percent = if value < 10.0 { value * 100.0 } else { value };
+    Some((percent.round() as u16).clamp(50, 400))
 }
 
 impl std::fmt::Display for DisplaySettings {
@@ -221,6 +270,9 @@ impl std::fmt::Display for DisplaySettings {
             writeln!(f, "output {name} mode = {mode}")?;
             if let Some((x, y)) = preference.position {
                 writeln!(f, "output {name} position = {x},{y}")?;
+            }
+            if let Some(percent) = preference.scale.filter(|percent| *percent != 100) {
+                writeln!(f, "output {name} scale = {percent}")?;
             }
         }
         Ok(())
@@ -247,6 +299,13 @@ mod tests {
         );
         assert!(OutputMode::parse("natywny").is_none());
         assert!(OutputMode::parse("1920x").is_none());
+        // Starsze migawki podawały mHz — normalizujemy do Hz.
+        //
+        // Older snapshots used millihertz; normalise to Hz.
+        assert_eq!(
+            OutputMode::parse("1920x1080@59939"),
+            Some(OutputMode::new(1920, 1080, 60))
+        );
         assert_eq!(
             OutputMode::new(1920, 1080, 60).config_value(),
             "1920x1080@60"
@@ -288,6 +347,39 @@ output eDP-1 position = nonsense
         let text = manual.to_string();
         assert!(text.contains("output X mode = 1920x1080@60"), "{text}");
         assert!(text.contains("output X position = 0,0"), "{text}");
+    }
+
+    #[test]
+    fn scale_parses_factor_and_percent() {
+        let text = "\
+output DP-1 scale = 1.25
+output HDMI-A-1 scale = 150
+output eDP-1 scale = nonsense
+output VGA-1 scale = 1000
+";
+        let settings = DisplaySettings::parse(text);
+        assert_eq!(settings.scale_percent_for("DP-1"), Some(125));
+        assert_eq!(settings.scale_for("DP-1"), Some(1.25));
+        assert_eq!(settings.scale_percent_for("HDMI-A-1"), Some(150));
+        assert_eq!(settings.scale_percent_for("eDP-1"), None);
+        // Poza zakresem obcinamy do 400%.
+        assert_eq!(settings.scale_percent_for("VGA-1"), Some(400));
+    }
+
+    #[test]
+    fn scale_round_trip_and_default_omitted() {
+        let mut settings = DisplaySettings::default();
+        settings.set_scale_percent("DP-1", Some(125));
+        let text = settings.to_string();
+        assert!(text.contains("output DP-1 scale = 125"), "{text}");
+        assert_eq!(DisplaySettings::parse(&text), settings);
+
+        // 100% to domyślne zachowanie — nie zaśmieca pliku.
+        settings.set_scale_percent("DP-1", Some(100));
+        assert!(
+            !settings.to_string().contains("scale ="),
+            "100% nie zapisujemy"
+        );
     }
 
     #[test]

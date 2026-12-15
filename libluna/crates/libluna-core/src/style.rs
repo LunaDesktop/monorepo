@@ -8,6 +8,7 @@
 //! podczas wdrażania.
 
 use crate::color::Color;
+use crate::window_settings::DecorationsStyle;
 
 /// Odstępy w pikselach logicznych (siateczka 3/6/12/18/24 — jak w GNOME).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -50,9 +51,9 @@ pub struct Radius {
 impl Radius {
     pub const fn standard() -> Self {
         Self {
-            small: 6.0,
-            medium: 9.0,
-            large: 12.0,
+            small: 8.0,
+            medium: 10.0,
+            large: 14.0,
             pill: 999.0,
         }
     }
@@ -215,12 +216,12 @@ impl ColorScheme {
     /// Wariant jasny (przybliżenie libadwaita light).
     pub const fn light() -> Self {
         Self {
-            window_bg: Color::from_rgba8(0xfa, 0xfa, 0xfa, 0xff),
+            window_bg: Color::from_rgba8(0xf6, 0xf6, 0xf6, 0xff),
             view_bg: Color::from_rgba8(0xff, 0xff, 0xff, 0xff),
             card_bg: Color::from_rgba8(0xff, 0xff, 0xff, 0xff),
-            headerbar_bg: Color::from_rgba8(0xf2, 0xf2, 0xf2, 0xff),
-            sidebar_bg: Color::from_rgba8(0xeb, 0xeb, 0xeb, 0xff),
-            text: Color::from_rgba8(0x2e, 0x2e, 0x2e, 0xff),
+            headerbar_bg: Color::from_rgba8(0xed, 0xed, 0xed, 0xff),
+            sidebar_bg: Color::from_rgba8(0xed, 0xed, 0xed, 0xff),
+            text: Color::from_rgba8(0x23, 0x23, 0x23, 0xff),
             dim_text: Color::rgba(0.0, 0.0, 0.0, 0.55),
             accent: Color::from_rgba8(0x35, 0x84, 0xe4, 0xff),
             accent_fg: Color::from_rgba8(0xff, 0xff, 0xff, 0xff),
@@ -235,11 +236,11 @@ impl ColorScheme {
     /// Wariant ciemny (przybliżenie libadwaita dark).
     pub const fn dark() -> Self {
         Self {
-            window_bg: Color::from_rgba8(0x24, 0x24, 0x24, 0xff),
-            view_bg: Color::from_rgba8(0x1e, 0x1e, 0x1e, 0xff),
-            card_bg: Color::from_rgba8(0x30, 0x30, 0x30, 0xff),
-            headerbar_bg: Color::from_rgba8(0x30, 0x30, 0x30, 0xff),
-            sidebar_bg: Color::from_rgba8(0x2b, 0x2b, 0x2b, 0xff),
+            window_bg: Color::from_rgba8(0x1e, 0x1e, 0x1e, 0xff),
+            view_bg: Color::from_rgba8(0x1a, 0x1a, 0x1a, 0xff),
+            card_bg: Color::from_rgba8(0x2a, 0x2a, 0x2a, 0xff),
+            headerbar_bg: Color::from_rgba8(0x25, 0x25, 0x25, 0xff),
+            sidebar_bg: Color::from_rgba8(0x25, 0x25, 0x25, 0xff),
             text: Color::from_rgba8(0xff, 0xff, 0xff, 0xff),
             dim_text: Color::rgba(1.0, 1.0, 1.0, 0.55),
             accent: Color::from_rgba8(0x35, 0x84, 0xe4, 0xff),
@@ -682,9 +683,9 @@ impl Metrics {
     pub const fn standard() -> Self {
         Self {
             headerbar: HeaderBarMetrics {
-                height: 38.0,
+                height: 40.0,
                 control: 30.0,
-                control_gap: 2.0,
+                control_gap: 4.0,
             },
             button: ButtonMetrics {
                 height: 34.0,
@@ -926,6 +927,9 @@ pub struct Theme {
     pub appearance: Appearance,
     /// Animacje ograniczone ustawieniem dostępności (`reduce_motion`).
     pub reduce_motion: bool,
+    /// Wygląd przycisków okna opisany przez motyw (`.theme`: `decorations = …`).
+    /// Preferencja w `window.conf` może go nadpisać (patrz `DecorationsPreference`).
+    pub decorations: DecorationsStyle,
     /// Wygląd paska panelu opisany w stylu (`[panel]` w pliku `.theme`).
     pub panel: PanelTheme,
 }
@@ -956,6 +960,7 @@ impl Theme {
             syntax: SyntaxColors::light(),
             appearance: Appearance::Light,
             reduce_motion: false,
+            decorations: DecorationsStyle::Luna,
             panel: PanelTheme {
                 color: None,
                 round: None,
@@ -975,6 +980,7 @@ impl Theme {
             syntax: SyntaxColors::dark(),
             appearance: Appearance::Dark,
             reduce_motion: false,
+            decorations: DecorationsStyle::Luna,
             panel: PanelTheme {
                 color: None,
                 round: None,

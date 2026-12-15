@@ -23,6 +23,7 @@ pub mod config;
 pub mod model;
 pub mod notify;
 pub mod oplog;
+pub mod rollback;
 pub mod ui;
 pub mod worker;
 

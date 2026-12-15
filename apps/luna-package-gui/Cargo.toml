@@ -1,0 +1,31 @@
+[package]
+name = "luna-package-gui"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+rust-version = "1.80"
+authors = ["Patryk Szkudlarek / libLuna contributors"]
+description = "GUI dla luna-package: przeglądaj, instaluj i uruchamiaj paczki deb/rpm/Arch/AppImage/pag (libLuna, bez GTK)."
+
+[workspace]
+resolver = "2"
+
+[[bin]]
+name = "luna-package-gui"
+path = "src/main.rs"
+
+[dependencies]
+luna-package = { path = "../luna-package" }
+libluna = { path = "../../libluna/crates/libluna", version = "0.0.9" }
+
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.dev]
+opt-level = 1
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true

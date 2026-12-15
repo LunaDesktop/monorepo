@@ -8,6 +8,7 @@
 //! bez zgody systemu.
 
 use std::collections::HashMap;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -51,21 +52,51 @@ impl Avatars {
 
 /// Ścieżka ikony: najpierw `Icon=` z pliku użytkownika, potem `icons/<login>`.
 fn icon_path(base: &Path, user: &str) -> Option<PathBuf> {
-    let configured = std::fs::read_to_string(base.join("users").join(user))
-        .ok()
-        .and_then(|text| configured_icon(&text));
-    if let Some(path) = configured {
-        let path = if path.is_absolute() {
-            path
-        } else {
-            base.join(path)
-        };
-        if path.is_file() {
-            return Some(path);
-        }
+    if user.is_empty()
+        || !user
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+    {
+        return None;
     }
-    let fallback = base.join("icons").join(user);
-    fallback.is_file().then_some(fallback)
+    let base = std::fs::canonicalize(base).ok()?;
+    let base_meta = std::fs::metadata(&base).ok()?;
+    if !base_meta.is_dir() || base_meta.mode() & 0o022 != 0 {
+        return None;
+    }
+    let owner = base_meta.uid();
+    let config = base.join("users").join(user);
+    let configured = trusted_regular_file(&config, owner)
+        .filter(|path| {
+            path.metadata()
+                .is_ok_and(|metadata| metadata.len() <= 64 * 1024)
+        })
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .and_then(|text| configured_icon(&text));
+    let candidates = configured
+        .map(|path| {
+            if path.is_absolute() {
+                path
+            } else {
+                base.join(path)
+            }
+        })
+        .into_iter()
+        .chain(std::iter::once(base.join("icons").join(user)));
+    candidates
+        .filter_map(|path| trusted_regular_file(&path, owner))
+        .find(|path| path.starts_with(&base))
+}
+
+fn trusted_regular_file(path: &Path, owner: u32) -> Option<PathBuf> {
+    let metadata = std::fs::symlink_metadata(path).ok()?;
+    if !metadata.is_file() || metadata.uid() != owner || metadata.mode() & 0o022 != 0 {
+        return None;
+    }
+    let canonical = std::fs::canonicalize(path).ok()?;
+    let metadata = std::fs::metadata(&canonical).ok()?;
+    (metadata.is_file() && metadata.uid() == owner && metadata.mode() & 0o022 == 0)
+        .then_some(canonical)
 }
 
 fn configured_icon(text: &str) -> Option<PathBuf> {
@@ -159,6 +190,38 @@ mod tests {
         assert_eq!(avatars.get("student").map(|i| i.width), Some(4));
         assert!(avatars.get("nobody").is_none());
         let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn rejects_icons_outside_accounts_service() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let base = std::env::temp_dir().join(format!(
+            "luna-greeter-avatar-boundary-{}-{stamp}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(base.join("users")).unwrap();
+        std::fs::create_dir_all(base.join("icons")).unwrap();
+        let outside = base.with_extension("png");
+        std::fs::write(&outside, sample_png()).unwrap();
+        std::fs::write(
+            base.join("users/attacker"),
+            format!("[User]\nIcon={}\n", outside.display()),
+        )
+        .unwrap();
+        let avatars = Avatars::load_from(
+            &[User {
+                name: "attacker".to_owned(),
+                display: "Attacker".to_owned(),
+                uid: 1000,
+            }],
+            &base,
+        );
+        assert!(avatars.get("attacker").is_none());
+        let _ = std::fs::remove_dir_all(&base);
+        let _ = std::fs::remove_file(outside);
     }
 
     #[test]

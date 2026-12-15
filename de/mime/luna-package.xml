@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/x-arch-package">
+    <comment>Arch Linux package</comment>
+    <comment xml:lang="pl">Paczka Arch Linux</comment>
+    <comment xml:lang="de">Arch-Linux-Paket</comment>
+    <glob pattern="*.pkg.tar.zst"/>
+    <glob pattern="*.pkg.tar.xz"/>
+    <glob pattern="*.pkg.tar.gz"/>
+    <glob pattern="*.pkg.tar.bz2"/>
+    <glob pattern="*.pkg.tar"/>
+  </mime-type>
+</mime-info>

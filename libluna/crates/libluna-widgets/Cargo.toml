@@ -10,3 +10,5 @@ description = "Widgety libLuny (tryb immediate): ViewSwitcher, NavList i wspóln
 [dependencies]
 libluna-core.workspace = true
 libluna-render.workspace = true
+unicode-linebreak = "0.1"
+unicode-segmentation = "1"

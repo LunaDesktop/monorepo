@@ -57,6 +57,8 @@ przesuwanie/zmianę rozmiaru bez udziału klienta.
 | `zwlr_layer_shell_v1` v4 | panele, tło, OSD; region wejścia z alfy |
 | `zwp_linux_dmabuf_v1` v3 | bufory GPU klientów (`ARGB/XRGB/ABGR/XBGR8888`, modyfikatory EGL, **NV12/NV21/YUV420/YV12**) — tylko z `SELENE_GPU=1`/`LUNA_GPU=1`, import w `GpuRenderer` |
 | `zwlr_foreign_toplevel_manager_v1` v3 | pasek zadań: tytuł, stan, aktywacja, zamknięcie |
+| `zwlr_screencopy_v1` v3 | zrzuty i wideo ekranu dla `grim`, `wf-recorder`, OBS obok sesji: `wl_shm` `Xrgb8888`/`Argb8888`, całe wyjście lub region, `copy`/`copy_with_damage` |
+| **nagrywanie natywne** | `luna-control record [start\|stop\|toggle\|region\|output <nazwa>] [audio]` oraz `Super+Shift+R`; H.264 w MKV do `$XDG_VIDEOS_DIR` / `~/Videos`, audio opcjonalnie przez `pw-record`; postęp widoczny w kafelku REC menu zrzutów |
 | `ext_workspace_manager_v1` | przestrzenie robocze |
 | ekran blokady (`luna-lock`) | overlay + `keyboard_interactivity=exclusive`; jedna powierzchnia na wszystkie wyjścia |
 | `xwayland_shell_v1` + XWM | okna X11, `_NET_WM_STATE`, ramki, menu X11 |
@@ -78,16 +80,16 @@ przesuwanie/zmianę rozmiaru bez udziału klienta.
    dziś ogłaszamy v1, więc klienty nie dostają pełnej informacji o kafelkowaniu.
 2. **`buffer_scale` / `buffer_transform`** — pełne HiDPI (także ułamkowe) i obrót
    ekranu; `wp_fractional_scale_v1` już ogłasza skalę 1×.
-3. **`ext_session_lock` / screencopy** — standardowa blokada sesji i zrzuty ekranu
-   aplikacji; dziś `luna-lock` używa warstwy `overlay`.
+3. **`ext_session_lock`** — standardowa blokada sesji; dziś `luna-lock` używa
+   warstwy `overlay`. (`zwlr_screencopy_v1` jest już ogłoszony — patrz wyżej.)
 4. **`ext_idle_notify_v1`** — bezczynność zgłaszana klientom (przeglądarki, odtwarzacze).
 5. **`wp_presentation_time`** — znaczniki prezentacji klatki (gry, pomiary opóźnienia).
 6. **`zwp_xwayland_keyboard_grab_v1`** — grab klawiatury dla aplikacji X11
    (pełnoekranowe gry, maszyny wirtualne, zdalny pulpit).
 7. **`zwp_pointer_gestures_v1` / `zwp_tablet_manager_v2`** — gesty touchpada i tablety
    graficzne (wymaga wejścia wielodotykowego z backendu).
-8. **`zwlr_output_management_v1`, `zwlr_screencopy_v1`** — zmiana trybów i zrzuty
-   ekranu narzędziami trzecich stron (dziś: `luna-control`).
+8. **`zwlr_output_management_v1`** — zmiana trybów przez narzędzia trzecich
+   stron (dziś: `luna-control output-mode`).
 9. **X11: XDND i skalowanie `_XWAYLAND_GLOBAL_OUTPUT_SCALE`** — przeciąganie między
    X11 a Waylandem i HiDPI dla okien X11.
 10. **Kadrowanie `wp_viewport.set_source`** — destination już skaluje bufor; wycinek

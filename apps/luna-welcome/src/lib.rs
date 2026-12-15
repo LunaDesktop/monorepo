@@ -30,9 +30,7 @@ pub fn run_welcome() -> Result<(), Box<dyn Error>> {
     libluna_i18n::load_catalogs_from_dirs();
 
     let settings = ThemeSettings::load();
-    let system_dark = std::env::var("LUNA_SYSTEM_DARK")
-        .map(|value| !value.is_empty() && value != "0")
-        .unwrap_or(false);
+    let system_dark = libluna_core::system_dark();
 
     let mut app = App::new();
     let title = tr("Welcome to Luna");

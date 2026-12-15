@@ -1,8 +1,9 @@
 # Luna Media (`luna-media`)
 
-Przeglądarka obrazów, RAW-ów, filmów i PDF-ów środowiska Luna na libLunie — galeria
-z miniaturami, podgląd z zoomem i pokazem slajdów, odtwarzacz wideo z dźwiękiem
-oraz czytnik PDF ze zmianą stron i zaznaczaniem tekstu.
+Przeglądarka obrazów, RAW-ów, filmów, plików dźwiękowych i PDF-ów środowiska Luna
+na libLunie — galeria z miniaturami, podgląd z zoomem i pokazem slajdów,
+odtwarzacz wideo z dźwiękiem, odtwarzacz muzyki oraz czytnik PDF ze zmianą stron
+i zaznaczaniem tekstu.
 
 ```sh
 cargo run                       # galeria katalogu Obrazy (albo ostatniego)
@@ -17,7 +18,7 @@ cargo run -- ~/Obrazy           # otwiera galerię katalogu
 | RAW (CR2, CR3, NEF, ARW, DNG, ORF, RW2, RAF, PEF…) | osadzony podgląd JPEG + pełna demozajka `dcraw_emu` |
 | PDF | `pdfinfo` + `pdftocairo` / `pdftotext` (poppler) |
 | filmy (MP4, MKV, WebM…) | `ffmpeg` + `ffprobe` |
-| dźwięk | `pw-play` / `paplay` |
+| dźwięk (MP3, FLAC, OGG/Opus, WAV, M4A/AAC…) | `ffmpeg` + `pw-play` / `paplay` |
 
 Pełny opis funkcji, skrótów, architektury i ograniczeń:
 [`docs/media.md`](../../docs/media.md).

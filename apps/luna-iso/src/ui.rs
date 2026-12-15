@@ -4,9 +4,14 @@
 //! klikalne. Dzięki temu rysowanie i trafienia korzystają z tych samych danych.
 
 use libluna_core::style::weight;
-use libluna_core::{ButtonState, Event, KeyEvent, Point, PointerButton, Rect, Size, Theme};
+use libluna_core::{
+    ButtonState, Event, KeyEvent, Point, PointerButton, Rect, Size, Theme, WindowEvent,
+};
 use libluna_render::{Scene, TextEngine};
-use libluna_widgets::{Button, ButtonVariant, CheckButton, PaintCtx};
+use libluna_widgets::{
+    Button, ButtonVariant, CheckButton, ControlsSide, Entry, HeaderBar, PaintCtx, TitleAlign,
+    WindowControl,
+};
 
 use crate::app::{field_label, field_order, App, Step};
 use crate::model::Field;
@@ -32,6 +37,9 @@ pub enum Hit {
     Entry(Field),
     Search,
     Package(usize),
+    SystemPackage(usize),
+    Desktop(u8),
+    Authorize,
     RepoInclude(usize),
     RepoRemove(usize),
     AddRepo,
@@ -86,6 +94,14 @@ pub enum Block {
         installed: bool,
         rect: Rect,
     },
+    SystemPackage {
+        index: usize,
+        name: String,
+        meta: String,
+        excluded: bool,
+        critical: Option<String>,
+        rect: Rect,
+    },
     Repo {
         index: usize,
         name: String,
@@ -130,6 +146,9 @@ impl Layout {
                 Block::Package { index, rect, .. } if rect.contains(p) => {
                     Some(Hit::Package(*index))
                 }
+                Block::SystemPackage { index, rect, .. } if rect.contains(p) => {
+                    Some(Hit::SystemPackage(*index))
+                }
                 Block::Repo {
                     index,
                     row,
@@ -165,6 +184,8 @@ struct Builder<'a> {
     blocks: Vec<Block>,
     theme: &'a Theme,
     text: &'a TextEngine,
+    /// Test/scroll: buduj też bloki poza widocznym obszarem.
+    include_hidden: bool,
 }
 
 impl<'a> Builder<'a> {
@@ -178,11 +199,12 @@ impl<'a> Builder<'a> {
             blocks: Vec::new(),
             theme,
             text,
+            include_hidden: false,
         }
     }
 
     fn visible(&self, y: f64, height: f64) -> bool {
-        y + height >= self.top - 4.0 && y <= self.bottom + 4.0
+        self.include_hidden || (y + height >= self.top - 4.0 && y <= self.bottom + 4.0)
     }
 
     fn gap(&mut self, value: f64) {
@@ -315,6 +337,47 @@ impl<'a> Builder<'a> {
     }
 
     #[allow(clippy::too_many_arguments)]
+    fn system_tile(
+        &mut self,
+        position: usize,
+        index: usize,
+        name: String,
+        meta: String,
+        excluded: bool,
+        critical: Option<String>,
+    ) {
+        const TILE_H: f64 = 72.0;
+        let gap = self.theme.spacing.sm;
+        let width = ((self.width - gap) / 2.0).max(0.0);
+        let column = position % 2;
+        let rect = Rect::from_xywh(
+            self.x + column as f64 * (width + gap),
+            self.y,
+            width,
+            TILE_H,
+        );
+        if self.visible(rect.y(), rect.height()) {
+            self.blocks.push(Block::SystemPackage {
+                index,
+                name,
+                meta,
+                excluded,
+                critical,
+                rect,
+            });
+        }
+        if column == 1 {
+            self.y += TILE_H + self.theme.spacing.xs;
+        }
+    }
+
+    fn finish_grid(&mut self, count: usize) {
+        if count % 2 == 1 {
+            self.y += 72.0 + self.theme.spacing.xs;
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn repo(&mut self, index: usize, name: String, url: String, builtin: bool, include: bool) {
         let height = 88.0;
         let row = Rect::from_xywh(self.x, self.y, self.width, height);
@@ -374,10 +437,28 @@ impl<'a> Builder<'a> {
     }
 }
 
+/// Pasek tytułu dla bieżącego kroku (tytuł + kontrolki okna).
+fn header_bar(app: &App) -> HeaderBar {
+    HeaderBar::new()
+        .title(t(app.step.title_key()))
+        .title_align(TitleAlign::Start)
+        .controls(ControlsSide::Right)
+}
+
+fn header_rect(size: Size, theme: &Theme) -> Rect {
+    Rect::from_xywh(0.0, 0.0, size.width, theme.metrics.headerbar.height)
+}
+
 /// Liczy układ dla bieżącego kroku i rozmiaru okna.
 pub fn layout(app: &App, size: Size, theme: &Theme, text: &TextEngine) -> Layout {
+    layout_with(app, size, theme, text, false)
+}
+
+/// Jak [`layout`], ale ze wszystkimi blokami (także poza ekranem). Używane do
+/// przewinięcia do aktywnego pola po Tab.
+fn layout_with(app: &App, size: Size, theme: &Theme, text: &TextEngine, all: bool) -> Layout {
     let area = Rect::from_xywh(0.0, 0.0, size.width, size.height);
-    let header_h = theme.typography.heading.line_height + theme.spacing.md * 2.0;
+    let header_h = header_rect(size, theme).height();
     let footer_h = theme.metrics.button.height + theme.spacing.md * 2.0;
     let content = Rect::from_xywh(
         PAD,
@@ -387,6 +468,7 @@ pub fn layout(app: &App, size: Size, theme: &Theme, text: &TextEngine) -> Layout
     );
     let offset = app.scroll;
     let mut build = Builder::new(content, offset, theme, text);
+    build.include_hidden = all;
 
     match app.step {
         Step::Base => base_layout(&mut build, app),
@@ -395,6 +477,7 @@ pub fn layout(app: &App, size: Size, theme: &Theme, text: &TextEngine) -> Layout
         Step::Packages => packages_layout(&mut build, app),
         Step::Style => style_layout(&mut build, app),
         Step::Build => build_layout(&mut build, app),
+        Step::Summary => summary_layout(&mut build, app),
         Step::Progress => progress_layout(&mut build, app),
         Step::Done => done_layout(&mut build, app),
     }
@@ -408,7 +491,40 @@ pub fn layout(app: &App, size: Size, theme: &Theme, text: &TextEngine) -> Layout
     }
 }
 
+fn auth_line(app: &App) -> (String, Tone) {
+    match &app.auth_state {
+        crate::backend::AuthState::Idle => (
+            t("Administrator rights: not requested").to_owned(),
+            Tone::Warn,
+        ),
+        crate::backend::AuthState::Pending => (
+            t("Waiting for the administrator password…").to_owned(),
+            Tone::Accent,
+        ),
+        crate::backend::AuthState::Granted => {
+            (t("Administrator rights: granted").to_owned(), Tone::Ok)
+        }
+        crate::backend::AuthState::Denied(error) => (
+            format!("{}: {error}", t("Administrator rights denied")),
+            Tone::Bad,
+        ),
+    }
+}
+
 fn base_layout(build: &mut Builder, app: &App) {
+    let (message, tone) = auth_line(app);
+    build.text(message, tone);
+    if !app.auth_state.is_granted() {
+        let width = build.button_width(&t("Grant administrator rights"));
+        build.button(
+            Hit::Authorize,
+            t("Grant administrator rights"),
+            width.max(260.0),
+            ButtonVariant::Suggested,
+            true,
+        );
+    }
+    build.divider();
     build.heading(t("Base system source"));
     build.text(app.facts.base_source.display().to_string(), Tone::Normal);
     if app.facts.live {
@@ -481,6 +597,10 @@ fn base_layout(build: &mut Builder, app: &App) {
 }
 
 fn identity_layout(build: &mut Builder, app: &App) {
+    build.caption(
+        t("Locale, timezone, keyboard and the live user were detected from this computer. You can change any of them."),
+        Tone::Dim,
+    );
     for field in field_order(Step::Identity) {
         build.entry(*field);
     }
@@ -527,7 +647,69 @@ fn repositories_layout(build: &mut Builder, app: &App) {
 fn packages_layout(build: &mut Builder, app: &App) {
     build.search();
     build.caption(app.selected_summary(), Tone::Accent);
-    build.gap(build.theme.spacing.xs);
+    build.caption(app.system_summary(), Tone::Dim);
+    build.gap(build.theme.spacing.sm);
+
+    build.heading(t("Packages from the current system"));
+    build.caption(
+        t("Uncheck packages you do not want in the image. Packages marked as required cannot be removed."),
+        Tone::Dim,
+    );
+    let system_count = app.system_filtered.len();
+    if system_count == 0 {
+        build.text(t("No package matches the search."), Tone::Dim);
+    } else {
+        for (position, index) in app.system_filtered.iter().enumerate() {
+            let Some(name) = app.system_list.get(*index) else {
+                continue;
+            };
+            let (version, size) = app
+                .facts
+                .installed
+                .get(name)
+                .map(|pkg| (pkg.version.clone(), pkg.size_bytes))
+                .unwrap_or_default();
+            let meta = format!("{version} · {}", crate::system::format_size(size));
+            let critical = crate::model::critical_reason(name)
+                .map(|reason| crate::translations::t(reason).to_owned());
+            build.system_tile(
+                position,
+                *index,
+                name.clone(),
+                meta,
+                app.excluded.contains(name),
+                critical,
+            );
+        }
+        build.finish_grid(system_count);
+    }
+
+    build.divider();
+    build.heading(t("Desktop environment"));
+    build.caption(
+        format!(
+            "{}: {} · {}: {}",
+            t("Detected on this computer"),
+            app.source_desktop_name(),
+            t("Selected for the image"),
+            app.desktop_label()
+        ),
+        Tone::Dim,
+    );
+    for (index, option) in crate::model::DESKTOP_OPTIONS.iter().enumerate() {
+        build.check(
+            Hit::Desktop(index as u8),
+            option.label,
+            app.plan.desktop_environment == option.id,
+        );
+    }
+
+    build.divider();
+    build.heading(t("Additional packages from repositories"));
+    build.caption(
+        t("The search field filters both lists. Selected packages are downloaded during the build."),
+        Tone::Dim,
+    );
     if app.filtered.is_empty() {
         build.text(t("No package matches the search."), Tone::Dim);
         return;
@@ -537,13 +719,6 @@ fn packages_layout(build: &mut Builder, app: &App) {
             continue;
         };
         let mut meta = format!("{} · {}", pkg.version, pkg.size_label());
-        if pkg.from_system {
-            meta.push_str(" · ");
-            meta.push_str(&t("system"));
-        } else if pkg.is_installed() {
-            meta.push_str(" · ");
-            meta.push_str(&t("installed"));
-        }
         if !pkg.depends.is_empty() {
             meta.push_str(&format!(" · deps: {}", pkg.depends.len()));
         }
@@ -558,11 +733,31 @@ fn packages_layout(build: &mut Builder, app: &App) {
 }
 
 fn style_layout(build: &mut Builder, app: &App) {
+    build.caption(
+        format!(
+            "{}: {} · {}: {}",
+            t("Detected desktop"),
+            app.source_desktop_name(),
+            t("Target"),
+            app.desktop_label()
+        ),
+        Tone::Accent,
+    );
     build.check(
         Hit::CloneStyle,
-        t("Clone the current Luna style"),
+        t("Clone the current desktop style"),
         app.plan.style.clone_current,
     );
+    if app.plan.style.clone_current {
+        build.caption(
+            format!(
+                "{}: {}",
+                t("Will clone configuration of"),
+                app.source_desktop_name()
+            ),
+            Tone::Dim,
+        );
+    }
     build.gap(build.theme.spacing.sm);
     build.caption(
         format!("{}: {}", t("Theme"), app.theme_label()),
@@ -647,7 +842,27 @@ fn build_layout(build: &mut Builder, app: &App) {
         app.plan.build.keep_existing_users,
     );
     build.divider();
-    build.heading(t("Summary"));
+    build.caption(
+        t("The next screen lists everything that will be downloaded, installed and removed."),
+        Tone::Dim,
+    );
+}
+
+fn summary_layout(build: &mut Builder, app: &App) {
+    let (message, tone) = auth_line(app);
+    build.text(message, tone);
+    if !app.auth_state.is_granted() {
+        let width = build.button_width(&t("Grant administrator rights"));
+        build.button(
+            Hit::Authorize,
+            t("Grant administrator rights"),
+            width.max(260.0),
+            ButtonVariant::Suggested,
+            true,
+        );
+    }
+    build.divider();
+    build.heading(t("Distribution"));
     build.text(
         format!("{}: {}", t("Distribution name"), app.plan.pretty_name()),
         Tone::Normal,
@@ -662,13 +877,125 @@ fn build_layout(build: &mut Builder, app: &App) {
         Tone::Normal,
     );
     build.text(
-        format!("{}: {}", t("Repositories"), app.plan.repositories.len()),
+        format!(
+            "{}: {} · {}: {}",
+            t("Locale"),
+            app.plan.identity.locale,
+            t("Timezone"),
+            app.plan.identity.timezone
+        ),
         Tone::Normal,
     );
     build.text(
-        format!("{}: {}", t("Packages"), app.selected.len()),
+        format!(
+            "{}: {} ({})",
+            t("Keyboard"),
+            app.plan.identity.keyboard_layout,
+            app.plan.identity.keyboard_model
+        ),
         Tone::Normal,
     );
+
+    build.divider();
+    build.heading(t("Base and desktop"));
+    build.text(
+        format!("{}: {}", t("Base system"), app.plan.base_source),
+        Tone::Normal,
+    );
+    build.text(
+        format!(
+            "{}: {} · {}: {}",
+            t("Desktop environment"),
+            app.desktop_label(),
+            t("Detected"),
+            app.source_desktop_name()
+        ),
+        Tone::Normal,
+    );
+
+    build.divider();
+    build.heading(t("Will be installed"));
+    let selected = app.plan.selected_packages();
+    build.text(
+        format!("{}: {}", t("Repositories"), app.plan.repositories.len()),
+        Tone::Normal,
+    );
+    if selected.is_empty() {
+        build.caption(t("No extra packages selected."), Tone::Dim);
+    } else {
+        build.caption(
+            format!(
+                "{} {} · {} {}",
+                selected.len(),
+                t("packages"),
+                t("at least"),
+                crate::system::format_size(app.selected_size())
+            ),
+            Tone::Accent,
+        );
+        for name in selected.iter().take(40) {
+            build.caption(
+                format!(
+                    "• {} ({})",
+                    name,
+                    crate::system::format_size(app.package_size(name))
+                ),
+                Tone::Normal,
+            );
+        }
+        if selected.len() > 40 {
+            build.caption(
+                format!("… +{} {}", selected.len() - 40, t("more")),
+                Tone::Dim,
+            );
+        }
+    }
+
+    build.divider();
+    build.heading(t("Will be removed from the base"));
+    let excluded = app.plan.excluded_packages();
+    if excluded.is_empty() {
+        build.caption(t("Nothing — the whole base system is kept."), Tone::Dim);
+    } else {
+        build.caption(
+            format!(
+                "{} {} · {} {}",
+                excluded.len(),
+                t("packages"),
+                t("frees about"),
+                crate::system::format_size(app.excluded_size())
+            ),
+            Tone::Warn,
+        );
+        for name in excluded.iter().take(60) {
+            build.caption(format!("• {name}"), Tone::Normal);
+        }
+        if excluded.len() > 60 {
+            build.caption(
+                format!("… +{} {}", excluded.len() - 60, t("more")),
+                Tone::Dim,
+            );
+        }
+    }
+
+    build.divider();
+    build.heading(t("Style"));
+    build.text(
+        format!(
+            "{}: {} · {}",
+            t("Clone current style"),
+            if app.plan.style.clone_current {
+                t("yes")
+            } else {
+                t("no")
+            },
+            app.source_desktop_name()
+        ),
+        Tone::Normal,
+    );
+
+    build.divider();
+    build.heading(t("Output"));
     build.text(
         format!("{}: {}", t("Output ISO"), app.plan.build.output),
         Tone::Normal,
@@ -677,6 +1004,17 @@ fn build_layout(build: &mut Builder, app: &App) {
         format!("{}: {}", t("Volume label"), app.plan.build.volume_label),
         Tone::Normal,
     );
+    build.text(
+        format!(
+            "{}: {} · {}: {}",
+            t("Compression"),
+            app.plan.build.compression_label(),
+            t("Work directory"),
+            app.plan.build.work_dir
+        ),
+        Tone::Normal,
+    );
+
     build.divider();
     let blocking = app.blocking_issues();
     let warnings = app.warnings();
@@ -726,6 +1064,10 @@ fn done_layout(build: &mut Builder, app: &App) {
         None => build.text(app.status.clone().unwrap_or_default(), Tone::Dim),
     }
     if success {
+        build.caption(
+            t("Write the ISO to a USB drive (for example with dd) and boot the computer from it. The live session starts the Luna installer."),
+            Tone::Dim,
+        );
         let width = build.button_width(&t("Open folder"));
         build.button(
             Hit::OpenFolder,
@@ -762,16 +1104,10 @@ pub fn paint(app: &App, scene: &mut Scene, size: Size, theme: &Theme, text: &Tex
         theme.colors.window_bg,
     );
 
-    let header_h = theme.typography.heading.line_height + theme.spacing.md * 2.0;
     let footer_h = theme.metrics.button.height + theme.spacing.md * 2.0;
-    let header = Rect::from_xywh(0.0, 0.0, size.width, header_h);
+    let header = header_rect(size, theme);
     let footer = Rect::from_xywh(0.0, size.height - footer_h, size.width, footer_h);
-    scene.fill_rect(header, theme.colors.headerbar_bg);
     scene.fill_rect(footer, theme.colors.headerbar_bg);
-    scene.fill_rect(
-        Rect::from_xywh(0.0, header_h - 1.0, size.width, 1.0),
-        theme.colors.border,
-    );
     scene.fill_rect(
         Rect::from_xywh(0.0, footer.y(), size.width, 1.0),
         theme.colors.border,
@@ -780,19 +1116,13 @@ pub fn paint(app: &App, scene: &mut Scene, size: Size, theme: &Theme, text: &Tex
     let layout = layout(app, size, theme, text);
     let mut ctx = PaintCtx::new(scene, theme, text);
 
-    // Nagłówek: tytuł kroku + wskaźnik.
-    let title = t(app.step.title_key());
-    ctx.label_left(
-        PAD,
-        header.center().y,
-        &title,
-        theme.typography.heading.size,
-        weight::BOLD,
-        theme.colors.text,
-    );
+    // Nagłówek: tytuł kroku, kontrolki okna i wskaźnik postępu.
+    let bar = header_bar(app);
+    bar.paint(&mut ctx, header, app.controls_hover);
+    let content = bar.controls_layout(header, theme).content;
     let step_text = format!("{} / {}", app.step.index() + 1, Step::ALL.len());
     ctx.label_right(
-        size.width - PAD,
+        content.right(),
         header.center().y,
         &step_text,
         theme.typography.caption.size,
@@ -961,6 +1291,59 @@ fn paint_block(ctx: &mut PaintCtx, app: &App, block: &Block) {
                 );
             }
         }
+        Block::SystemPackage {
+            name,
+            meta,
+            excluded,
+            critical,
+            rect,
+            ..
+        } => {
+            let bg = if critical.is_some() {
+                theme.colors.warning.scale_alpha(0.12)
+            } else if *excluded {
+                theme.colors.card_bg.scale_alpha(0.55)
+            } else {
+                theme.colors.card_bg
+            };
+            ctx.scene.fill_rounded_rect(*rect, theme.radius.small, bg);
+            let check_rect = Rect::from_xywh(rect.x() + 6.0, rect.center().y - 12.0, 26.0, 24.0);
+            let mut check = CheckButton::new("");
+            check.set_checked(!*excluded || critical.is_some());
+            check.paint(ctx, check_rect);
+            let text_x = rect.x() + 36.0;
+            let name_color = if *excluded {
+                theme.colors.dim_text
+            } else {
+                theme.colors.text
+            };
+            ctx.label_left(
+                text_x,
+                rect.y() + 18.0,
+                name,
+                theme.typography.body.size,
+                weight::MEDIUM,
+                name_color,
+            );
+            ctx.label_left(
+                text_x,
+                rect.y() + 40.0,
+                meta,
+                theme.typography.caption.size,
+                weight::NORMAL,
+                theme.colors.dim_text,
+            );
+            if let Some(reason) = critical {
+                ctx.label_left(
+                    text_x,
+                    rect.y() + 57.0,
+                    &format!("{}: {reason}", t("required")),
+                    theme.typography.caption.size,
+                    weight::NORMAL,
+                    theme.colors.warning,
+                );
+            }
+        }
         Block::Repo {
             name,
             url,
@@ -1078,12 +1461,33 @@ pub fn handle_events(
 ) {
     let layout = layout(app, size, theme, text);
     let (secondary, primary) = footer_buttons(app, size, theme, text);
+    let header = header_rect(size, theme);
+    let bar = header_bar(app);
+    let mut focus_changed = false;
     for event in events {
         match event {
+            Event::PointerMotion { position, .. } => {
+                app.controls_hover = bar.control_at(header, theme, *position);
+            }
+            Event::PointerLeave => {
+                app.controls_hover = None;
+            }
             Event::PointerButton(pointer)
                 if pointer.button == PointerButton::Left
                     && pointer.state == ButtonState::Pressed =>
             {
+                if let Some(control) = bar.control_at(header, theme, pointer.position) {
+                    match control {
+                        WindowControl::Minimize => app.pending_minimize = true,
+                        WindowControl::Maximize => app.pending_maximize = true,
+                        WindowControl::Close => app.pending_close = true,
+                    }
+                    continue;
+                }
+                if header.contains(pointer.position) {
+                    app.pending_move = true;
+                    continue;
+                }
                 let primary_enabled = match app.step {
                     Step::Progress | Step::Done => true,
                     _ => app.can_advance(),
@@ -1101,19 +1505,74 @@ pub fn handle_events(
                 }
                 if let Some(hit) = layout.hit_at(pointer.position) {
                     apply_hit(app, hit);
+                    if let Some(rect) = block_rect(&layout, hit) {
+                        let extend = pointer.modifiers.shift;
+                        match hit {
+                            Hit::Entry(_) => {
+                                if let Some(entry) = app.focused_entry_mut() {
+                                    entry.place_cursor(rect, theme, text, pointer.position, extend);
+                                }
+                            }
+                            Hit::Search => {
+                                app.package_search.place_cursor(
+                                    rect,
+                                    theme,
+                                    text,
+                                    pointer.position,
+                                    extend,
+                                );
+                            }
+                            _ => {}
+                        }
+                    }
                 }
             }
             Event::Scroll(scroll) => {
                 let max = layout.max_scroll();
                 app.scroll = (app.scroll + scroll.dy).clamp(0.0, max);
             }
-            Event::Key(key) if key.state == ButtonState::Pressed => handle_key(app, key),
+            Event::Key(key) if key.state == ButtonState::Pressed => {
+                let before = app.focus;
+                handle_key(app, key);
+                if app.focus != before {
+                    focus_changed = true;
+                }
+            }
             Event::Text(value) => handle_text(app, value),
+            Event::Paste(value) => handle_text(app, &value),
+            Event::Window(WindowEvent::CloseRequested) => app.pending_close = true,
             _ => {}
         }
     }
     let max = layout.max_scroll();
     app.scroll = app.scroll.clamp(0.0, max);
+    if focus_changed {
+        ensure_focus_visible(app, size, theme, text);
+    }
+}
+
+/// Przewija treść tak, aby aktywne pole (po Tab) było widoczne.
+fn ensure_focus_visible(app: &mut App, size: Size, theme: &Theme, text: &TextEngine) {
+    let Some(field) = app.focus else {
+        return;
+    };
+    let layout = layout_with(app, size, theme, text, true);
+    let Some(rect) = layout.blocks.iter().find_map(|block| match block {
+        Block::Entry {
+            field: candidate,
+            rect,
+        } if *candidate == field => Some(*rect),
+        _ => None,
+    }) else {
+        return;
+    };
+    let content = layout.content;
+    if rect.y() < content.y() {
+        app.scroll = (app.scroll - (content.y() - rect.y())).max(0.0);
+    } else if rect.bottom() > content.bottom() {
+        app.scroll += rect.bottom() - content.bottom();
+    }
+    app.scroll = app.scroll.clamp(0.0, layout.max_scroll());
 }
 
 fn apply_hit(app: &mut App, hit: Hit) {
@@ -1129,6 +1588,13 @@ fn apply_hit(app: &mut App, hit: Hit) {
             app.focus = None;
         }
         Hit::Package(index) => app.toggle_package(index),
+        Hit::SystemPackage(index) => app.toggle_system_package(index),
+        Hit::Desktop(index) => {
+            if let Some(option) = crate::model::DESKTOP_OPTIONS.get(index as usize) {
+                app.set_desktop(option.id);
+            }
+        }
+        Hit::Authorize => app.request_admin(),
         Hit::RepoInclude(index) => {
             if let Some(repo) = app.plan.repositories.get_mut(index) {
                 repo.include_in_system = !repo.include_in_system;
@@ -1159,40 +1625,112 @@ fn apply_hit(app: &mut App, hit: Hit) {
             }
         }
         Hit::Retry => {
-            app.step = Step::Build;
+            app.step = Step::Summary;
             app.result = None;
             app.status = None;
             app.last_error = None;
             app.scroll = 0.0;
+            app.auth = None;
+            app.auth_state = crate::backend::AuthState::Idle;
+            app.request_admin();
         }
     }
     app.sync_from_entries();
 }
 
+/// Prostokąt bloku odpowiadający trafieniu (do ustawienia kursora w polu).
+fn block_rect(layout: &Layout, hit: Hit) -> Option<Rect> {
+    layout.blocks.iter().find_map(|block| match (hit, block) {
+        (
+            Hit::Entry(field),
+            Block::Entry {
+                field: candidate,
+                rect,
+            },
+        ) if field == *candidate => Some(*rect),
+        (Hit::Search, Block::Search { rect }) => Some(*rect),
+        _ => None,
+    })
+}
+
 fn handle_text(app: &mut App, value: &str) {
+    if value.is_empty() {
+        return;
+    }
     if app.search_focused {
         app.package_search.insert_str(value);
         app.refresh_filtered();
         return;
     }
-    if let Some(entry) = app.focused_entry_mut() {
-        entry.insert_str(value);
-        let field = app.focus;
-        if !matches!(field, Some(Field::RepoUrl) | Some(Field::RepoName)) {
+    if app.focus.is_some() {
+        let is_repo = matches!(app.focus, Some(Field::RepoUrl) | Some(Field::RepoName));
+        if let Some(entry) = app.focused_entry_mut() {
+            entry.insert_str(value);
+        }
+        if !is_repo {
             app.sync_from_entries();
         }
     }
 }
 
+/// Wstawia znak/obsługuje edycję w aktywnym polu. LibLuna dostarcza zwykłe
+/// znaki w `KeyEvent.text` (a `Event::Text` tylko dla IME/wklejania).
+fn text_key(entry: &mut Entry, key: &KeyEvent) -> bool {
+    if key.modifiers.ctrl {
+        if key.keysym == 0x61 {
+            entry.select_all();
+            return true;
+        }
+        return false;
+    }
+    if let Some(text) = &key.text {
+        if !text.is_empty() && !text.chars().all(char::is_control) {
+            entry.insert_str(text);
+            return true;
+        }
+    }
+    if (0x20..=0x7e).contains(&key.keysym) {
+        if let Some(ch) = char::from_u32(key.keysym) {
+            entry.insert_char(ch);
+            return true;
+        }
+    }
+    match key.keysym {
+        0xff08 => entry.backspace(),
+        0xffff => entry.delete_forward(),
+        0xff51 => entry.move_left(),
+        0xff53 => entry.move_right(),
+        0xff50 => entry.home(),
+        0xff57 => entry.end(),
+        _ => return false,
+    }
+    true
+}
+
+fn edit_key(app: &mut App, key: &KeyEvent) -> bool {
+    if app.search_focused {
+        let changed = text_key(&mut app.package_search, key);
+        if changed {
+            app.refresh_filtered();
+        }
+        return changed;
+    }
+    let is_repo = matches!(app.focus, Some(Field::RepoUrl) | Some(Field::RepoName));
+    let changed = app
+        .focused_entry_mut()
+        .map(|entry| text_key(entry, key))
+        .unwrap_or(false);
+    if changed && !is_repo {
+        app.sync_from_entries();
+    }
+    changed
+}
+
 fn handle_key(app: &mut App, key: &KeyEvent) {
-    const KEY_BACKSPACE: u32 = 0xff08;
     const KEY_TAB: u32 = 0xff09;
     const KEY_RETURN: u32 = 0xff0d;
     const KEY_KP_ENTER: u32 = 0xff8d;
     const KEY_ESCAPE: u32 = 0xff1b;
-    const KEY_DELETE: u32 = 0xffff;
-    const KEY_LEFT: u32 = 0xff51;
-    const KEY_RIGHT: u32 = 0xff53;
 
     match key.keysym {
         KEY_TAB => {
@@ -1207,39 +1745,9 @@ fn handle_key(app: &mut App, key: &KeyEvent) {
             app.focus = None;
             app.search_focused = false;
         }
-        KEY_BACKSPACE => {
-            if app.search_focused {
-                app.package_search.backspace();
-                app.refresh_filtered();
-            } else if let Some(entry) = app.focused_entry_mut() {
-                entry.backspace();
-                if !matches!(app.focus, Some(Field::RepoUrl) | Some(Field::RepoName)) {
-                    app.sync_from_entries();
-                }
-            }
+        _ => {
+            edit_key(app, key);
         }
-        KEY_DELETE => {
-            if app.search_focused {
-                app.package_search.delete_forward();
-                app.refresh_filtered();
-            } else if let Some(entry) = app.focused_entry_mut() {
-                entry.delete_forward();
-                if !matches!(app.focus, Some(Field::RepoUrl) | Some(Field::RepoName)) {
-                    app.sync_from_entries();
-                }
-            }
-        }
-        KEY_LEFT => {
-            if let Some(entry) = app.focused_entry_mut() {
-                entry.move_left();
-            }
-        }
-        KEY_RIGHT => {
-            if let Some(entry) = app.focused_entry_mut() {
-                entry.move_right();
-            }
-        }
-        _ => {}
     }
 }
 
@@ -1314,5 +1822,223 @@ mod tests {
         assert!(app.plan.build.run_hooks);
         apply_hit(&mut app, Hit::ToggleLiveSudo);
         assert!(!app.plan.identity.live_sudo);
+    }
+
+    #[test]
+    fn typing_reaches_the_focused_entry() {
+        use libluna_core::{Modifiers, PointerEvent};
+
+        let mut app = app();
+        app.step = Step::Identity;
+        app.entry_mut(Field::Name).set_text("");
+        let theme = Theme::dark();
+        let text = text();
+        let size = Size::new(1000.0, 700.0);
+        let lay = layout(&app, size, &theme, &text);
+        let rect = lay
+            .blocks
+            .iter()
+            .find_map(|block| match block {
+                Block::Entry { field, rect } if *field == Field::Name => Some(*rect),
+                _ => None,
+            })
+            .expect("name entry");
+        let click = Event::PointerButton(PointerEvent {
+            position: rect.center(),
+            button: PointerButton::Left,
+            state: ButtonState::Pressed,
+            modifiers: Modifiers::NONE,
+        });
+        let key = Event::Key(KeyEvent {
+            keysym: 0x41,
+            keycode: 0,
+            text: Some("A".to_owned()),
+            state: ButtonState::Pressed,
+            modifiers: Modifiers::NONE,
+            repeat: false,
+        });
+        handle_events(&mut app, &[click, key], size, &theme, &text);
+        assert_eq!(app.entry(Field::Name).text(), "A");
+        assert_eq!(app.plan.identity.name, "A");
+    }
+
+    #[test]
+    fn typing_reaches_the_repository_form() {
+        use libluna_core::{Modifiers, PointerEvent};
+
+        let mut app = app();
+        app.step = Step::Repositories;
+        app.repo_draft.url.set_text("");
+        let theme = Theme::dark();
+        let text = text();
+        let size = Size::new(1000.0, 700.0);
+        let lay = layout(&app, size, &theme, &text);
+        let rect = lay
+            .blocks
+            .iter()
+            .find_map(|block| match block {
+                Block::Entry { field, rect } if *field == Field::RepoUrl => Some(*rect),
+                _ => None,
+            })
+            .expect("repo url entry");
+        let click = Event::PointerButton(PointerEvent {
+            position: rect.center(),
+            button: PointerButton::Left,
+            state: ButtonState::Pressed,
+            modifiers: Modifiers::NONE,
+        });
+        let key = Event::Key(KeyEvent {
+            keysym: 0x68,
+            keycode: 0,
+            text: Some("h".to_owned()),
+            state: ButtonState::Pressed,
+            modifiers: Modifiers::NONE,
+            repeat: false,
+        });
+        handle_events(&mut app, &[click, key], size, &theme, &text);
+        assert_eq!(app.repo_draft.url.text(), "h");
+    }
+
+    #[test]
+    fn dragging_the_header_requests_a_move() {
+        use libluna_core::{Modifiers, PointerEvent};
+
+        let mut app = app();
+        let theme = Theme::dark();
+        let text = text();
+        let size = Size::new(1000.0, 700.0);
+        let click = Event::PointerButton(PointerEvent {
+            position: Point::new(20.0, 10.0),
+            button: PointerButton::Left,
+            state: ButtonState::Pressed,
+            modifiers: Modifiers::NONE,
+        });
+        handle_events(&mut app, &[click], size, &theme, &text);
+        assert!(app.pending_move);
+    }
+
+    #[test]
+    fn paint_does_not_panic() {
+        let app = app();
+        let theme = Theme::dark();
+        let text = text();
+        paint(
+            &app,
+            &mut Scene::new(),
+            Size::new(1000.0, 700.0),
+            &theme,
+            &text,
+        );
+    }
+
+    #[test]
+    fn summary_step_paints() {
+        let mut app = app();
+        app.step = Step::Summary;
+        let theme = Theme::dark();
+        let text = text();
+        paint(
+            &app,
+            &mut Scene::new(),
+            Size::new(1000.0, 700.0),
+            &theme,
+            &text,
+        );
+    }
+
+    #[test]
+    fn tab_scrolls_to_the_off_screen_live_user_field() {
+        let mut app = app();
+        app.step = Step::Identity;
+        app.focus = Some(Field::LiveUser);
+        let theme = Theme::dark();
+        let text = text();
+        let size = Size::new(900.0, 360.0);
+        ensure_focus_visible(&mut app, size, &theme, &text);
+        assert!(app.scroll > 0.0);
+    }
+
+    #[test]
+    fn system_package_tiles_are_hit_testable() {
+        let mut facts = SystemFacts::empty();
+        facts.installed.insert(
+            "bash".to_owned(),
+            crate::system::InstalledPackage {
+                name: "bash".to_owned(),
+                version: "5".to_owned(),
+                description: "Shell".to_owned(),
+                size_bytes: 100,
+            },
+        );
+        let mut app = App::with_facts(facts, IsoPlan::default());
+        app.step = Step::Packages;
+        app.refresh_filtered();
+        let theme = Theme::dark();
+        let text = text();
+        let layout = layout(&app, Size::new(1000.0, 700.0), &theme, &text);
+        let (rect, index) = layout
+            .blocks
+            .iter()
+            .find_map(|block| match block {
+                Block::SystemPackage { rect, index, .. } => Some((*rect, *index)),
+                _ => None,
+            })
+            .expect("system tile");
+        assert_eq!(
+            layout.hit_at(rect.center()),
+            Some(Hit::SystemPackage(index))
+        );
+    }
+
+    #[test]
+    fn window_controls_act_without_moving_the_window() {
+        use libluna_core::{Modifiers, PointerEvent};
+
+        let theme = Theme::dark();
+        let text = text();
+        let size = Size::new(1000.0, 700.0);
+        let header = header_rect(size, &theme);
+        let controls = header_bar(&app()).controls_layout(header, &theme);
+
+        for (rect, apply) in [
+            (controls.minimize.unwrap(), 0usize),
+            (controls.maximize.unwrap(), 1),
+            (controls.close.unwrap(), 2),
+        ] {
+            let mut app = app();
+            let click = Event::PointerButton(PointerEvent {
+                position: rect.center(),
+                button: PointerButton::Left,
+                state: ButtonState::Pressed,
+                modifiers: Modifiers::NONE,
+            });
+            handle_events(&mut app, &[click], size, &theme, &text);
+            assert!(!app.pending_move);
+            match apply {
+                0 => assert!(app.pending_minimize),
+                1 => assert!(app.pending_maximize),
+                _ => assert!(app.pending_close),
+            }
+        }
+    }
+
+    #[test]
+    fn hovering_a_control_is_reported() {
+        use libluna_core::Modifiers;
+
+        let theme = Theme::dark();
+        let text = text();
+        let size = Size::new(1000.0, 700.0);
+        let close = header_bar(&app())
+            .controls_layout(header_rect(size, &theme), &theme)
+            .close
+            .unwrap();
+        let mut app = app();
+        let motion = Event::PointerMotion {
+            position: close.center(),
+            modifiers: Modifiers::NONE,
+        };
+        handle_events(&mut app, &[motion], size, &theme, &text);
+        assert_eq!(app.controls_hover, Some(WindowControl::Close));
     }
 }

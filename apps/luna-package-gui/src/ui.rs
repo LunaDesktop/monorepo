@@ -1,0 +1,1202 @@
+//! Rysowanie okna i obsługa zdarzeń.
+
+use libluna::core::style::weight;
+use libluna::core::{ScrollEvent, WindowEvent};
+use libluna::prelude::*;
+use libluna::widgets::{
+    ellipsize, ellipsize_weighted, Button, ButtonVariant, ControlsSide, HeaderBar, PaintCtx,
+    TitleAlign, WindowControl,
+};
+
+use crate::app::{App, PendingInstall};
+use crate::picker::{Picker, ROW_H as PICK_ROW_H};
+
+const ROW_H: f64 = 68.0;
+const ROW_GAP: f64 = 8.0;
+
+// Keysyms XKB.
+const KEY_ESCAPE: u32 = 0xff1b;
+const KEY_RETURN: u32 = 0xff0d;
+const KEY_KP_ENTER: u32 = 0xff8d;
+const KEY_TAB: u32 = 0xff09;
+const KEY_BACKSPACE: u32 = 0xff08;
+const KEY_DELETE: u32 = 0xffff;
+const KEY_HOME: u32 = 0xff50;
+const KEY_UP: u32 = 0xff52;
+const KEY_DOWN: u32 = 0xff54;
+const KEY_LEFT: u32 = 0xff51;
+const KEY_RIGHT: u32 = 0xff53;
+const KEY_END: u32 = 0xff57;
+
+struct Chrome {
+    header: Rect,
+    browse: Rect,
+    entry: Rect,
+    add: Rect,
+    detect: Rect,
+    body: Rect,
+    status: Rect,
+}
+
+fn chrome(size: Size, theme: &Theme, has_status: bool) -> Chrome {
+    let header_h = theme.metrics.headerbar.height;
+    let header = Rect::from_xywh(0.0, 0.0, size.width, header_h);
+    let pad = 24.0;
+    let bh = theme.metrics.button.height;
+    let top = header_h + 14.0;
+
+    let browse = Rect::from_xywh(pad, top, 168.0, bh);
+    let add = Rect::from_xywh(size.width - pad - 96.0, top, 96.0, bh);
+    let entry_x = browse.right() + 10.0;
+    let entry_w = (add.x() - 10.0 - entry_x).max(120.0);
+    let entry = Rect::from_xywh(entry_x, top, entry_w, bh);
+    let detect = Rect::from_xywh(pad, top + bh + 6.0, (size.width - 2.0 * pad).max(0.0), 20.0);
+
+    let status_h = if has_status { 34.0 } else { 14.0 };
+    let body_top = detect.bottom() + 10.0;
+    let body_bottom = size.height - status_h;
+    let body = Rect::from_xywh(
+        pad,
+        body_top,
+        (size.width - 2.0 * pad).max(0.0),
+        (body_bottom - body_top).max(0.0),
+    );
+    let status = Rect::from_xywh(
+        pad,
+        size.height - 26.0,
+        (size.width - 2.0 * pad).max(0.0),
+        20.0,
+    );
+
+    Chrome {
+        header,
+        browse,
+        entry,
+        add,
+        detect,
+        body,
+        status,
+    }
+}
+
+struct Row {
+    card: Rect,
+    run: Rect,
+    info: Rect,
+    remove: Rect,
+    text_w: f64,
+}
+
+fn row_layout(y: f64, body: Rect, theme: &Theme) -> Row {
+    let card = Rect::from_xywh(body.x(), y, body.width(), ROW_H);
+    let bh = (theme.metrics.button.height - 4.0).max(26.0);
+    let by = card.y() + (ROW_H - bh) / 2.0;
+    let pad = 14.0;
+    let gap = 8.0;
+    let remove = Rect::from_xywh(card.right() - pad - 74.0, by, 74.0, bh);
+    let info = Rect::from_xywh(remove.x() - gap - 66.0, by, 66.0, bh);
+    let run = Rect::from_xywh(info.x() - gap - 92.0, by, 92.0, bh);
+    let text_w = (run.x() - card.x() - 2.0 * pad).max(40.0);
+    Row {
+        card,
+        run,
+        info,
+        remove,
+        text_w,
+    }
+}
+
+fn row_at(app: &App, body: Rect, theme: &Theme, point: Point) -> Option<(usize, Row)> {
+    let index = app.package_at(body, ROW_H, ROW_GAP, point)?;
+    let y = body.y() + index as f64 * (ROW_H + ROW_GAP) - app.list_scroll.offset();
+    Some((index, row_layout(y, body, theme)))
+}
+
+struct PickerLayout {
+    card: Rect,
+    title: Rect,
+    path: Rect,
+    up: Rect,
+    all: Rect,
+    list: Rect,
+    preview: Rect,
+    cancel: Rect,
+    add: Rect,
+}
+
+fn picker_layout(size: Size, theme: &Theme) -> PickerLayout {
+    let w = (size.width - 96.0).clamp(420.0, 780.0);
+    let h = (size.height - 96.0).clamp(360.0, 580.0);
+    let card = Rect::from_xywh((size.width - w) / 2.0, (size.height - h) / 2.0, w, h);
+    let pad = 18.0;
+    let bh = theme.metrics.button.height;
+
+    let title = Rect::from_xywh(card.x() + pad, card.y() + pad, w - 2.0 * pad, 24.0);
+    let row_y = card.y() + pad + 32.0;
+    let up = Rect::from_xywh(card.right() - pad - 84.0, row_y, 84.0, bh);
+    let all = Rect::from_xywh(up.x() - 8.0 - 140.0, row_y, 140.0, bh);
+    let path = Rect::from_xywh(
+        card.x() + pad,
+        row_y,
+        (all.x() - 8.0 - (card.x() + pad)).max(80.0),
+        bh,
+    );
+
+    let list_top = row_y + bh + 12.0;
+    let footer_h = bh + 30.0;
+    let list = Rect::from_xywh(
+        card.x() + pad,
+        list_top,
+        w - 2.0 * pad,
+        (card.bottom() - pad - footer_h - list_top).max(80.0),
+    );
+    let preview = Rect::from_xywh(card.x() + pad, list.bottom() + 8.0, w - 2.0 * pad, 20.0);
+
+    let cancel = Rect::from_xywh(
+        card.right() - pad - 90.0,
+        card.bottom() - pad - bh,
+        90.0,
+        bh,
+    );
+    let add = Rect::from_xywh(cancel.x() - 8.0 - 96.0, cancel.y(), 96.0, bh);
+
+    PickerLayout {
+        card,
+        title,
+        path,
+        up,
+        all,
+        list,
+        preview,
+        cancel,
+        add,
+    }
+}
+
+fn info_card(size: Size, theme: &Theme) -> (Rect, Rect) {
+    let w = (size.width - 140.0).clamp(380.0, 560.0);
+    let h = (size.height - 140.0).clamp(320.0, 400.0);
+    let card = Rect::from_xywh((size.width - w) / 2.0, (size.height - h) / 2.0, w, h);
+    let bh = theme.metrics.button.height;
+    let close = Rect::from_xywh(
+        card.right() - 18.0 - 92.0,
+        card.bottom() - 18.0 - bh,
+        92.0,
+        bh,
+    );
+    (card, close)
+}
+
+struct InstallLayout {
+    card: Rect,
+    install_run: Rect,
+    install_only: Rect,
+    cancel: Rect,
+    menu: Rect,
+}
+
+fn install_card(size: Size, theme: &Theme) -> InstallLayout {
+    let w = (size.width - 140.0).clamp(460.0, 640.0);
+    let h = (size.height - 160.0).clamp(300.0, 360.0);
+    let card = Rect::from_xywh((size.width - w) / 2.0, (size.height - h) / 2.0, w, h);
+    let bh = theme.metrics.button.height;
+    let pad = 18.0;
+    let y = card.bottom() - pad - bh;
+    let cancel = Rect::from_xywh(card.right() - pad - 84.0, y, 84.0, bh);
+    let install_only = Rect::from_xywh(cancel.x() - 8.0 - 124.0, y, 124.0, bh);
+    let install_run = Rect::from_xywh(install_only.x() - 8.0 - 164.0, y, 164.0, bh);
+    let menu = Rect::from_xywh(card.x() + pad, install_run.y() - 30.0, 320.0, 22.0);
+    InstallLayout {
+        card,
+        install_run,
+        install_only,
+        cancel,
+        menu,
+    }
+}
+
+fn sync_list_height(app: &mut App) {
+    let stride = ROW_H + ROW_GAP;
+    let content = if app.packages.is_empty() {
+        0.0
+    } else {
+        app.packages.len() as f64 * stride - ROW_GAP
+    };
+    app.list_scroll.set_content_height(content);
+}
+
+fn hovered(app: &App, rect: Rect) -> bool {
+    app.pointer.is_some_and(|point| rect.contains(point))
+}
+
+fn paint_button(
+    ctx: &mut PaintCtx,
+    rect: Rect,
+    label: &str,
+    variant: ButtonVariant,
+    hovered: bool,
+) {
+    let mut button = Button::new(label).variant(variant);
+    button.set_hovered(hovered);
+    button.paint(ctx, rect);
+}
+
+fn dash(value: &str) -> String {
+    if value.trim().is_empty() {
+        "-".to_owned()
+    } else {
+        value.to_owned()
+    }
+}
+
+/// Rysuje całą klatkę.
+pub fn paint(app: &mut App, scene: &mut Scene, size: Size, theme: &Theme, text: &TextEngine) {
+    let chrome = chrome(size, theme, app.status.is_some());
+    let mut ctx = PaintCtx::new(scene, theme, text);
+
+    ctx.scene.fill_rect(
+        Rect::from_xywh(0.0, 0.0, size.width, size.height),
+        theme.colors.window_bg,
+    );
+
+    let header = HeaderBar::new()
+        .title("Paczki")
+        .title_align(TitleAlign::Start)
+        .controls(ControlsSide::Right);
+    header.paint(&mut ctx, chrome.header, app.controls_hover);
+
+    paint_button(
+        &mut ctx,
+        chrome.browse,
+        "Dodaj paczkę…",
+        ButtonVariant::Suggested,
+        hovered(app, chrome.browse),
+    );
+    paint_button(
+        &mut ctx,
+        chrome.add,
+        "Dodaj",
+        ButtonVariant::Default,
+        hovered(app, chrome.add),
+    );
+    app.entry.paint(&mut ctx, chrome.entry);
+
+    if let Some(line) = &app.detect_line {
+        let color = if line.starts_with("Nie ") {
+            theme.colors.error
+        } else {
+            theme.colors.success
+        };
+        let shown = ellipsize(
+            line,
+            chrome.detect.width(),
+            theme.typography.caption.size,
+            text,
+        );
+        ctx.label_left(
+            chrome.detect.x(),
+            chrome.detect.center().y,
+            &shown,
+            theme.typography.caption.size,
+            weight::NORMAL,
+            color,
+        );
+    } else {
+        let hint = "Przeciągnij plik tutaj albo wskaż ścieżkę — format wykrywany automatycznie";
+        let shown = ellipsize(
+            hint,
+            chrome.detect.width(),
+            theme.typography.caption.size,
+            text,
+        );
+        ctx.label_left(
+            chrome.detect.x(),
+            chrome.detect.center().y,
+            &shown,
+            theme.typography.caption.size,
+            weight::NORMAL,
+            theme.colors.dim_text,
+        );
+    }
+
+    paint_packages(&mut ctx, app, chrome.body, theme, text);
+
+    if let Some((kind, message)) = &app.status {
+        let shown = ellipsize(
+            message,
+            chrome.status.width(),
+            theme.typography.caption.size,
+            text,
+        );
+        ctx.label_left(
+            chrome.status.x(),
+            chrome.status.center().y,
+            &shown,
+            theme.typography.caption.size,
+            weight::NORMAL,
+            kind.color(theme),
+        );
+    }
+
+    if let Some(picker) = &mut app.picker {
+        paint_picker(&mut ctx, picker, size, theme, text);
+    }
+    if let Some(info) = &app.info {
+        paint_info(&mut ctx, info, size, theme, text, app.pointer);
+    }
+    if let Some(pending) = &app.pending_install {
+        paint_install(&mut ctx, pending, size, theme, text, app.pointer);
+    }
+}
+
+fn paint_packages(ctx: &mut PaintCtx, app: &mut App, body: Rect, theme: &Theme, text: &TextEngine) {
+    sync_list_height(app);
+    let offset = app.list_scroll.offset();
+    let stride = ROW_H + ROW_GAP;
+
+    if app.packages.is_empty() {
+        ctx.label_center(
+            body.center().x,
+            body.center().y - 12.0,
+            "Brak paczek",
+            theme.typography.heading.size,
+            weight::BOLD,
+            theme.colors.text,
+        );
+        ctx.label_center(
+            body.center().x,
+            body.center().y + 14.0,
+            "Przeciągnij plik tutaj albo kliknij „Dodaj paczkę…”",
+            theme.typography.body.size,
+            weight::NORMAL,
+            theme.colors.dim_text,
+        );
+        return;
+    }
+
+    ctx.scene.push_clip(body);
+    for (index, package) in app.packages.iter().enumerate() {
+        let y = body.y() + index as f64 * stride - offset;
+        if y + ROW_H < body.y() - 1.0 || y > body.bottom() + 1.0 {
+            continue;
+        }
+        let row = row_layout(y, body, theme);
+        let selected = app.selected == Some(index);
+        if selected {
+            ctx.scene
+                .fill_rounded_rect(row.card, theme.radius.large, theme.colors.shade);
+            ctx.scene
+                .stroke_rounded_rect(row.card, theme.radius.large, 2.0, theme.colors.accent);
+        } else {
+            ctx.scene
+                .fill_rounded_rect(row.card, theme.radius.large, theme.colors.card_bg);
+            ctx.scene
+                .stroke_rounded_rect(row.card, theme.radius.large, 1.0, theme.colors.border);
+        }
+
+        let title = ellipsize_weighted(
+            &package.info.name,
+            row.text_w,
+            theme.typography.heading.size,
+            weight::BOLD,
+            text,
+        );
+        ctx.label_left(
+            row.card.x() + 14.0,
+            row.card.y() + 24.0,
+            &title,
+            theme.typography.heading.size,
+            weight::BOLD,
+            theme.colors.text,
+        );
+        let subtitle = format!(
+            "{} • {} • {}",
+            dash(&package.info.version),
+            package.info.format,
+            package.info.executable
+        );
+        let subtitle = ellipsize_weighted(
+            &subtitle,
+            row.text_w,
+            theme.typography.caption.size,
+            weight::NORMAL,
+            text,
+        );
+        ctx.label_left(
+            row.card.x() + 14.0,
+            row.card.y() + 46.0,
+            &subtitle,
+            theme.typography.caption.size,
+            weight::NORMAL,
+            theme.colors.dim_text,
+        );
+
+        paint_button(
+            ctx,
+            row.run,
+            "Uruchom",
+            ButtonVariant::Suggested,
+            hovered(app, row.run),
+        );
+        paint_button(
+            ctx,
+            row.info,
+            "Info",
+            ButtonVariant::Default,
+            hovered(app, row.info),
+        );
+        paint_button(
+            ctx,
+            row.remove,
+            "Usuń",
+            ButtonVariant::Destructive,
+            hovered(app, row.remove),
+        );
+    }
+    ctx.scene.pop_clip();
+    app.list_scroll.paint_scrollbar(ctx, body);
+}
+
+fn paint_picker(
+    ctx: &mut PaintCtx,
+    picker: &mut Picker,
+    size: Size,
+    theme: &Theme,
+    text: &TextEngine,
+) {
+    ctx.scene.fill_rect(
+        Rect::from_xywh(0.0, 0.0, size.width, size.height),
+        Color::rgba(0.0, 0.0, 0.0, 0.45),
+    );
+    let lay = picker_layout(size, theme);
+    ctx.scene
+        .fill_rounded_rect(lay.card, theme.radius.large, theme.colors.card_bg);
+    ctx.scene
+        .stroke_rounded_rect(lay.card, theme.radius.large, 1.0, theme.colors.border);
+
+    ctx.label_left(
+        lay.card.x() + 18.0,
+        lay.title.center().y,
+        "Wybierz paczkę",
+        theme.typography.heading.size,
+        weight::BOLD,
+        theme.colors.text,
+    );
+
+    ctx.scene
+        .fill_rounded_rect(lay.path, theme.radius.medium, theme.colors.shade);
+    let dir_text = picker.dir.display().to_string();
+    let dir_shown = ellipsize(
+        &dir_text,
+        lay.path.width() - 20.0,
+        theme.typography.caption.size,
+        text,
+    );
+    ctx.label_left(
+        lay.path.x() + 10.0,
+        lay.path.center().y,
+        &dir_shown,
+        theme.typography.caption.size,
+        weight::NORMAL,
+        theme.colors.text,
+    );
+
+    paint_button(
+        ctx,
+        lay.up,
+        "W górę",
+        ButtonVariant::Default,
+        picker.pointer_hover(lay.up),
+    );
+    let all_label = if picker.show_all {
+        "Wszystkie pliki: tak"
+    } else {
+        "Wszystkie pliki: nie"
+    };
+    paint_button(
+        ctx,
+        lay.all,
+        all_label,
+        if picker.show_all {
+            ButtonVariant::Suggested
+        } else {
+            ButtonVariant::Default
+        },
+        picker.pointer_hover(lay.all),
+    );
+
+    picker
+        .scroll
+        .set_content_height(picker.entries.len() as f64 * PICK_ROW_H);
+    let offset = picker.scroll.offset();
+
+    ctx.scene.push_clip(lay.list);
+    if picker.entries.is_empty() {
+        let message = picker
+            .error
+            .clone()
+            .unwrap_or_else(|| "Brak pasujących plików".to_owned());
+        ctx.label_center(
+            lay.list.center().x,
+            lay.list.center().y,
+            &message,
+            theme.typography.body.size,
+            weight::NORMAL,
+            theme.colors.dim_text,
+        );
+    }
+    for (index, entry) in picker.entries.iter().enumerate() {
+        let y = lay.list.y() + index as f64 * PICK_ROW_H - offset;
+        if y + PICK_ROW_H < lay.list.y() - 1.0 || y > lay.list.bottom() + 1.0 {
+            continue;
+        }
+        let rect = Rect::from_xywh(
+            lay.list.x(),
+            y,
+            (lay.list.width() - 10.0).max(0.0),
+            PICK_ROW_H - 2.0,
+        );
+        let selected = picker.selected == Some(index);
+        let hover = picker.pointer_hover(rect);
+        if selected {
+            ctx.scene
+                .fill_rounded_rect(rect, theme.radius.small, theme.colors.shade);
+            ctx.scene
+                .stroke_rounded_rect(rect, theme.radius.small, 1.5, theme.colors.accent);
+        } else if hover {
+            ctx.scene
+                .fill_rounded_rect(rect, theme.radius.small, theme.colors.shade);
+        }
+
+        let name = if entry.is_dir {
+            format!("{}/", entry.name)
+        } else {
+            entry.name.clone()
+        };
+        let shown = ellipsize(
+            &name,
+            (rect.width() - 110.0).max(40.0),
+            theme.typography.body.size,
+            text,
+        );
+        ctx.label_left(
+            rect.x() + 10.0,
+            rect.center().y,
+            &shown,
+            theme.typography.body.size,
+            weight::NORMAL,
+            if entry.is_dir {
+                theme.colors.accent
+            } else {
+                theme.colors.text
+            },
+        );
+
+        if let Some(format) = entry.format {
+            if format.is_supported() {
+                let badge = format.name();
+                let badge_w =
+                    ctx.measure(badge, theme.typography.caption.size, weight::NORMAL) + 16.0;
+                let badge_rect = Rect::from_xywh(
+                    rect.right() - badge_w - 6.0,
+                    rect.center().y - 10.0,
+                    badge_w,
+                    20.0,
+                );
+                ctx.scene
+                    .fill_rounded_rect(badge_rect, 6.0, theme.colors.shade);
+                ctx.label_center(
+                    badge_rect.center().x,
+                    badge_rect.center().y,
+                    badge,
+                    theme.typography.caption.size,
+                    weight::NORMAL,
+                    theme.colors.dim_text,
+                );
+            }
+        }
+    }
+    ctx.scene.pop_clip();
+    picker.scroll.paint_scrollbar(ctx, lay.list);
+
+    let preview = picker.preview.clone().unwrap_or_default();
+    if !preview.is_empty() {
+        let shown = ellipsize(
+            &preview,
+            lay.preview.width(),
+            theme.typography.caption.size,
+            text,
+        );
+        let color = if preview.starts_with("Wykryto") {
+            theme.colors.success
+        } else {
+            theme.colors.dim_text
+        };
+        ctx.label_left(
+            lay.preview.x(),
+            lay.preview.center().y,
+            &shown,
+            theme.typography.caption.size,
+            weight::NORMAL,
+            color,
+        );
+    }
+
+    paint_button(
+        ctx,
+        lay.cancel,
+        "Anuluj",
+        ButtonVariant::Default,
+        picker.pointer_hover(lay.cancel),
+    );
+    paint_button(
+        ctx,
+        lay.add,
+        "Dodaj",
+        ButtonVariant::Suggested,
+        picker.pointer_hover(lay.add),
+    );
+}
+
+fn paint_info(
+    ctx: &mut PaintCtx,
+    package: &luna_package::registry::InstalledPackage,
+    size: Size,
+    theme: &Theme,
+    text: &TextEngine,
+    pointer: Option<Point>,
+) {
+    ctx.scene.fill_rect(
+        Rect::from_xywh(0.0, 0.0, size.width, size.height),
+        Color::rgba(0.0, 0.0, 0.0, 0.45),
+    );
+    let (card, close) = info_card(size, theme);
+    ctx.scene
+        .fill_rounded_rect(card, theme.radius.large, theme.colors.card_bg);
+    ctx.scene
+        .stroke_rounded_rect(card, theme.radius.large, 1.0, theme.colors.border);
+
+    ctx.label_left(
+        card.x() + 20.0,
+        card.y() + 26.0,
+        "Szczegóły paczki",
+        theme.typography.heading.size,
+        weight::BOLD,
+        theme.colors.text,
+    );
+
+    let mut lines = vec![
+        ("ID", package.id.clone()),
+        ("Nazwa", package.info.name.clone()),
+        ("Wersja", dash(&package.info.version)),
+        ("Format", package.info.format.clone()),
+        ("Program", package.info.executable.clone()),
+        ("Launcher", dash(&package.info.wrapper)),
+        ("Root", package.root.display().to_string()),
+    ];
+    if !package.info.wine_prefix.is_empty() {
+        lines.push(("Wine", package.info.wine_prefix.clone()));
+    }
+    if !package.info.menu.is_empty() {
+        lines.push(("Menu", package.info.menu.clone()));
+    }
+    let mut y = card.y() + 58.0;
+    let label_w = 86.0;
+    let value_w = card.width() - 40.0 - label_w;
+    for (label, value) in lines {
+        ctx.label_left(
+            card.x() + 20.0,
+            y,
+            label,
+            theme.typography.caption.size,
+            weight::BOLD,
+            theme.colors.dim_text,
+        );
+        let shown = ellipsize(&value, value_w, theme.typography.caption.size, text);
+        ctx.label_left(
+            card.x() + 20.0 + label_w,
+            y,
+            &shown,
+            theme.typography.caption.size,
+            weight::NORMAL,
+            theme.colors.text,
+        );
+        y += 28.0;
+    }
+
+    paint_button(
+        ctx,
+        close,
+        "Zamknij",
+        ButtonVariant::Default,
+        hovered_point(pointer, close),
+    );
+}
+
+fn hovered_point(pointer: Option<Point>, rect: Rect) -> bool {
+    pointer.is_some_and(|point| rect.contains(point))
+}
+
+fn paint_install(
+    ctx: &mut PaintCtx,
+    pending: &PendingInstall,
+    size: Size,
+    theme: &Theme,
+    text: &TextEngine,
+    pointer: Option<Point>,
+) {
+    ctx.scene.fill_rect(
+        Rect::from_xywh(0.0, 0.0, size.width, size.height),
+        Color::rgba(0.0, 0.0, 0.0, 0.45),
+    );
+    let lay = install_card(size, theme);
+    ctx.scene
+        .fill_rounded_rect(lay.card, theme.radius.large, theme.colors.card_bg);
+    ctx.scene
+        .stroke_rounded_rect(lay.card, theme.radius.large, 1.0, theme.colors.border);
+
+    let pad = 20.0;
+    let width = (lay.card.width() - 2.0 * pad).max(80.0);
+    ctx.label_left(
+        lay.card.x() + pad,
+        lay.card.y() + 26.0,
+        "Instalator paczki",
+        theme.typography.heading.size,
+        weight::BOLD,
+        theme.colors.text,
+    );
+
+    let name = ellipsize_weighted(
+        &pending.name,
+        width,
+        theme.typography.heading.size,
+        weight::BOLD,
+        text,
+    );
+    ctx.label_left(
+        lay.card.x() + pad,
+        lay.card.y() + 62.0,
+        &name,
+        theme.typography.heading.size,
+        weight::BOLD,
+        theme.colors.text,
+    );
+
+    let mut y = lay.card.y() + 92.0;
+    for (label, value) in [
+        ("Format", pending.format.name().to_owned()),
+        ("Wersja", dash(&pending.version)),
+        ("Plik", pending.path.display().to_string()),
+    ] {
+        ctx.label_left(
+            lay.card.x() + pad,
+            y,
+            label,
+            theme.typography.caption.size,
+            weight::BOLD,
+            theme.colors.dim_text,
+        );
+        let shown = ellipsize(
+            &value,
+            (width - 80.0).max(60.0),
+            theme.typography.caption.size,
+            text,
+        );
+        ctx.label_left(
+            lay.card.x() + pad + 72.0,
+            y,
+            &shown,
+            theme.typography.caption.size,
+            weight::NORMAL,
+            theme.colors.text,
+        );
+        y += 22.0;
+    }
+    if !pending.description.is_empty() {
+        let shown = ellipsize(
+            &pending.description,
+            width,
+            theme.typography.caption.size,
+            text,
+        );
+        ctx.label_left(
+            lay.card.x() + pad,
+            y + 4.0,
+            &shown,
+            theme.typography.caption.size,
+            weight::NORMAL,
+            theme.colors.dim_text,
+        );
+    }
+
+    let checkbox = Rect::from_xywh(lay.menu.x(), lay.menu.center().y - 9.0, 18.0, 18.0);
+    ctx.scene
+        .fill_rounded_rect(checkbox, 5.0, theme.colors.shade);
+    ctx.scene.stroke_rounded_rect(
+        checkbox,
+        5.0,
+        1.0,
+        if pending.add_to_menu {
+            theme.colors.accent
+        } else {
+            theme.colors.border
+        },
+    );
+    if pending.add_to_menu {
+        ctx.label_center(
+            checkbox.center().x,
+            checkbox.center().y,
+            "✓",
+            13.0,
+            weight::BOLD,
+            theme.colors.accent,
+        );
+    }
+    ctx.label_left(
+        lay.menu.x() + 26.0,
+        lay.menu.center().y,
+        "Dodaj do menu aplikacji",
+        theme.typography.body.size,
+        weight::NORMAL,
+        theme.colors.text,
+    );
+
+    paint_button(
+        ctx,
+        lay.install_run,
+        "Zainstaluj i uruchom",
+        ButtonVariant::Suggested,
+        hovered_point(pointer, lay.install_run),
+    );
+    paint_button(
+        ctx,
+        lay.install_only,
+        "Tylko zainstaluj",
+        ButtonVariant::Default,
+        hovered_point(pointer, lay.install_only),
+    );
+    paint_button(
+        ctx,
+        lay.cancel,
+        "Anuluj",
+        ButtonVariant::Default,
+        hovered_point(pointer, lay.cancel),
+    );
+}
+
+fn handle_press(
+    app: &mut App,
+    point: Point,
+    size: Size,
+    theme: &Theme,
+    text: &TextEngine,
+    chrome: &Chrome,
+    header: &HeaderBar,
+) {
+    if app.pending_install.is_some() {
+        let lay = install_card(size, theme);
+        if lay.install_run.contains(point) {
+            app.confirm_install(true);
+        } else if lay.install_only.contains(point) {
+            app.confirm_install(false);
+        } else if lay.menu.contains(point) {
+            if let Some(pending) = app.pending_install.as_mut() {
+                pending.add_to_menu = !pending.add_to_menu;
+            }
+        } else if lay.cancel.contains(point) || !lay.card.contains(point) {
+            app.cancel_install();
+        }
+        return;
+    }
+    if app.info.is_some() {
+        let (card, close) = info_card(size, theme);
+        if close.contains(point) || !card.contains(point) {
+            app.info = None;
+        }
+        return;
+    }
+    if app.picker.is_some() {
+        picker_press(app, point, size, theme);
+        return;
+    }
+
+    if let Some(control) = header.control_at(chrome.header, theme, point) {
+        match control {
+            WindowControl::Minimize => app.pending_minimize = true,
+            WindowControl::Maximize => app.pending_maximize = true,
+            WindowControl::Close => app.pending_close = true,
+        }
+        return;
+    }
+
+    if chrome.browse.contains(point) {
+        app.open_picker();
+        return;
+    }
+    if chrome.add.contains(point) {
+        app.install_entry();
+        return;
+    }
+    if chrome.entry.contains(point) {
+        app.entry_focused = true;
+        app.entry.set_focused(true);
+        app.entry
+            .place_cursor(chrome.entry, theme, text, point, false);
+        return;
+    }
+
+    if app.entry_focused {
+        app.entry_focused = false;
+        app.entry.set_focused(false);
+    }
+
+    if let Some((index, row)) = row_at(app, chrome.body, theme, point) {
+        if row.run.contains(point) {
+            app.run_package(index);
+        } else if row.info.contains(point) {
+            app.info_package(index);
+        } else if row.remove.contains(point) {
+            app.remove_package(index);
+        } else {
+            app.selected = Some(index);
+        }
+        return;
+    }
+
+    if chrome.body.contains(point) {
+        app.selected = None;
+    } else if chrome.header.contains(point) {
+        app.pending_move = true;
+    }
+}
+
+fn picker_press(app: &mut App, point: Point, size: Size, theme: &Theme) {
+    let lay = picker_layout(size, theme);
+    if lay.cancel.contains(point) {
+        app.picker = None;
+        return;
+    }
+    if lay.add.contains(point) {
+        app.picker_add_selected();
+        return;
+    }
+    let Some(picker) = app.picker.as_mut() else {
+        return;
+    };
+    if lay.up.contains(point) {
+        picker.go_up();
+        return;
+    }
+    if lay.all.contains(point) {
+        picker.show_all = !picker.show_all;
+        picker.refresh();
+        return;
+    }
+    if lay.list.contains(point) {
+        if let Some(index) = picker_index_at(
+            lay.list,
+            picker.scroll.offset(),
+            point,
+            picker.entries.len(),
+        ) {
+            picker.click(index);
+        }
+        return;
+    }
+    if !lay.card.contains(point) {
+        app.picker = None;
+    }
+}
+
+fn picker_index_at(list: Rect, offset: f64, point: Point, count: usize) -> Option<usize> {
+    if !list.contains(point) {
+        return None;
+    }
+    let y = point.y - list.y() + offset;
+    if y < 0.0 {
+        return None;
+    }
+    let index = (y / PICK_ROW_H).floor() as usize;
+    (index < count).then_some(index)
+}
+
+fn handle_scroll(app: &mut App, scroll: ScrollEvent, size: Size, theme: &Theme, chrome: &Chrome) {
+    if app.pending_install.is_some() {
+        return;
+    }
+    if app.info.is_some() {
+        return;
+    }
+    if app.picker.is_some() {
+        let lay = picker_layout(size, theme);
+        if let Some(picker) = app.picker.as_mut() {
+            picker
+                .scroll
+                .set_content_height(picker.entries.len() as f64 * PICK_ROW_H);
+            if lay.list.contains(scroll.position) {
+                picker
+                    .scroll
+                    .on_scroll(scroll.notches_y() * PICK_ROW_H, lay.list);
+            }
+        }
+        return;
+    }
+    if chrome.body.contains(scroll.position) {
+        let stride = ROW_H + ROW_GAP;
+        let content = if app.packages.is_empty() {
+            0.0
+        } else {
+            app.packages.len() as f64 * stride - ROW_GAP
+        };
+        app.list_scroll.set_content_height(content);
+        app.list_scroll
+            .on_scroll(scroll.notches_y() * stride, chrome.body);
+    }
+}
+
+fn handle_key(app: &mut App, key: &KeyEvent, size: Size, theme: &Theme) {
+    if app.pending_install.is_some() {
+        match key.keysym {
+            KEY_ESCAPE => app.cancel_install(),
+            KEY_RETURN | KEY_KP_ENTER => app.confirm_install(true),
+            _ => {}
+        }
+        return;
+    }
+    if app.info.is_some() {
+        if key.keysym == KEY_ESCAPE {
+            app.info = None;
+        }
+        return;
+    }
+
+    if app.picker.is_some() {
+        let lay = picker_layout(size, theme);
+        match key.keysym {
+            KEY_ESCAPE => {
+                app.picker = None;
+                return;
+            }
+            KEY_RETURN | KEY_KP_ENTER => {
+                app.picker_add_selected();
+                return;
+            }
+            _ => {}
+        }
+        if let Some(picker) = app.picker.as_mut() {
+            match key.keysym {
+                KEY_UP => picker.move_selection(-1),
+                KEY_DOWN => picker.move_selection(1),
+                KEY_BACKSPACE => picker.go_up(),
+                _ => return,
+            }
+            reveal_picker_selection(picker, lay.list);
+        }
+        return;
+    }
+
+    if app.entry_focused {
+        match key.keysym {
+            KEY_ESCAPE => {
+                app.entry_focused = false;
+                app.entry.set_focused(false);
+            }
+            KEY_RETURN | KEY_KP_ENTER => app.install_entry(),
+            KEY_BACKSPACE => app.entry.backspace(),
+            KEY_DELETE => app.entry.delete_forward(),
+            KEY_LEFT => app.entry.move_left_selecting(key.modifiers.shift),
+            KEY_RIGHT => app.entry.move_right_selecting(key.modifiers.shift),
+            KEY_HOME => app.entry.home(),
+            KEY_END => app.entry.end(),
+            KEY_TAB => {
+                app.entry_focused = false;
+                app.entry.set_focused(false);
+            }
+            0x61 if key.modifiers.ctrl => app.entry.select_all(),
+            0x76 if key.modifiers.ctrl => app.pending_paste = true,
+            _ => {
+                if !key.modifiers.ctrl && !key.modifiers.alt {
+                    if let Some(input) = &key.text {
+                        app.entry.insert_str(input);
+                    }
+                }
+            }
+        }
+        return;
+    }
+
+    match key.keysym {
+        KEY_ESCAPE => app.pending_close = true,
+        KEY_RETURN | KEY_KP_ENTER => app.open_picker(),
+        _ => {}
+    }
+}
+
+fn reveal_picker_selection(picker: &mut Picker, list: Rect) {
+    let Some(index) = picker.selected else {
+        return;
+    };
+    let top = index as f64 * PICK_ROW_H;
+    let bottom = top + PICK_ROW_H;
+    let offset = picker.scroll.offset();
+    if top < offset {
+        picker.scroll.set_offset(top, list);
+    } else if bottom > offset + list.height() {
+        picker.scroll.set_offset(bottom - list.height(), list);
+    }
+}
+
+/// Obsługuje zdarzenia wejścia.
+pub fn handle_events(
+    app: &mut App,
+    events: &[Event],
+    size: Size,
+    theme: &Theme,
+    text: &TextEngine,
+) {
+    let chrome = chrome(size, theme, app.status.is_some());
+    let header = HeaderBar::new().controls(ControlsSide::Right);
+
+    for event in events {
+        match event {
+            Event::Window(WindowEvent::CloseRequested) => app.pending_close = true,
+            Event::PointerMotion { position, .. } => {
+                app.pointer = Some(*position);
+                if let Some(picker) = app.picker.as_mut() {
+                    picker.set_pointer(Some(*position));
+                }
+                if app.picker.is_none() && app.info.is_none() {
+                    app.controls_hover = header.control_at(chrome.header, theme, *position);
+                }
+            }
+            Event::PointerLeave => {
+                app.pointer = None;
+                app.controls_hover = None;
+                if let Some(picker) = app.picker.as_mut() {
+                    picker.set_pointer(None);
+                }
+            }
+            Event::PointerButton(button)
+                if button.button == PointerButton::Left && button.state == ButtonState::Pressed =>
+            {
+                handle_press(app, button.position, size, theme, text, &chrome, &header);
+            }
+            Event::Scroll(scroll) => handle_scroll(app, *scroll, size, theme, &chrome),
+            Event::Key(key) if key.state == ButtonState::Pressed => {
+                handle_key(app, key, size, theme)
+            }
+            Event::Text(input) => {
+                if app.picker.is_none() && app.info.is_none() && app.entry_focused {
+                    app.entry.insert_str(input);
+                }
+            }
+            Event::Paste(input) => {
+                if app.picker.is_none() && app.info.is_none() && app.entry_focused {
+                    app.entry.insert_str(input);
+                }
+            }
+            Event::Drop { paths, .. } => app.install_paths(paths, true),
+            _ => {}
+        }
+    }
+}

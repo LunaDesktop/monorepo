@@ -71,6 +71,114 @@ impl Issue {
     }
 }
 
+/// Pakiety, których wykluczenie uniemożliwi uruchomienie systemu.
+///
+/// `reason` to identyfikator tłumaczenia (msgid), tłumaczony dopiero w UI.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CriticalPackage {
+    pub name: &'static str,
+    pub reason: &'static str,
+}
+
+pub const CRITICAL_PACKAGES: &[CriticalPackage] = &[
+    CriticalPackage {
+        name: "kernel",
+        reason: "the kernel is required to boot",
+    },
+    CriticalPackage {
+        name: "systemd",
+        reason: "PID 1 — the system cannot start without it",
+    },
+    CriticalPackage {
+        name: "glibc",
+        reason: "the base C library used by every program",
+    },
+    CriticalPackage {
+        name: "pag",
+        reason: "the package manager used to repair and update the system",
+    },
+    CriticalPackage {
+        name: "pagan-initramfs",
+        reason: "builds the live initramfs",
+    },
+    CriticalPackage {
+        name: "pagan-release",
+        reason: "PaganOS identity and release metadata",
+    },
+    CriticalPackage {
+        name: "luna",
+        reason: "the Luna desktop environment",
+    },
+    CriticalPackage {
+        name: "luna-branding",
+        reason: "Luna branding and default configuration",
+    },
+    CriticalPackage {
+        name: "luna-desktop",
+        reason: "the Luna desktop surface",
+    },
+    CriticalPackage {
+        name: "luna-greeter",
+        reason: "the login screen",
+    },
+    CriticalPackage {
+        name: "greetd",
+        reason: "the login manager",
+    },
+    CriticalPackage {
+        name: "wayland",
+        reason: "the display server",
+    },
+];
+
+pub fn critical_reason(name: &str) -> Option<&'static str> {
+    CRITICAL_PACKAGES
+        .iter()
+        .find(|package| package.name == name)
+        .map(|package| package.reason)
+}
+
+/// Środowisko graficzne, które można dołożyć do obrazu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DesktopOption {
+    pub id: &'static str,
+    pub label: &'static str,
+    /// Pakiety dokładane do planu przy wyborze tego środowiska.
+    pub packages: &'static [&'static str],
+}
+
+pub const DESKTOP_OPTIONS: &[DesktopOption] = &[
+    DesktopOption {
+        id: "luna",
+        label: "Luna",
+        packages: &[],
+    },
+    DesktopOption {
+        id: "kde",
+        label: "KDE Plasma",
+        packages: &["kde-plasma"],
+    },
+    DesktopOption {
+        id: "xfce",
+        label: "Xfce",
+        packages: &["xfce4", "pagan-xfce-look", "pagan-xfce-panel-layout"],
+    },
+];
+
+pub fn desktop_option(id: &str) -> Option<&'static DesktopOption> {
+    DESKTOP_OPTIONS.iter().find(|option| option.id == id)
+}
+
+fn default_desktop() -> String {
+    "luna".to_owned()
+}
+
+pub fn desktop_label(id: &str) -> &'static str {
+    desktop_option(id)
+        .map(|option| option.label)
+        .unwrap_or("Custom")
+}
+
 /// Tożsamość tworzonej dystrybucji.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Identity {
@@ -129,6 +237,9 @@ impl Identity {
     }
 }
 
+/// Odpis oficjalnego klucza repozytorium PaganOS (`/etc/pag/trusted.json`).
+pub const PAGAN_STABLE_FINGERPRINT: &str = "157FDE15A424C89FFA9401D4A14CBE52BE0D63F5";
+
 /// Repozytorium PAG. `url` + opcjonalny przypięty fingerprint klucza.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Repository {
@@ -147,7 +258,9 @@ impl Repository {
             id: "pagan".to_owned(),
             name: "PaganOS".to_owned(),
             url: "https://repo.paganlinux.eu/stable".to_owned(),
-            fingerprint: String::new(),
+            // Oficjalny klucz stabilnego repozytorium PaganOS. Systemowy
+            // `/etc/pag/trusted.json` może go nadpisać po rotacji klucza.
+            fingerprint: PAGAN_STABLE_FINGERPRINT.to_owned(),
             builtin: true,
             include_in_system: true,
         }
@@ -259,6 +372,15 @@ pub struct IsoPlan {
     pub repositories: Vec<Repository>,
     /// Nazwy dodatkowych pakietów (bez zależności — te dolicza backend).
     pub packages: Vec<String>,
+    /// Pakiety z systemu bazowego, których nie kopiujemy do obrazu.
+    #[serde(default)]
+    pub exclude_packages: Vec<String>,
+    /// Docelowe środowisko graficzne (`luna`, `kde`, `xfce`).
+    #[serde(default = "default_desktop")]
+    pub desktop_environment: String,
+    /// Wykryte środowisko systemu, z którego klonujemy styl.
+    #[serde(default = "default_desktop")]
+    pub source_desktop: String,
     pub style: StyleOptions,
     pub build: BuildOptions,
 }
@@ -270,6 +392,9 @@ impl Default for IsoPlan {
             base_source: "/".to_owned(),
             repositories: vec![Repository::pagan()],
             packages: Vec::new(),
+            exclude_packages: Vec::new(),
+            desktop_environment: default_desktop(),
+            source_desktop: default_desktop(),
             style: StyleOptions::default(),
             build: BuildOptions::default(),
         }
@@ -298,6 +423,45 @@ impl IsoPlan {
 
     pub fn is_selected(&self, name: &str) -> bool {
         self.packages.iter().any(|candidate| candidate == name)
+    }
+
+    /// Posortowana, unikalna lista wykluczeń.
+    pub fn excluded_packages(&self) -> Vec<String> {
+        let mut names = self.exclude_packages.clone();
+        names.sort();
+        names.dedup();
+        names
+    }
+
+    pub fn set_excluded(&mut self, name: &str, excluded: bool) {
+        self.exclude_packages.retain(|candidate| candidate != name);
+        if excluded && critical_reason(name).is_none() {
+            self.exclude_packages.push(name.to_owned());
+        }
+    }
+
+    pub fn is_excluded(&self, name: &str) -> bool {
+        self.exclude_packages
+            .iter()
+            .any(|candidate| candidate == name)
+    }
+
+    /// Ustawia docelowe środowisko i podmienia przypisane mu pakiety.
+    pub fn set_desktop(&mut self, id: &str) {
+        let Some(option) = desktop_option(id) else {
+            return;
+        };
+        for candidate in DESKTOP_OPTIONS {
+            for package in candidate.packages {
+                self.packages.retain(|existing| existing != package);
+            }
+        }
+        for package in option.packages {
+            self.packages.push((*package).to_owned());
+        }
+        self.desktop_environment = option.id.to_owned();
+        self.packages.sort();
+        self.packages.dedup();
     }
 
     /// Czy repozytorium o danym URL już istnieje.
@@ -390,6 +554,16 @@ impl IsoPlan {
         for package in &self.packages {
             if !valid_package_name(package) {
                 issues.push(Issue::blocking(format!("Invalid package name: {package}")));
+            }
+        }
+
+        for package in self.excluded_packages() {
+            if !valid_package_name(&package) {
+                issues.push(Issue::blocking(format!("Invalid package name: {package}")));
+            } else if let Some(reason) = critical_reason(&package) {
+                issues.push(Issue::blocking(format!(
+                    "Cannot exclude {package}: {reason}."
+                )));
             }
         }
 
@@ -687,5 +861,35 @@ mod tests {
         assert_eq!(build.compression_label(), "none");
         build.next_compression();
         assert_eq!(build.compression_label(), "zstd");
+    }
+
+    #[test]
+    fn pagan_repository_is_pinned() {
+        let repo = Repository::pagan();
+        assert_eq!(repo.fingerprint.len(), 40);
+        assert!(repo.fingerprint.chars().all(|ch| ch.is_ascii_hexdigit()));
+        assert!(!repo.fingerprint.chars().all(|ch| ch == 'A'));
+    }
+
+    #[test]
+    fn critical_packages_cannot_be_excluded() {
+        let mut plan = valid_plan();
+        plan.exclude_packages.push("kernel".to_owned());
+        assert!(!plan.is_valid());
+        plan.exclude_packages = vec!["bash".to_owned()];
+        assert!(plan.is_valid(), "{:?}", plan.validate());
+        assert_eq!(plan.excluded_packages(), vec!["bash"]);
+    }
+
+    #[test]
+    fn desktop_selection_swaps_its_packages() {
+        let mut plan = valid_plan();
+        plan.set_desktop("xfce");
+        assert!(plan.is_selected("xfce4"));
+        assert_eq!(plan.desktop_environment, "xfce");
+        plan.set_desktop("kde");
+        assert!(!plan.is_selected("xfce4"));
+        assert!(plan.is_selected("kde-plasma"));
+        assert_eq!(plan.desktop_environment, "kde");
     }
 }

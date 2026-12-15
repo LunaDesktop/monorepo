@@ -182,6 +182,14 @@ pub const DEFAULT_ICON_SET: &str = "Luna-Icons";
 /// Katalogi, w których szukamy zestawów ikon (kolejność = priorytet).
 pub fn icon_search_dirs() -> Vec<PathBuf> {
     let mut dirs = bundled_icon_dirs();
+    if let Some(style) = crate::appearance::ThemeSettings::load()
+        .style()
+        .and_then(crate::theme_file::load_assets)
+        .and_then(|assets| assets.icon_theme)
+        .and_then(|path| path.parent().map(Path::to_path_buf))
+    {
+        dirs.insert(0, style);
+    }
     if let Some(data) = std::env::var_os("XDG_DATA_HOME").filter(|value| !value.is_empty()) {
         dirs.push(PathBuf::from(data).join("icons"));
     } else if let Some(home) = std::env::var_os("HOME") {
@@ -330,6 +338,20 @@ fn parse_index_theme(text: &str, key: &str) -> Option<String> {
 
 /// Znajduje zestaw o podanej nazwie katalogu.
 pub fn find_icon_set(name: &str) -> Option<IconSet> {
+    if let Some(path) = crate::appearance::ThemeSettings::load()
+        .style()
+        .and_then(crate::theme_file::load_assets)
+        .and_then(|assets| assets.icon_theme)
+        .filter(|path| path.file_name().and_then(|file| file.to_str()) == Some(name))
+    {
+        return Some(IconSet {
+            name: name.to_owned(),
+            comment: std::fs::read_to_string(path.join("index.theme"))
+                .ok()
+                .and_then(|text| parse_index_theme(&text, "Comment")),
+            path,
+        });
+    }
     external_icon_sets()
         .into_iter()
         .find(|set| set.name == name)
@@ -413,6 +435,21 @@ impl IconSettings {
             .unwrap_or_default()
     }
 
+    /// Zestaw efektywny: ikony z pakietu motywu mają pierwszeństwo, jeśli są
+    /// jawnie zadeklarowane; w przeciwnym razie używa wyboru z `icons.conf`.
+    pub fn effective_external(&self) -> Option<String> {
+        crate::appearance::ThemeSettings::load()
+            .style()
+            .and_then(crate::theme_file::load_assets)
+            .and_then(|assets| assets.icon_theme)
+            .and_then(|path| {
+                path.file_name()
+                    .and_then(|name| name.to_str())
+                    .map(str::to_owned)
+            })
+            .or_else(|| self.external.clone())
+    }
+
     pub fn parse(text: &str) -> Self {
         let mut out = Self::default();
         for (key, value) in parse_pairs(text) {
@@ -491,9 +528,9 @@ impl IconSettings {
 
     /// Ponownie stosuje bieżący wybór (np. po nieudanym zapisie).
     pub fn apply_current_global(&self) {
-        if let Some(name) = &self.external {
-            if find_icon_set(name).is_some() {
-                apply_icon_theme_globally(name);
+        if let Some(name) = self.effective_external() {
+            if find_icon_set(&name).is_some() {
+                apply_icon_theme_globally(&name);
             }
         } else if let Some(previous) = &self.previous_gtk_theme {
             apply_icon_theme_globally(previous);

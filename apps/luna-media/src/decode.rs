@@ -4,11 +4,14 @@
 //! Pozostałe formaty oraz filmy dekoduje `ffmpeg` — tak samo jak menedżer plików
 //! korzysta z `bsdtar`/`7z`, zamiast wciągać ciężkie biblioteki.
 
+use std::io::Read;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::{Arc, OnceLock};
 
 use libluna_render::ImageData;
+
+const MAX_MEDIA_INPUT_BYTES: u64 = 512 * 1024 * 1024;
 
 /// Czy w `PATH` jest program o tej nazwie.
 pub fn in_path(name: &str) -> bool {
@@ -47,7 +50,7 @@ pub struct PdfText {
 /// Prostokąty są w punktach PDF; UI skaluje je do prostokąta wyrenderowanej
 /// strony, dzięki czemu zaznaczanie działa też po zoomie.
 pub fn pdf_text(path: &Path, page: usize) -> Option<PdfText> {
-    if !in_path("pdftotext") {
+    if !file_within_limit(path, MAX_MEDIA_INPUT_BYTES) || !in_path("pdftotext") {
         return None;
     }
     let number = page + 1;
@@ -164,6 +167,9 @@ fn xml_unescape(text: &str) -> String {
 ///
 /// `None` oznacza, że plik nie jest obrazem albo nie ma czym go zdekodować.
 pub fn load(path: &Path, max_side: u32) -> Option<Arc<ImageData>> {
+    if !file_within_limit(path, MAX_MEDIA_INPUT_BYTES) {
+        return None;
+    }
     let ext = path
         .extension()
         .and_then(|e| e.to_str())
@@ -175,16 +181,13 @@ pub fn load(path: &Path, max_side: u32) -> Option<Arc<ImageData>> {
         decode_raw(path, max_side)
     } else {
         match ext.as_str() {
-            "png" => std::fs::read(path)
-                .ok()
+            "png" => read_limited(path, MAX_MEDIA_INPUT_BYTES)
                 .and_then(|bytes| libluna_render::wallpaper::decode_png(&bytes))
                 .or_else(|| ffmpeg_image(path, max_side)),
-            "jpg" | "jpeg" => std::fs::read(path)
-                .ok()
+            "jpg" | "jpeg" => read_limited(path, MAX_MEDIA_INPUT_BYTES)
                 .and_then(|bytes| decode_jpeg(&bytes, max_side))
                 .or_else(|| ffmpeg_image(path, max_side)),
-            "svg" => std::fs::read(path)
-                .ok()
+            "svg" => read_limited(path, MAX_MEDIA_INPUT_BYTES)
                 .and_then(|bytes| decode_svg(&bytes, max_side)),
             _ => ffmpeg_image(path, max_side),
         }
@@ -193,13 +196,30 @@ pub fn load(path: &Path, max_side: u32) -> Option<Arc<ImageData>> {
 }
 
 /// Czy jest czym renderować PDF-y (`pdfinfo` + `pdftocairo`/`pdftoppm`).
+fn file_within_limit(path: &Path, limit: u64) -> bool {
+    std::fs::metadata(path).is_ok_and(|metadata| metadata.is_file() && metadata.len() <= limit)
+}
+
+fn read_limited(path: &Path, limit: u64) -> Option<Vec<u8>> {
+    let file = std::fs::File::open(path).ok()?;
+    let metadata = file.metadata().ok()?;
+    if !metadata.is_file() || metadata.len() > limit {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    file.take(limit.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .ok()?;
+    (bytes.len() as u64 <= limit).then_some(bytes)
+}
+
 pub fn have_pdf() -> bool {
     in_path("pdfinfo") && (in_path("pdftocairo") || in_path("pdftoppm"))
 }
 
 /// Liczba stron PDF (z `pdfinfo`).
 pub fn pdf_page_count(path: &Path) -> Option<usize> {
-    if !in_path("pdfinfo") {
+    if !file_within_limit(path, MAX_MEDIA_INPUT_BYTES) || !in_path("pdfinfo") {
         return None;
     }
     let output = Command::new("pdfinfo")
@@ -234,6 +254,9 @@ pub fn parse_pdfinfo(text: &str) -> Option<usize> {
 /// `max_side` ogranicza dłuższy bok — poppler skaluje stronę, więc 2200 px
 /// wystarcza do ostrego zoomu bez trzymania w pamięci ogromnego bufora.
 pub fn pdf_page(path: &Path, page: usize, max_side: u32) -> Option<ImageData> {
+    if !file_within_limit(path, MAX_MEDIA_INPUT_BYTES) {
+        return None;
+    }
     let number = page + 1;
     let max_side = max_side.max(64);
     let image = if in_path("pdftocairo") {
@@ -635,6 +658,15 @@ fn decode_ppm(bytes: &[u8], max_side: u32) -> Option<ImageData> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bounded_file_reads_reject_oversized_inputs() {
+        let path = std::env::temp_dir().join(format!("luna-media-limit-{}", std::process::id()));
+        std::fs::write(&path, b"12345").unwrap();
+        assert_eq!(read_limited(&path, 5).as_deref(), Some(&b"12345"[..]));
+        assert!(read_limited(&path, 4).is_none());
+        let _ = std::fs::remove_file(path);
+    }
 
     #[test]
     fn fit_keeps_aspect_ratio() {

@@ -26,7 +26,7 @@ use crate::archive;
 use crate::list;
 use crate::model::{format_mtime, human_size, SortKey};
 use crate::open_with::{self, DesktopApp, OpenWithDialog, ROW_H as OPEN_ROW_H};
-use crate::ops::Job;
+use crate::ops::{self, Job};
 use crate::places;
 use crate::prefs;
 use crate::trash;
@@ -1746,6 +1746,23 @@ pub fn handle_events(
                     }
                 }
                 if app.drag.as_ref().is_some_and(|d| d.active) {
+                    // Przy wciśniętym przycisku kompozytor często nie wysyła
+                    // `PointerLeave` (implicit grab), ale wysyła ruch poza
+                    // powierzchnię. Wtedy oddajemy pliki systemowemu DnD.
+                    if !Rect::from_size(size).contains(p) {
+                        if let Some(drag) = app.drag.take() {
+                            app.pending_external_drag = Some(drag.paths);
+                        }
+                        app.tooltip = None;
+                        app.controls_hover = None;
+                        app.tab_hover = None;
+                        app.path_hover = None;
+                        app.sidebar.set_hovered(None);
+                        for pane in &mut app.panes {
+                            pane.view.set_hovered(None);
+                        }
+                        continue;
+                    }
                     let (target, rect) = drop_target_at(app, &lay, p, theme);
                     if let Some(drag) = &mut app.drag {
                         drag.target = target;
@@ -2186,7 +2203,12 @@ fn on_left_release(
     let Some(drag) = app.drag.take() else {
         return;
     };
-    if !drag.active || !Rect::from_size(size).contains(p) {
+    if !drag.active {
+        return;
+    }
+    // Awaryjnie: puszczenie poza oknem bez wcześniejszego ruchu granicznego.
+    if !Rect::from_size(size).contains(p) {
+        app.pending_external_drag = Some(drag.paths);
         return;
     }
     // Cel liczymy ponownie na pozycji puszczenia — ostatni ruch mógł nie dotrzeć.
@@ -2588,8 +2610,11 @@ fn on_key(
         }
         0xffbe => {} // F1
         0xffbf => {
-            // F2 — zmiana nazwy
-            if let Some(entry) = app.pane().primary().cloned() {
+            // F2 — zmiana nazwy (wielu plików, gdy zaznaczono więcej niż jeden)
+            let selection = app.pane().selection();
+            if selection.len() > 1 {
+                app.pane_mut().edit = Some(EditState::batch_rename(&selection));
+            } else if let Some(entry) = app.pane().primary().cloned() {
                 app.pane_mut().edit = Some(EditState::rename(&entry.path));
             }
         }
@@ -2757,6 +2782,13 @@ fn apply_edit(app: &mut App) {
     // Sekretny kod nie tworzy pliku — otwiera księżycowe jajko.
     if libluna_core::egg::matches(&text) {
         app.show_egg();
+        return;
+    }
+    if !edit.rename_many.is_empty() {
+        let pairs = ops::batch_names(&edit.rename_many, &text);
+        if !pairs.is_empty() {
+            app.submit(Job::RenameMany { pairs });
+        }
         return;
     }
     if let Some(from) = edit.rename {
@@ -3143,7 +3175,10 @@ fn run_menu(app: &mut App, index: usize) {
             }
         }
         MenuCmd::Rename => {
-            if let Some((path, _)) = target {
+            let selection = app.pane().selection();
+            if selection.len() > 1 {
+                app.pane_mut().edit = Some(EditState::batch_rename(&selection));
+            } else if let Some((path, _)) = target {
                 app.pane_mut().edit = Some(EditState::rename(&path));
             }
         }
@@ -3771,6 +3806,34 @@ mod tests {
         handle_events(
             &mut app,
             &[Event::PointerLeave],
+            Size::new(1120.0, 720.0),
+            &theme,
+            &text,
+        );
+        assert!(app.drag.is_none(), "wewnętrzne przeciąganie kończy się");
+        assert_eq!(app.pending_external_drag, Some(vec![path]));
+    }
+
+    #[test]
+    fn dragging_outside_the_window_hands_files_to_the_compositor() {
+        let mut app = app();
+        let path = std::env::temp_dir().join("poza-oknem.txt");
+        app.drag = Some(DragState {
+            paths: vec![path.clone()],
+            start: Point::new(10.0, 10.0),
+            active: true,
+            copy: false,
+            target: None,
+            target_rect: None,
+        });
+        let theme = Theme::light();
+        let text = TextEngine::none();
+        handle_events(
+            &mut app,
+            &[Event::PointerMotion {
+                position: Point::new(1400.0, 200.0),
+                modifiers: Modifiers::default(),
+            }],
             Size::new(1120.0, 720.0),
             &theme,
             &text,

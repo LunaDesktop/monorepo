@@ -46,11 +46,80 @@ LUKS_UUID=
 USER_PASSWORD=
 ROOT_PASSWORD=
 LUKS_PASSPHRASE=
+VALIDATE_ONLY=0
+SYSFS_ROOT=${LUNA_SYSFS_ROOT:-/sys}
 
 say() { printf '%s\n' "$*"; }
 step() { printf 'STEP: %s\n' "$*"; }
 progress() { printf 'PROGRESS: %s\n' "$*"; }
 die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
+
+# Rozwiązuje dowiązania (np. /dev/disk/by-id/...) do właściwej ścieżki /dev.
+canonical_block() {
+    [ -n "$1" ] || { printf '%s' ""; return 0; }
+    readlink -f -- "$1" 2>/dev/null || printf '%s' "$1"
+}
+
+# Nazwa dysku nadrzędnego dla partycji (np. sda dla sda1).
+part_parent() {
+    dev=$1
+    base=$(basename "$dev")
+    if command -v lsblk >/dev/null 2>&1; then
+        parent=$(lsblk -no PKNAME "$dev" 2>/dev/null | head -n1 || true)
+        if [ -n "$parent" ]; then
+            printf '%s' "$parent"
+            return 0
+        fi
+    fi
+    link=$(readlink -f "$SYSFS_ROOT/class/block/$base" 2>/dev/null || true)
+    [ -n "$link" ] || return 1
+    parent=$(basename "$(dirname "$link")")
+    [ -n "$parent" ] || return 1
+    printf '%s' "$parent"
+}
+
+# Wymaga, aby partycja była partycją wskazanego --disk.
+require_part_of_disk() {
+    dev=$1
+    what=$2
+    [ -n "$dev" ] || return 0
+    if [ "$VALIDATE_ONLY" != 1 ]; then
+        [ -b "$dev" ] || die "$what is not a block device: $dev"
+    fi
+    case "$dev" in
+        /dev/*) ;;
+        *) die "$what must be an absolute /dev path: $dev" ;;
+    esac
+    base=$(basename "$dev")
+    [ -e "$SYSFS_ROOT/class/block/$base/partition" ] \
+        || die "$what is not a partition: $dev"
+    parent=$(part_parent "$dev") || die "cannot determine the parent disk of $dev"
+    [ "$parent" = "$(basename "$DISK")" ] \
+        || die "$what $dev does not belong to $DISK"
+}
+
+# Odrzuca partycje będące aktywnym swapem albo montowane jako system/live.
+reject_active_partition() {
+    dev=$1
+    what=$2
+    [ -n "$dev" ] || return 0
+    if awk -v d="$dev" '$1 == d { found = 1 } END { exit found ? 0 : 1 }' \
+            /proc/swaps 2>/dev/null; then
+        die "$what $dev is active swap — refusing to modify it"
+    fi
+    mnt=
+    if command -v findmnt >/dev/null 2>&1; then
+        mnt=$(findmnt -n -o TARGET --source "$dev" 2>/dev/null | head -n1 || true)
+    fi
+    if [ -z "$mnt" ]; then
+        mnt=$(awk -v d="$dev" '$1 == d { print $2; exit }' /proc/mounts 2>/dev/null || true)
+    fi
+    [ -n "$mnt" ] || return 0
+    case "$mnt" in
+        /|/boot|/boot/*|/home|/home/*|/run/live|/run/live/*|/lib/live|/lib/live/*|/run/initramfs|/run/initramfs/*|/live|/live/*)
+            die "$what $dev is in use by $mnt — refusing to modify it" ;;
+    esac
+}
 
 usage() {
     cat <<'EOF'
@@ -83,14 +152,23 @@ while [ "$#" -gt 0 ]; do
         --efi-partition)    EFI_PART=${2:-}; shift 2 ;;
         --swap-partition)   SWAP_PART=${2:-}; shift 2 ;;
         --boot-partition)   BOOT_PART=${2:-}; shift 2 ;;
+        --validate-plan)    VALIDATE_ONLY=1; shift ;;
         --help|-h)          usage; exit 0 ;;
         *) die "unknown argument: $1" ;;
     esac
 done
 
-[ "$(id -u)" -eq 0 ] || die "must run as root (use pkexec through luna-installer)"
+[ "$VALIDATE_ONLY" = 1 ] || [ "$(id -u)" -eq 0 ] \
+    || die "must run as root (use pkexec through luna-installer)"
 [ -n "$DISK" ] || die "missing --disk"
-[ -b "$DISK" ] || die "not a block device: $DISK"
+DISK=$(canonical_block "$DISK")
+ROOT_PART=$(canonical_block "$ROOT_PART")
+EFI_PART=$(canonical_block "$EFI_PART")
+SWAP_PART=$(canonical_block "$SWAP_PART")
+BOOT_PART=$(canonical_block "$BOOT_PART")
+if [ "$VALIDATE_ONLY" != 1 ]; then
+    [ -b "$DISK" ] || die "not a block device: $DISK"
+fi
 [ -n "$HOSTNAME_VALUE" ] || die "missing --hostname"
 [ -n "$USERNAME" ] || die "missing --username"
 [ -n "$FULL_NAME" ] || die "missing --full-name"
@@ -115,6 +193,39 @@ case "$TIMEZONE" in *..*|*[!A-Za-z0-9_/+.-]*) die "invalid timezone" ;; esac
 case "$KB_LAYOUT" in *[!A-Za-z0-9_-]*) die "invalid keyboard layout" ;; esac
 case "$KB_VARIANT" in *[!A-Za-z0-9_-]*) die "invalid keyboard variant" ;; esac
 case "$KB_MODEL" in *[!A-Za-z0-9_-]*) die "invalid keyboard model" ;; esac
+[ "${#HOSTNAME_VALUE}" -le 63 ] || die "hostname is too long"
+[ "${#USERNAME}" -le 32 ] || die "username is too long"
+[ "${#LOCALE}" -le 64 ] || die "locale is too long"
+[ "${#TIMEZONE}" -le 128 ] || die "timezone is too long"
+[ "${#FULL_NAME}" -le 64 ] || die "full name is too long (max 64)"
+cr=$(printf '\r')
+nl=$(printf '\nX'); nl=${nl%X}
+tab=$(printf '\t')
+case "$FULL_NAME" in
+    *"$cr"*|*"$nl"*|*"$tab"*|*:*|*,*) die "invalid full name" ;;
+esac
+
+require_part_of_disk "$ROOT_PART" "root partition"
+require_part_of_disk "$EFI_PART" "EFI partition"
+require_part_of_disk "$SWAP_PART" "swap partition"
+require_part_of_disk "$BOOT_PART" "boot partition"
+for pair in "$ROOT_PART:$EFI_PART" "$ROOT_PART:$SWAP_PART" "$ROOT_PART:$BOOT_PART" \
+            "$EFI_PART:$SWAP_PART" "$EFI_PART:$BOOT_PART" "$SWAP_PART:$BOOT_PART"; do
+    a=${pair%%:*}
+    b=${pair#*:}
+    if [ -n "$a" ] && [ -n "$b" ] && [ "$a" = "$b" ]; then
+        die "partition roles must use distinct devices: $a"
+    fi
+done
+reject_active_partition "$ROOT_PART" "root partition"
+reject_active_partition "$EFI_PART" "EFI partition"
+reject_active_partition "$SWAP_PART" "swap partition"
+reject_active_partition "$BOOT_PART" "boot partition"
+
+if [ "$VALIDATE_ONLY" = 1 ]; then
+    say "PLAN-OK"
+    exit 0
+fi
 
 IFS= read -r USER_PASSWORD || USER_PASSWORD=
 IFS= read -r ROOT_PASSWORD || ROOT_PASSWORD=
@@ -128,7 +239,7 @@ if [ "$ENCRYPT" = yes ] && [ -z "$(command -v cryptsetup || true)" ]; then die "
 if [ "$BOOTLOADER" = grub ] && [ -z "$(command -v grub-install || true)" ]; then die "grub-install is required"; fi
 
 BASE=$(basename "$DISK")
-if [ -e "/sys/class/block/$BASE/partition" ]; then
+if [ -e "$SYSFS_ROOT/class/block/$BASE/partition" ]; then
     die "$DISK is a partition, not a whole disk"
 fi
 
@@ -396,15 +507,6 @@ elif [ "$MODE" = free ]; then
 else
     [ -n "$ROOT_PART" ] || die "manual mode requires --root-partition"
     [ "$EFI" = "1" ] && [ -z "$EFI_PART" ] && die "manual UEFI mode requires --efi-partition"
-    [ -b "$ROOT_PART" ] || die "not a block device: $ROOT_PART"
-    if [ -n "$EFI_PART" ] && [ ! -b "$EFI_PART" ]; then die "not a block device: $EFI_PART"; fi
-    if [ -n "$SWAP_PART" ] && [ ! -b "$SWAP_PART" ]; then die "not a block device: $SWAP_PART"; fi
-    if awk -v p="$ROOT_PART" '$1 == p { found = 1 } END { exit found ? 0 : 1 }' /proc/mounts; then
-        die "$ROOT_PART is mounted"
-    fi
-    if [ -n "$SWAP_PART" ] && { [ "$SWAP_PART" = "$ROOT_PART" ] || [ "$SWAP_PART" = "$EFI_PART" ]; }; then
-        die "swap partition must be different from the root/EFI partitions"
-    fi
     wipe_signatures "$ROOT_PART"
 fi
 

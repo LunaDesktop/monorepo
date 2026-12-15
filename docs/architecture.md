@@ -71,7 +71,10 @@ Widget:
 
 - Okna aplikacji: `xdg-shell` z dekoracjami po stronie klienta (CSD) — sami rysujemy HeaderBar.
 - Panele/powłoka: `wlr-layer-shell` (jak `karton-shell`).
-- Do rozważenia później: `xdg-decoration`, `fractional-scale-v1`, `viewporter`,
+- Skalowanie: `wp_fractional_scale_v1` + `wp_viewporter` — powierzchnie renderują się
+  w dokładnej skali wyjścia (1.25/1.5×), więc tekst nie jest rozmyty przez rozciąganie
+  bufora 1×. Bez tych protokołów zostaje całkowity `wl_surface.set_buffer_scale`.
+- Do rozważenia później: `xdg-decoration`,
   `foreign-toplevel-management` (integracja z panelem zadań), `idle-inhibit`.
 - Buforowanie: start od `wl_shm` (CPU), później opcjonalny backend EGL/`wl_drm`.
 

@@ -68,6 +68,37 @@ impl FontSettings {
         settings
     }
 
+    /// Konfiguracja efektywna: jawny wybór użytkownika ma pierwszeństwo przed
+    /// fontem dostarczonym przez aktywny pakiet motywu.
+    pub fn effective() -> Self {
+        let mut settings = Self::load();
+        let Some(style) = crate::appearance::ThemeSettings::load()
+            .style()
+            .map(str::to_owned)
+        else {
+            return settings;
+        };
+        let Some(assets) = crate::theme_file::load_assets(&style) else {
+            return settings;
+        };
+        if settings.regular.is_none() {
+            settings.regular = assets.font_regular;
+            if settings.bold.is_none() {
+                settings.bold = settings.regular.as_deref().and_then(bold_sibling_by_name);
+            }
+            if settings.name.is_none() {
+                settings.name = settings.regular.as_deref().map(face_name);
+            }
+        }
+        if settings.mono.is_none() {
+            settings.mono = assets.font_mono;
+            if settings.mono_bold.is_none() {
+                settings.mono_bold = settings.mono.as_deref().and_then(bold_sibling_by_name);
+            }
+        }
+        settings
+    }
+
     /// Parsuje format `klucz = wartość`.
     pub fn parse(text: &str) -> Self {
         let mut settings = Self::default();
@@ -225,7 +256,7 @@ pub fn families() -> Vec<FontFamily> {
     if out.is_empty() {
         out = scan_families();
     }
-    out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    out.sort_by_key(|family| family.name.to_lowercase());
     out.dedup_by(|a, b| a.name.eq_ignore_ascii_case(&b.name));
     out
 }
@@ -382,13 +413,19 @@ pub fn install_file(path: &Path) -> Result<PathBuf, String> {
     if !same_file(path, &dest) {
         std::fs::copy(path, &dest).map_err(|err| format!("kopiowanie fontu: {err}"))?;
     }
-    refresh_cache();
+    refresh_cache(&dir);
     Ok(dest)
 }
 
-fn refresh_cache() {
+fn refresh_cache(dir: &Path) {
+    // Skanujemy tylko katalog użytkownika — pełny `fc-cache -f` potrafi trwać
+    // kilka sekund na dużym zestawie fontów systemowych.
+    //
+    // Scan only the user directory: a full `fc-cache -f` can take seconds on a
+    // large system font collection.
     let _ = Command::new("fc-cache")
         .arg("-f")
+        .arg(dir)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -477,6 +514,24 @@ mod tests {
         assert!(is_font_file(Path::new("/tmp/a.ttc")));
         assert!(!is_font_file(Path::new("/tmp/a.png")));
         assert!(!is_font_file(Path::new("/tmp/a")));
+    }
+
+    #[test]
+    fn lists_system_families_when_fontconfig_is_present() {
+        let has_fc_list = Command::new("fc-list")
+            .arg("--version")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map(|status| status.success())
+            .unwrap_or(false);
+        if !has_fc_list {
+            return;
+        }
+        let families = families();
+        assert!(!families.is_empty(), "fc-list powinien zwrócić rodziny");
+        assert!(families.iter().all(|family| family.regular.is_file()));
     }
 
     #[test]

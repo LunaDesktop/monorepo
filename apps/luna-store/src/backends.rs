@@ -18,7 +18,7 @@ use std::process::{Command, Stdio};
 
 use serde_json::Value;
 
-use crate::config::{which, Privilege, RepoConfig};
+use crate::config::{Privilege, RepoConfig};
 use crate::model::{compare_versions, BackendKind, RawPackage};
 
 /// Ustawienia przekazywane do wątku roboczego.
@@ -84,12 +84,15 @@ fn run_program(program: &str, args: &[String], password: Option<&str>) -> Result
         .env("LC_ALL", "C")
         .env("LANG", "C")
         .env("DEBIAN_FRONTEND", "noninteractive")
-        .env("PAG_LANG", "en")
-        .stdin(if password.is_some() {
-            Stdio::piped()
-        } else {
-            Stdio::null()
-        });
+        .env("PAG_LANG", "en");
+    if is_privilege_wrapper(program) {
+        command.env("PATH", libluna_core::trusted::SAFE_PATH);
+    }
+    command.stdin(if password.is_some() {
+        Stdio::piped()
+    } else {
+        Stdio::null()
+    });
     let output = if let Some(password) = password {
         let mut child = command.spawn().map_err(|err| format!("{program}: {err}"))?;
         if let Some(mut stdin) = child.stdin.take() {
@@ -231,7 +234,8 @@ pub fn execute_logged(
             file.try_clone()
                 .map_err(|err| format!("{}: {err}", log.display()))?,
         );
-        let mut child = Command::new(&program)
+        let mut command = Command::new(&program);
+        command
             .args(&args)
             .env("LC_ALL", "C")
             .env("LANG", "C")
@@ -243,9 +247,11 @@ pub fn execute_logged(
                 Stdio::null()
             })
             .stdout(stdout)
-            .stderr(stderr)
-            .spawn()
-            .map_err(|err| format!("{program}: {err}"))?;
+            .stderr(stderr);
+        if is_privilege_wrapper(&program) {
+            command.env("PATH", libluna_core::trusted::SAFE_PATH);
+        }
+        let mut child = command.spawn().map_err(|err| format!("{program}: {err}"))?;
         if let (Some(password), Some(mut stdin)) = (password, child.stdin.take()) {
             // Hasło idzie przez stdin, nigdy przez argv ani dziennik.
             let _ = writeln!(stdin, "{password}");
@@ -287,8 +293,38 @@ pub fn execute_logged(
 }
 
 /// Ścieżka narzędzia do podnoszenia uprawnień (PKEXEC/SUDO) niezależnie od PATH.
+///
+/// Wymagamy zaufanego pliku root-owned z bitem setuid — w przeciwnym razie
+/// podstawiony `pkexec`/`sudo` z katalogu użytkownika mógłby przechwycić hasło
+/// albo wykonać polecenie w imieniu użytkownika zamiast roota.
 fn privilege_program(name: &str) -> Option<String> {
-    which(name).map(|path| path.display().to_string())
+    libluna_core::trusted::trusted_setuid_program(name).map(|path| path.display().to_string())
+}
+
+/// Rozwiązuje program operacji uprzywilejowanej wyłącznie do zaufanej ścieżki.
+fn trusted_operation_program(program: &str) -> Result<String, String> {
+    let path = Path::new(program);
+    let trusted = if path.is_absolute() {
+        libluna_core::trusted::trusted_absolute_program(path)
+    } else {
+        libluna_core::trusted::trusted_program(program)
+    };
+    trusted
+        .map(|path| path.display().to_string())
+        .ok_or_else(|| {
+            format!(
+                "niezaufany program: {program} (oczekiwano root-owned w /usr/bin lub /usr/sbin)"
+            )
+        })
+}
+
+fn is_privilege_wrapper(program: &str) -> bool {
+    matches!(
+        Path::new(program)
+            .file_name()
+            .and_then(|name| name.to_str()),
+        Some("sudo" | "pkexec")
+    )
 }
 
 /// Jedno polecenie po opakowaniu w narzędzie podnoszenia uprawnień.
@@ -307,9 +343,14 @@ fn apply_privilege(settings: WorkerSettings, operation: &Operation) -> Result<Wr
             sudo_password: false,
         });
     }
-    let resolved = which(&operation.program)
-        .map(|path| path.display().to_string())
-        .unwrap_or_else(|| operation.program.clone());
+    // Przy realnym podnoszeniu uprawnień program musi być zaufany. Dla
+    // `Privilege::None` nie ma eskalacji, więc zachowujemy dotychczasowe
+    // zachowanie (np. testy bez zainstalowanego `pacman`).
+    let resolved = if settings.privilege == Privilege::None {
+        operation.program.clone()
+    } else {
+        trusted_operation_program(&operation.program)?
+    };
     let wrap = |program: String, prefix: &[&str], sudo_password: bool| Wrapped {
         program,
         args: prefix
@@ -1999,9 +2040,11 @@ mod tests {
     }
 
     fn privileged_op() -> Operation {
+        // `true` jest root-owned w standardowym systemie, więc test nie zależy
+        // od zainstalowanego `pacman`/`apt`.
         Operation {
-            program: "pacman".into(),
-            args: vec!["-S".into(), "bash".into()],
+            program: "true".into(),
+            args: vec!["--test".into()],
             privileged: true,
         }
     }
@@ -2010,8 +2053,8 @@ mod tests {
     fn privilege_none_runs_command_directly() {
         let wrapped =
             apply_privilege(WorkerSettings::new(Privilege::None), &privileged_op()).unwrap();
-        assert_eq!(wrapped.program, "pacman");
-        assert_eq!(wrapped.args, vec!["-S", "bash"]);
+        assert_eq!(wrapped.program, "true");
+        assert_eq!(wrapped.args, vec!["--test"]);
         assert!(!wrapped.sudo_password);
     }
 
@@ -2021,8 +2064,8 @@ mod tests {
             apply_privilege(WorkerSettings::new(Privilege::Auto), &privileged_op()).unwrap();
         if crate::admin::pkexec_usable() {
             assert!(wrapped.program.ends_with("pkexec"), "{}", wrapped.program);
-            assert!(wrapped.args[0].ends_with("pacman"));
-            assert_eq!(&wrapped.args[1..], ["-S", "bash"]);
+            assert!(wrapped.args[0].ends_with("true"));
+            assert_eq!(&wrapped.args[1..], ["--test"]);
         } else {
             // Bez setuid pkexec Auto przechodzi na sudo (z hasłem z UI albo -n).
             assert!(wrapped.program.ends_with("sudo"), "{}", wrapped.program);
@@ -2031,20 +2074,19 @@ mod tests {
 
     #[test]
     fn sudo_runs_non_interactively_without_password() {
-        if which("sudo").is_none() {
-            return;
+        if crate::admin::sudo_usable() {
+            let wrapped =
+                apply_privilege(WorkerSettings::new(Privilege::Sudo), &privileged_op()).unwrap();
+            assert!(wrapped.program.ends_with("sudo"), "{}", wrapped.program);
+            assert_eq!(wrapped.args[0], "-n");
+            assert!(wrapped.args[1].ends_with("true"));
+            assert!(!wrapped.sudo_password);
         }
-        let wrapped =
-            apply_privilege(WorkerSettings::new(Privilege::Sudo), &privileged_op()).unwrap();
-        assert!(wrapped.program.ends_with("sudo"), "{}", wrapped.program);
-        assert_eq!(wrapped.args[0], "-n");
-        assert!(wrapped.args[1].ends_with("pacman"));
-        assert!(!wrapped.sudo_password);
     }
 
     #[test]
     fn sudo_with_password_reads_it_from_stdin() {
-        if which("sudo").is_none() {
+        if !crate::admin::sudo_usable() {
             return;
         }
         let settings = WorkerSettings::new(Privilege::Sudo).with_password(Some("tajne".into()));

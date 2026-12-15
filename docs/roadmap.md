@@ -307,11 +307,20 @@ a na końcu odtworzył realne aplikacje środowiska Luna z makiet.
 
 ## Bezpieczeństwo i prywatność (`luna-security`)
 
-✅ **Monitor prywatności**: daemon wykrywa użycie mikrofonu/kamery (PipeWire +
-`/proc/<pid>/fd`) i publiczne połączenia sieciowe, pokazuje ikony na panelu i prosi
-o zgodę modalem w powłoce; decyzje zapisuje w `~/.config/luna/security.conf`.
-CLI: `luna-security status/pending/allow/deny/reset/log/scan/watch`.
-Szczegóły i ograniczenia (brak blokowania pakietów): [`docs/security.md`](security.md).
+✅ **Monitor i strażnik uprawnień**: daemon wykrywa użycie mikrofonu/kamery
+(PipeWire + `/proc/<pid>/fd`) i publiczne połączenia sieciowe, pokazuje ikony
+na panelu i prosi o zgodę modalem w powłoce; decyzje zapisuje w
+`~/.config/luna/security.conf`.
+✅ **Egzekwowanie („Mjolnir”)**: `deny` odcina sieć (cgroup v2 + `nftables`),
+niszczy i wycisza strumienie PipeWire, a bezpośredni dostęp do urządzenia kończy
+`SIGKILL`; opcjonalny `freeze_on_ask` wstrzymuje proces na czas prośby.
+✅ **Włącznik systemowy**: `/etc/luna/security.enabled`, przełącznik w
+**Ustawienia → Prywatność i bezpieczeństwo** (hasło administratora) oraz
+`luna-security set-enabled on|off`.
+✅ **Luna Tasks → Prywatność**: podgląd aktywności i decyzji `luna-security`
+w menedżerze zadań (`Ctrl+P`).
+CLI: `luna-security status/pending/allow/deny/reset/log/scan/watch/set-enabled`.
+Szczegóły: [`docs/security.md`](security.md).
 
 ## Kompozytor (Selene)
 

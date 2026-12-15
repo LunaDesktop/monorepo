@@ -170,6 +170,16 @@ impl Viewer {
                 }
                 Err(error) => self.video_error = Some(error),
             },
+            MediaKind::Audio => match VideoPlayer::open(&item.path, muted) {
+                Ok(mut player) => {
+                    player.play();
+                    self.controls = MediaControls::new(item.name.clone(), player.spec().summary());
+                    self.controls
+                        .set_times("0:00", format_duration(player.duration()));
+                    self.video = Some(player);
+                }
+                Err(error) => self.video_error = Some(error),
+            },
             MediaKind::Pdf => {
                 self.load_error_key = "Cannot read this PDF";
                 if !decode::have_pdf() {
@@ -672,14 +682,16 @@ impl App {
 
     /// Tekst paska stanu galerii.
     pub fn status_text(&self) -> String {
-        let (images, videos, documents) = count_kinds(&self.items);
+        let (images, videos, audio, documents) = count_kinds(&self.items);
         let size: u64 = self.items.iter().map(|item| item.size).sum();
         format!(
-            "{}: {} · {}: {} · {}: {} · {}",
+            "{}: {} · {}: {} · {}: {} · {}: {} · {}",
             tr("Images"),
             images,
             tr("Videos"),
             videos,
+            tr("Audio"),
+            audio,
             tr("Documents"),
             documents,
             human_size(size)
@@ -977,9 +989,7 @@ pub fn run(title: &str, app_id: &str) -> Result<(), Box<dyn Error>> {
     let title = tr(title);
 
     let settings = ThemeSettings::load();
-    let system_dark = std::env::var("LUNA_SYSTEM_DARK")
-        .map(|v| !v.is_empty() && v != "0")
-        .unwrap_or(false);
+    let system_dark = libluna_core::system_dark();
 
     let prefs = Prefs::load();
     let (dir, open) = parse_start(&prefs);

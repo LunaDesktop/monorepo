@@ -18,6 +18,7 @@
 pub mod damage;
 pub mod gbm;
 pub mod gpu;
+pub mod imageops;
 mod path_cache;
 pub mod renderer;
 pub mod scene;

@@ -18,6 +18,7 @@
 #   bin/luna-media (przeglądarka obrazów i filmów: libLuna + ffmpeg)
 #   bin/luna-clock (czas: zegar, minutnik, stoper, strefy czasowe i kalendarz)
 #   bin/luna-calculator (kalkulator standardowy i naukowy)
+#   bin/luna-tasks (menedżer procesów i monitor systemu)
 #
 # Demo/galeria widgetów (`bin/luna-demo`, `bin/luna-gallery`, `bin/luna-showcase`)
 # to dokumentacja dla deweloperów — **nie** instalujemy jej u zwykłych użytkowników.
@@ -60,6 +61,7 @@ dry_run=0
 uninstall=0
 keep_old=0
 purge_stale=0
+user_install=0
 only=""
 with_demo=0
 
@@ -97,8 +99,9 @@ Użycie: $prog [opcje]
                    które sesja mogłaby uruchomić zamiast nowej instalacji
   --user           instalacja bez roota do ~/.local (bin, share, aplikacje)
   --only NAME      tylko jeden komponent: base, selene, luna, greeter,
-                   demo, settings, files, media, clock, calculator, store,
-                   welcome, installer, editor, terminal, icons, iso
+                   demo, settings, files, media, clock, calculator, tasks,
+                   store, welcome, installer, editor, terminal, portal, package,
+                   icons, iso
   --with-demo      doinstaluj demo/galerię widgetów (luna-demo, luna-gallery,
                    luna-showcase). Domyślnie pomijane — to narzędzie dla
                    deweloperów, nie część pulpitu dla zwykłego użytkownika.
@@ -120,7 +123,7 @@ while [ $# -gt 0 ]; do
         --uninstall) uninstall=1; shift ;;
         --keep-old) keep_old=1; shift ;;
         --purge-stale) purge_stale=1; shift ;;
-        --user) prefix="${HOME:?brak HOME}/.local"; shift ;;
+        --user) prefix="${HOME:?brak HOME}/.local"; user_install=1; shift ;;
         --only) only="$2"; shift 2 ;;
         --only=*) only="${1#*=}"; shift ;;
         --with-demo) with_demo=1; shift ;;
@@ -130,8 +133,8 @@ while [ $# -gt 0 ]; do
 done
 
 case "$only" in
-    ""|base|selene|luna|greeter|demo|settings|files|media|clock|calculator|store|welcome|installer|editor|terminal|icons|iso) ;;
-    *) echo "nieznany komponent: $only (dozwolone: base, selene, luna, greeter, demo, settings, files, media, clock, calculator, store, welcome, installer, editor, terminal, icons, iso)" >&2; exit 2 ;;
+    ""|base|selene|luna|greeter|demo|settings|files|media|clock|calculator|tasks|store|welcome|installer|editor|terminal|portal|package|icons|iso) ;;
+    *) echo "nieznany komponent: $only (dozwolone: base, selene, luna, greeter, demo, settings, files, media, clock, calculator, tasks, store, welcome, installer, editor, terminal, portal, package, icons, iso)" >&2; exit 2 ;;
 esac
 
 # `--only demo` jest równoważne `--with-demo` (wybór komponentu to jawna zgoda).
@@ -139,7 +142,27 @@ if [ "$only" = "demo" ]; then
     with_demo=1
 fi
 
+# Nie budujemy jako root: pliki w `target/` i cache Cargo byłyby root-owned,
+# a kompilacja uruchamia build-script'y. Build robi użytkownik, instalacja root.
+if [ "$do_build" = 1 ] && [ "$(id -u)" -eq 0 ] \
+        && [ "${LUNA_ALLOW_ROOT_BUILD:-0}" != "1" ]; then
+    echo "budowanie jako root jest zabronione" >&2
+    echo "  najpierw zbuduj jako użytkownik:  make build" >&2
+    echo "  potem zainstaluj:                sudo $0 --no-build" >&2
+    echo "  (świadomy wyjątek dla CI: LUNA_ALLOW_ROOT_BUILD=1)" >&2
+    exit 1
+fi
+
 dest="${destdir}${prefix}"
+
+# Jednostki `systemd --user` systemd szuka w `$XDG_DATA_HOME/systemd/user`
+# (`~/.local/share/systemd/user`), a nie w `~/.local/lib/systemd/user`.
+# Przy instalacji systemowej poprawny jest `<prefix>/lib/systemd/user`.
+if [ "$user_install" = 1 ]; then
+    systemd_user_dir="$dest/share/systemd/user"
+else
+    systemd_user_dir="$dest/lib/systemd/user"
+fi
 
 # Katalog domowy **użytkownika**, który uruchomił instalator. Pod `sudo` `HOME`
 # bywa `/root` — a stare binarki testowe leżą zwykle w `~użytkownik/.local/bin`
@@ -210,6 +233,16 @@ system_name="${LUNA_SYSTEM_NAME:-}"
 files() {
     local all="${1:-}"
     emit() {
+        # W trybie --user nie instalujemy pomocników, które są uruchamiane
+        # jako root przez sudo/pkexec. Taki plik w ~/.local byłby podmienialny
+        # przez użytkownika i dawałby eskalację do roota.
+        if [ "$user_install" = 1 ]; then
+            case "$3" in
+                */bin/luna-accounts|*/bin/luna-greeter-config|*/bin/luna-security)
+                    return 0
+                    ;;
+            esac
+        fi
         printf '%s|%s|%s|%s\n' "$1" "$2" "$3" "$4"
     }
     emit "selene"   "$lib/selene"          "$dest/bin/selene"          "755"
@@ -269,6 +302,11 @@ files() {
         emit "editor" "$lib/luna-editor" "$dest/bin/luna-editor" "755"
         emit "editor" "$root/de/session/eu.luna.Editor.desktop" "$dest/share/applications/eu.luna.Editor.desktop" "644"
     fi
+    # Klient poczty Luna Mail (IMAP/SMTP) + demon powiadomień uruchamiany w sesji.
+    if [ "$all" = "all" ] || [ -f "$lib/luna-email" ]; then
+        emit "email" "$lib/luna-email" "$dest/bin/luna-email" "755"
+        emit "email" "$root/apps/email/packaging/eu.luna.Email.desktop" "$dest/share/applications/eu.luna.Email.desktop" "644"
+    fi
     # Czas i kalendarz Luna Time (binarka `luna-clock`).
     if [ "$all" = "all" ] || [ -f "$lib/luna-clock" ]; then
         emit "clock" "$lib/luna-clock" "$dest/bin/luna-clock" "755"
@@ -278,6 +316,11 @@ files() {
     if [ "$all" = "all" ] || [ -f "$lib/luna-calculator" ]; then
         emit "calculator" "$lib/luna-calculator" "$dest/bin/luna-calculator" "755"
         emit "calculator" "$root/de/session/eu.luna.Calculator.desktop" "$dest/share/applications/eu.luna.Calculator.desktop" "644"
+    fi
+    # Menedżer procesów i monitor systemu Luna Tasks.
+    if [ "$all" = "all" ] || [ -f "$lib/luna-tasks" ]; then
+        emit "tasks" "$lib/luna-tasks" "$dest/bin/luna-tasks" "755"
+        emit "tasks" "$root/apps/luna-tasks/packaging/eu.luna.Tasks.desktop" "$dest/share/applications/eu.luna.Tasks.desktop" "644"
     fi
     # Sklep z oprogramowaniem Luna Store (+ domyślny plik repozytoriów, reguła polkit).
     if [ "$all" = "all" ] || [ -f "$lib/luna-store" ]; then
@@ -309,12 +352,32 @@ files() {
     # (`RefuseManualStart=yes` blokuje ręczny start). Usługi portali mają
     # `Requisite=graphical-session.target`, więc bez tego targetu nie startują
     # przez D-Bus, a Flatpaki czekają na portal do timeoutu.
-    emit "base"     "$root/de/session/luna-session.target" "$dest/lib/systemd/user/luna-session.target" "644"
+    emit "base"     "$root/de/session/luna-session.target" "$systemd_user_dir/luna-session.target" "644"
     # Sesja z GPU (eksperymentalna, LUNA_GPU=1) — wybór „Luna (eksperymentalna GPU)” w menedżerze logowania.
     emit "base"     "$root/de/session/luna-session-gpu" "$dest/bin/luna-session-gpu" "755"
     # Backend portali XDG dla Luny — bez tego `xdg-desktop-portal` nie wybiera backendu
     # (aplikacje flatpak/żądania portalu kończą się timeoutem).
     emit "base"     "$root/de/session/luna-portals.conf" "$dest/share/xdg-desktop-portal/luna-portals.conf" "644"
+    # Natywny backend portali XDG Luny (FileChooser + Settings na libLunie).
+    # Binarka trafia do `libexec`, bo uruchamia ją D-Bus według ścieżki z pliku
+    # `.service` — nie jest to program do ręcznego startu z PATH.
+    if [ "$all" = "all" ] || [ -f "$lib/xdg-desktop-portal-luna" ]; then
+        emit "portal" "$lib/xdg-desktop-portal-luna" "$dest/libexec/xdg-desktop-portal-luna" "755"
+        emit "portal" "$root/de/portal/luna.portal" "$dest/share/xdg-desktop-portal/portals/luna.portal" "644"
+        # `--only portal` musi też odświeżyć wybór backendów w sesji.
+        emit "portal" "$root/de/session/luna-portals.conf" "$dest/share/xdg-desktop-portal/luna-portals.conf" "644"
+    fi
+    # Uniwersalny launcher paczek (deb/rpm/Arch/AppImage/pag). Działa bez roota,
+    # więc instaluje się także przy `--user`.
+    if [ "$all" = "all" ] || [ -f "$lib/luna-package" ]; then
+        emit "package" "$lib/luna-package" "$dest/bin/luna-package" "755"
+    fi
+    # Okno do zarządzania paczkami (libLuna, bez GTK) + wpis w menu aplikacji.
+    if [ "$all" = "all" ] || [ -f "$lib/luna-package-gui" ]; then
+        emit "package" "$lib/luna-package-gui" "$dest/bin/luna-package-gui" "755"
+        emit "package" "$root/de/session/eu.luna.Package.desktop" "$dest/share/applications/eu.luna.Package.desktop" "644"
+        emit "package" "$root/de/mime/luna-package.xml" "$dest/share/mime/packages/luna-package.xml" "644"
+    fi
     emit "base"     "$root/assets/branding/luna.svg" "$dest/share/icons/hicolor/scalable/apps/luna.svg" "644"
     emit "base"     "$root/LICENSE" "$dest/share/licenses/luna/LICENSE" "644"
     local f
@@ -422,12 +485,16 @@ EOF
             media)    build_dir "$root/apps/luna-media" ;;
             clock)    build_dir "$root/apps/luna-clock" ;;
             calculator) build_dir "$root/apps/luna-calculator" ;;
+            tasks)    build_dir "$root/apps/luna-tasks" ;;
             store)    build_dir "$root/apps/luna-store" ;;
             welcome)  build_dir "$root/apps/luna-welcome" ;;
             installer) build_dir "$root/apps/luna-installer" ;;
             iso)      build_dir "$root/apps/luna-iso" ;;
             editor)   build_dir "$root/apps/luna-editor" ;;
+            email)    build_dir "$root/apps/email" ;;
             terminal) build_dir "$root/apps/luna-terminal" ;;
+            portal)   build_dir "$root/apps/xdg-desktop-portal-luna" ;;
+            package)  build_dir "$root/apps/luna-package"; build_dir "$root/apps/luna-package-gui" ;;
             base)     : ;;
             icons)    : ;;
             *) echo "nieznany komponent: $1" >&2; exit 2 ;;
@@ -438,7 +505,7 @@ EOF
         build_component "$only"
     else
         # Demo pomijamy domyślnie — buduje je dopiero `--with-demo`.
-        for c in selene luna greeter settings files media clock calculator store welcome installer iso editor terminal; do
+        for c in selene luna greeter settings files media clock calculator tasks store welcome installer iso editor email terminal portal package; do
             build_component "$c"
         done
         if [ "$with_demo" = 1 ]; then
@@ -482,7 +549,9 @@ if [ -f "$lib/selene" ]; then
     # sprawdzamy `luna-shell`, żeby nie zgłaszać fałszywych alarmów o keyring/lock/polkit.
     check_stale "$lib/luna-shell" "$root/luna/src"
     check_stale "$lib/luna-greeter" "$root/luna-greeter/src"
-    for app in files media settings store editor terminal clock calculator welcome installer iso; do
+    check_stale "$lib/luna-package" "$root/apps/luna-package/src"
+    check_stale "$lib/luna-package-gui" "$root/apps/luna-package-gui/src"
+    for app in files media settings store editor email terminal clock calculator tasks welcome installer iso; do
         check_stale "$lib/luna-$app" "$root/apps/luna-$app/src"
     done
     if [ "$with_demo" = 1 ]; then
@@ -529,6 +598,9 @@ sources_for() {
     selene) printf '%s\n' "$root/selene" "$root/libluna" ;;
     luna-greeter | luna-greeter-config) printf '%s\n' "$root/luna-greeter" "$root/libluna" ;;
     luna-settings) printf '%s\n' "$root/apps/luna-settings" "$root/luna" "$root/libluna" ;;
+    xdg-desktop-portal-luna) printf '%s\n' "$root/apps/xdg-desktop-portal-luna" "$root/libluna" ;;
+    luna-package) printf '%s\n' "$root/apps/luna-package" ;;
+    luna-package-gui) printf '%s\n' "$root/apps/luna-package-gui" "$root/libluna" ;;
     luna-shell | luna-desktop | luna-panel | luna-apps | luna-lock | luna-keyring | luna-polkit | luna-eq | luna-accounts | luna-security)
         printf '%s\n' "$root/luna" "$root/libluna"
         ;;
@@ -675,6 +747,43 @@ if [ -z "$only" ] || [ "$only" = "luna" ] || [ "$only" = "base" ]; then
     fi
 fi
 
+# Aktywacja D-Bus backendu portali Luny. `xdg-desktop-portal` uruchamia backend
+# przez D-Bus; bez pliku `.service` żądanie wyboru pliku (np. z Flatpaka) kończy
+# się timeoutem. Jednostka `systemd --user` pozwala też startować portal razem
+# z sesją (`luna-session.target`).
+if [ -z "$only" ] || [ "$only" = "portal" ] || [ "$only" = "base" ]; then
+    dbus_dir="$dest/share/dbus-1/services"
+    do_cmd install -d "$dbus_dir"
+    unit_dir="$systemd_user_dir"
+    do_cmd install -d "$unit_dir"
+    if [ "$dry_run" = 1 ]; then
+        say "  [dry-run] $dbus_dir/org.freedesktop.impl.portal.desktop.luna.service"
+        say "  [dry-run] $unit_dir/xdg-desktop-portal-luna.service"
+    else
+        # Bez `SystemdService=` aktywuje dbus-daemon (`Exec=`), więc portal działa
+        # także wtedy, gdy jednostka nie jest jeszcze znana menedżerowi sesji.
+        printf '%s\n' \
+            '[D-BUS Service]' \
+            'Name=org.freedesktop.impl.portal.desktop.luna' \
+            "Exec=$prefix/libexec/xdg-desktop-portal-luna" \
+            >"$dbus_dir/org.freedesktop.impl.portal.desktop.luna.service"
+        printf '%s\n' \
+            '[Unit]' \
+            'Description=Luna portal backend (FileChooser, Settings)' \
+            'PartOf=graphical-session.target' \
+            'After=graphical-session.target' \
+            '' \
+            '[Service]' \
+            'Type=dbus' \
+            'BusName=org.freedesktop.impl.portal.desktop.luna' \
+            "ExecStart=$prefix/libexec/xdg-desktop-portal-luna" \
+            '' \
+            '[Install]' \
+            'WantedBy=graphical-session.target' \
+            >"$unit_dir/xdg-desktop-portal-luna.service"
+    fi
+fi
+
 # Pastelowy pakiet ikon freedesktop — wspólny dla Luny i aplikacji GTK/Qt.
 # Instalujemy go przy **każdym** przebiegu (także `--only terminal/files/settings`),
 # bo Pliki i Ustawienia szukają go w `<prefix>/share/icons`.
@@ -703,22 +812,23 @@ if [ "$destdir" = "" ] && [ "$(id -u)" -eq 0 ]; then
         fi
     done
 
-    # Reguła polkit dla Sklepu (synchronizacja i pobieranie aktualizacji bez hasła).
+    # Reguła polkit dla Sklepu: tylko dokładne polecenia synchronizacji,
+    # bez dodatkowych opcji (np. `apt-get update -o ...` NIE jest dopuszczone).
     # Polkit czyta reguły z /etc/polkit-1/rules.d/ oraz /usr/share/polkit-1/rules.d/.
     # Jeśli instalujemy z prefiksem innym niż /usr (np. /usr/local), demon polkit
     # nie zobaczy pliku w /usr/local/share, więc kopiujemy go także do systemowego katalogu reguł.
     if [ -f "$root/apps/luna-store/data/49-luna-store.rules" ]; then
         if [ -d /etc/polkit-1/rules.d ]; then
-            say "polkit: instaluję regułę bezhasłowej synchronizacji Sklepu do /etc/polkit-1/rules.d/49-luna-store.rules"
+            say "polkit: instaluję wąską regułę synchronizacji Sklepu do /etc/polkit-1/rules.d/49-luna-store.rules"
             do_cmd install -D -m 644 "$root/apps/luna-store/data/49-luna-store.rules" "/etc/polkit-1/rules.d/49-luna-store.rules"
         elif [ -d /usr/share/polkit-1/rules.d ]; then
-            say "polkit: instaluję regułę bezhasłowej synchronizacji Sklepu do /usr/share/polkit-1/rules.d/49-luna-store.rules"
+            say "polkit: instaluję wąską regułę synchronizacji Sklepu do /usr/share/polkit-1/rules.d/49-luna-store.rules"
             do_cmd install -D -m 644 "$root/apps/luna-store/data/49-luna-store.rules" "/usr/share/polkit-1/rules.d/49-luna-store.rules"
         fi
     fi
 fi
 
-managed_bins="selene luna-shell luna-desktop luna-lock luna-keyring luna-polkit luna-eq luna-accounts luna-security luna-greeter luna-greeter-config luna-demo luna-settings luna-files luna-media luna-clock luna-calculator luna-store luna-welcome luna-installer luna-iso luna-editor luna-terminal luna-session luna-session-gpu"
+managed_bins="selene luna-shell luna-desktop luna-lock luna-keyring luna-polkit luna-eq luna-accounts luna-security luna-greeter luna-greeter-config luna-demo luna-settings luna-files luna-media luna-clock luna-calculator luna-tasks luna-store luna-welcome luna-installer luna-iso luna-editor luna-email luna-terminal luna-session luna-session-gpu"
 
 # ── Inne kopie naszych binarek w PATH ────────────────────────────────────────
 # Typowa pułapka: w /usr/bin leży stary `selene` z poprzedniej instalacji,
@@ -797,6 +907,31 @@ if command -v rsvg-convert >/dev/null 2>&1; then
 else
     say "  (pomijam PNG — brak rsvg-convert; greeter użyje SVG)"
 fi
+fi
+
+# Skojarzenia plików: kliknięcie paczki ma otwierać „Paczki”.
+# `xdg-mime default` zapisuje wybór w profilu użytkownika, więc robimy to
+# wyłącznie przy instalacji `--user` (pod sudo trafiłby do profilu roota).
+if { [ -z "$only" ] || [ "$only" = "package" ]; } && [ "$user_install" = 1 ] && [ "$dry_run" = 0 ]; then
+    step "Skojarzenia plików (deb, rpm, AppImage, pag, Arch, exe, msi)"
+    if command -v update-mime-database >/dev/null 2>&1; then
+        update-mime-database "$dest/share/mime" >/dev/null 2>&1 || true
+    fi
+    if command -v update-desktop-database >/dev/null 2>&1; then
+        update-desktop-database "$dest/share/applications" >/dev/null 2>&1 || true
+    fi
+    if command -v xdg-mime >/dev/null 2>&1; then
+        for mime in application/vnd.debian.binary-package application/x-rpm \
+                    application/vnd.appimage application/x-iso9660-appimage \
+                    application/x-appimage application/x-pagan-package \
+                    application/x-arch-package application/x-msdownload \
+                    application/vnd.microsoft.portable-executable application/x-msi; do
+            xdg-mime default eu.luna.Package.desktop "$mime" 2>/dev/null || true
+        done
+        say "  ustawiono domyślną aplikację dla paczek deb/rpm/AppImage/pag/Arch/exe/msi"
+    else
+        say "  (brak xdg-mime — w menu „Otwórz za pomocą” wybierz Paczki)"
+    fi
 fi
 
 step "Gotowe"

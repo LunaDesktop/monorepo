@@ -89,6 +89,13 @@ impl Language {
             Self::Plain => "Plain text",
         }
     }
+
+    /// Prefiks komentarza liniowego (`//`, `#`, …); `None` dla języków bez komentarzy.
+    ///
+    /// Line-comment prefix (`//`, `#`, …); `None` for languages without comments.
+    pub fn line_comment(self) -> Option<&'static str> {
+        rules(self).line_comments.first().copied()
+    }
 }
 
 #[derive(Default)]

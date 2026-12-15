@@ -99,6 +99,10 @@ export SELENE_STATS LUNA_STATS
 # (wcześniej log twierdził `"/usr/bin/selene"`, a proces brał starszy z `~/.local/bin`).
 export PATH="$HOME/.local/bin:$PATH"
 
+# Uwaga bezpieczeństwa: ten katalog jest zapisywalny przez użytkownika. Programy
+# uprzywilejowane (sudo, pkexec, luna-accounts, menedżery pakietów) NIE mogą być
+# rozwiązywane przez PATH — używaj `libluna_core::trusted` i stałych ścieżek.
+
 # Trwały log sesji: LightDM trzyma tylko 2 pliki `.xsession-errors` i obraca je przy
 # każdym starcie sesji, przez co logi Luny przepadają. Piszemy do stałego pliku w
 # katalogu stanu użytkownika, żeby każdą próbę dało się obejrzeć po fakcie.
@@ -260,8 +264,14 @@ else
             if [ -f "$display_marker" ]; then
                 n="$(cat "$display_marker" 2>/dev/null)"
                 if [ -n "$n" ] && [ -S "/tmp/.X11-unix/X$n" ]; then
+                    # Flatpak (m.in. Steam) sprawdza DISPLAY zarówno w środowisku
+                    # aktywacji D-Bus, jak i w `systemd --user`. Sam wpis do D-Bus
+                    # nie wystarcza, dlatego `--systemd`.
                     if command -v dbus-update-activation-environment >/dev/null 2>&1; then
-                        dbus-update-activation-environment DISPLAY=":$n" 2>/dev/null || true
+                        dbus-update-activation-environment --systemd DISPLAY=":$n" 2>/dev/null || true
+                    fi
+                    if command -v systemctl >/dev/null 2>&1; then
+                        systemctl --user import-environment DISPLAY 2>/dev/null || true
                     fi
                     break
                 fi
@@ -322,7 +332,11 @@ if command -v systemctl >/dev/null 2>&1; then
     # `graphical-session.target` ma `RefuseManualStart=yes` — wciągamy go
     # zależnością z własnego targetu. Usługi portali
     # (`Requisite=graphical-session.target`) bez tego nie startują przez D-Bus.
-    systemctl --user start luna-session.target >/dev/null 2>&1 || true
+    #
+    # `--no-block`: start usług nie może opóźniać logowania — np. zepsuty
+    # backend portalu GTK blokował `systemctl start` przez ~90 s, zanim
+    # w ogóle wystartowała powłoka.
+    systemctl --user start --no-block luna-session.target >/dev/null 2>&1 || true
 fi
 
 # Portal XDG (aplikacje GTK4/flatpak/Steam): startujemy jawnie, z poprawnym
@@ -428,36 +442,10 @@ elif [ "$portal_gtk" != ok ] && [ "$portal_wlr" != ok ]; then
         export GDK_DEBUG="no-portals"
     fi
 else
-    portal_log="${log_dir:-${XDG_STATE_HOME:-$HOME/.local/state}/luna}/portal.log"
-    portal_started=0
-    # Preferujemy usługę systemd: ma własny cgroup i nie zostawia sieroty po sesji.
-    if command -v systemctl >/dev/null 2>&1; then
-        if systemctl --user start xdg-desktop-portal.service >>"$portal_log" 2>&1; then
-            portal_started=1
-        fi
-    fi
-    if [ "$portal_started" = 0 ]; then
-        "$portal_bin" >>"$portal_log" 2>&1 &
-    fi
-    ts "uruchamiam xdg-desktop-portal (gtk=$portal_gtk wlr=$portal_wlr, log: $portal_log)"
-    # Backendy startujemy jawnie — usługa aktywowana przez D-Bus dostaje środowisko
-    # z chwili aktywacji, a nie z chwili startu sesji (np. po restarcie D-Busa).
-    if command -v systemctl >/dev/null 2>&1; then
-        [ "$portal_gtk" = ok ] && systemctl --user start xdg-desktop-portal-gtk.service >>"$portal_log" 2>&1 || true
-        if [ "$portal_wlr" = ok ]; then
-            if ! systemctl --user start xdg-desktop-portal-wlr.service >>"$portal_log" 2>&1; then
-                ts "portal/wlr: usługa nie wystartowała — sprawdź log: $portal_log"
-            fi
-        fi
-        # Frontend cache'uje `luna-portals.conf` przy starcie — po wygenerowaniu
-        # brakującego mapowania trzeba go przeładować, inaczej ScreenCast nadal
-        # trafiałby do backendu GTK.
-        if [ "$portal_conf_generated" = 1 ]; then
-            systemctl --user restart xdg-desktop-portal.service >>"$portal_log" 2>&1 || true
-        fi
-    fi
     # Backend GTK jest uszkodzony, ale wlr działa: nie każmy aplikacjom GTK
-    # czekać na portal, który i tak nie obsłuży wyboru pliku.
+    # czekać na portal, który i tak nie obsłuży wyboru pliku. Eksport musi
+    # nastąpić **przed** startem powłoki, więc decyzję podejmujemy tutaj,
+    # a samo uruchamianie portalu idzie w tło.
     if [ "$portal_gtk" != ok ]; then
         export GTK_USE_PORTAL=0
         if [ -n "${GDK_DEBUG:-}" ]; then
@@ -467,23 +455,58 @@ else
         fi
         export GDK_DEBUG
     fi
-    # Dowód, że frontend i backend GTK naprawdę odpowiadają. Bez tego usterka
-    # portalu ujawnia się dopiero po 25 s w aplikacji (jak w RapidRAW).
-    # `Settings.Read` obsługuje backend GTK — przy jego braku test nie ma sensu.
-    if [ "$portal_gtk" != ok ]; then
-        ts "portal/Settings: backend gtk niedostępny — pomijam test Settings.Read"
-    elif command -v gdbus >/dev/null 2>&1 && command -v timeout >/dev/null 2>&1; then
-        portal_reply="$(timeout 3 gdbus call --session \
-            --dest org.freedesktop.portal.Desktop \
-            --object-path /org/freedesktop/portal/desktop \
-            --method org.freedesktop.portal.Settings.Read \
-            org.freedesktop.appearance color-scheme 2>/dev/null || true)"
-        if [ -n "$portal_reply" ]; then
-            ts "portal odpowiada (Settings.Read: $portal_reply)"
-        else
-            ts "UWAGA: portal nie odpowiedział w 3 s — sprawdź $portal_log"
+    portal_log="${log_dir:-${XDG_STATE_HOME:-$HOME/.local/state}/luna}/portal.log"
+    # Start portalu w **tle**. Zepsuty backend (np. brak biblioteki GTK) trzyma
+    # `systemctl start` usługi `Type=dbus` przez cały TimeoutStartSec (90 s),
+    # a panel nie może na to czekać. Kolejność: frontend → backendy → test.
+    (
+        portal_started=0
+        # Preferujemy usługę systemd: ma własny cgroup i nie zostawia sieroty po sesji.
+        if command -v systemctl >/dev/null 2>&1; then
+            if systemctl --user start --no-block xdg-desktop-portal.service >>"$portal_log" 2>&1; then
+                portal_started=1
+            fi
         fi
-    fi
+        if [ "$portal_started" = 0 ]; then
+            "$portal_bin" >>"$portal_log" 2>&1 &
+        fi
+        ts "uruchamiam xdg-desktop-portal (gtk=$portal_gtk wlr=$portal_wlr, log: $portal_log)"
+        # Backendy startujemy jawnie — usługa aktywowana przez D-Bus dostaje
+        # środowisko z chwili aktywacji, a nie z chwili startu sesji.
+        if command -v systemctl >/dev/null 2>&1; then
+            if [ "$portal_gtk" = ok ]; then
+                systemctl --user start --no-block xdg-desktop-portal-gtk.service >>"$portal_log" 2>&1 || true
+            fi
+            if [ "$portal_wlr" = ok ]; then
+                if ! systemctl --user start --no-block xdg-desktop-portal-wlr.service >>"$portal_log" 2>&1; then
+                    ts "portal/wlr: usługa nie wystartowała — sprawdź log: $portal_log"
+                fi
+            fi
+            # Frontend cache'uje `luna-portals.conf` przy starcie — po wygenerowaniu
+            # brakującego mapowania trzeba go przeładować, inaczej ScreenCast nadal
+            # trafiałby do backendu GTK.
+            if [ "$portal_conf_generated" = 1 ]; then
+                systemctl --user restart --no-block xdg-desktop-portal.service >>"$portal_log" 2>&1 || true
+            fi
+        fi
+        # Dowód, że frontend i backend GTK naprawdę odpowiadają. Bez tego usterka
+        # portalu ujawnia się dopiero po 25 s w aplikacji (jak w RapidRAW).
+        # `Settings.Read` obsługuje backend GTK — przy jego braku test nie ma sensu.
+        if [ "$portal_gtk" != ok ]; then
+            ts "portal/Settings: backend gtk niedostępny — pomijam test Settings.Read"
+        elif command -v gdbus >/dev/null 2>&1 && command -v timeout >/dev/null 2>&1; then
+            portal_reply="$(timeout 3 gdbus call --session \
+                --dest org.freedesktop.portal.Desktop \
+                --object-path /org/freedesktop/portal/desktop \
+                --method org.freedesktop.portal.Settings.Read \
+                org.freedesktop.appearance color-scheme 2>/dev/null || true)"
+            if [ -n "$portal_reply" ]; then
+                ts "portal odpowiada (Settings.Read: $portal_reply)"
+            else
+                ts "UWAGA: portal nie odpowiedział w 3 s — sprawdź $portal_log"
+            fi
+        fi
+    ) &
 fi
 # Aplikacje uruchamiane przez D-Bus (zsynchronizuj też środowisko aktywacji).
 if command -v dbus-update-activation-environment >/dev/null 2>&1; then
@@ -540,6 +563,12 @@ fi
 if command -v luna-security >/dev/null 2>&1; then
     ts "uruchamiam luna-security"
     luna-security daemon >/dev/null 2>&1 &
+fi
+
+# Powiadomienia o nowej poczcie także przy zamkniętym kliencie.
+# Demon kończy się sam, gdy nie ma skonfigurowanego konta.
+if command -v luna-email >/dev/null 2>&1; then
+    luna-email --daemon >/dev/null 2>&1 &
 fi
 
 # Liczba monitorów zgłoszona przez Selene. Tyle instancji powłoki i pulpitu

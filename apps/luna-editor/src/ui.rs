@@ -57,6 +57,8 @@ pub struct Layout {
     pub chat_model: Rect,
     /// Przycisk czatu w nagłówku (0×0, gdy nie ma wtyczki AI).
     pub chat_ai: Rect,
+    /// Prawa szyna ikon (wtyczki + szybkie akcje); zerowa szerokość na wąskim oknie.
+    pub rail: Rect,
 }
 
 pub fn layout(
@@ -65,11 +67,12 @@ pub fn layout(
     workspace_visible: bool,
     find_open: bool,
     chat_visible: bool,
-    chat_button: bool,
+    _chat_button: bool,
 ) -> Layout {
     let header = Rect::from_xywh(0.0, 0.0, size.width, theme.metrics.headerbar.height);
     let pad = theme.spacing.md.min((size.width * 0.04).max(8.0));
     let status = Rect::from_xywh(0.0, size.height - STATUS_H, size.width, STATUS_H);
+    let rail = crate::rail::rect(size, header.bottom(), status.y());
     let header_content = HeaderBar::new()
         .controls(ControlsSide::Right)
         .controls_layout(header, theme)
@@ -86,21 +89,9 @@ pub fn layout(
         HEADER_BTN,
         HEADER_BTN,
     );
-    let chat_ai = if chat_button {
-        Rect::from_xywh(
-            menu.x() - 4.0 - HEADER_BTN,
-            menu.y(),
-            HEADER_BTN,
-            HEADER_BTN,
-        )
-    } else {
-        Rect::from_xywh(menu.x(), menu.y(), 0.0, 0.0)
-    };
-    let tabs_right = if chat_button {
-        chat_ai.x() - 4.0
-    } else {
-        menu.x() - 8.0
-    };
+    let chat_ai = Rect::from_xywh(menu.x(), menu.y(), 0.0, 0.0);
+    // Ikona czatu jest teraz kafelkiem prawej szyny (wtyczki), nie w nagłówku.
+    let tabs_right = menu.x() - 8.0;
     let tabs = Rect::from_xywh(
         workspace_toggle.right() + 6.0,
         header.center().y - theme.metrics.tabs.height / 2.0,
@@ -144,21 +135,23 @@ pub fn layout(
         (workspace_preview.y() - 6.0 - (workspace_root.bottom() + 6.0)).max(0.0),
     );
 
+    // Edytor wypełnia całą przestrzeń między panelem bocznym, czatem i szyną —
+    // bez marginesów i ramki, jak w edytorach kodu.
     let editor_left = if workspace_visible {
-        workspace.right() + pad
+        workspace.right()
     } else {
-        pad
+        0.0
     };
     let chat_w = if chat_visible {
         crate::chat::panel_width(size)
     } else {
         0.0
     };
-    let content_right = size.width - pad - if chat_visible { chat_w + pad } else { 0.0 };
+    let content_right = size.width - rail.width() - if chat_visible { chat_w } else { 0.0 };
     let find_bar = Rect::from_xywh(
-        editor_left,
-        header.bottom() + pad,
-        (content_right - editor_left).max(0.0),
+        editor_left + pad,
+        header.bottom() + 4.0,
+        (content_right - editor_left - 2.0 * pad).max(0.0),
         if find_open { FIND_H } else { 0.0 },
     );
     let find_entry = Rect::from_xywh(
@@ -175,19 +168,19 @@ pub fn layout(
     );
 
     let editor_top = if find_open {
-        find_bar.bottom() + pad
+        find_bar.bottom() + 4.0
     } else {
-        header.bottom() + pad
+        header.bottom()
     };
     let editor = Rect::from_xywh(
         editor_left,
         editor_top,
         (content_right - editor_left).max(0.0),
-        (status.y() - pad - editor_top).max(0.0),
+        (status.y() - editor_top).max(0.0),
     );
 
     let chat = Rect::from_xywh(
-        size.width - chat_w,
+        size.width - rail.width() - chat_w,
         header.bottom(),
         chat_w,
         (status.y() - header.bottom()).max(0.0),
@@ -253,6 +246,7 @@ pub fn layout(
         chat_gear,
         chat_model,
         chat_ai,
+        rail,
     }
 }
 
@@ -322,22 +316,14 @@ pub fn paint(app: &mut App, scene: &mut Scene, size: Size, theme: &Theme, text: 
     if app.find.is_some() {
         paint_find_bar(app, &mut ctx, &lay);
     }
+    // Tło pod treścią: `CodeView` rysuje zaokrąglony prostokąt, a przy pełnym
+    // wypełnieniu rogi mają ten sam kolor co wnętrze (bez prześwitu okna).
+    ctx.scene.fill_rect(lay.editor, colors.view_bg);
     app.view_mut().paint(&mut ctx, lay.editor);
     paint_status(app, &mut ctx, &lay);
     crate::chat::paint(app, &mut ctx, &lay);
+    crate::rail::paint(app, &mut ctx, lay.rail, size);
 
-    if app.menu_open {
-        if let Some(panel) = menu_panel(app, &lay, size, theme, text) {
-            app.menu.paint(&mut ctx, panel);
-        }
-    }
-    if let Some(tree) = &app.tree_menu {
-        let width = tree.menu.width(text, theme);
-        let panel = tree
-            .menu
-            .place(tree.anchor, width, Rect::from_size(size), theme);
-        tree.menu.paint(&mut ctx, panel);
-    }
     if app.browser.is_some() {
         paint_browser(app, &mut ctx, size);
     }
@@ -351,6 +337,23 @@ pub fn paint(app: &mut App, scene: &mut Scene, size: Size, theme: &Theme, text: 
         paint_settings(app, &mut ctx, size);
     }
     crate::plugin_ui::paint(app, &mut ctx, size);
+
+    // Menu muszą być nad panelami wtyczek/ustawień — inaczej giną pod nimi
+    // i wyglądają jak „pozostałość” po zamkniętym formularzu.
+    if app.menu_open {
+        if let Some(panel) = menu_panel(app, &lay, size, theme, text) {
+            app.menu.paint(&mut ctx, panel);
+        }
+    }
+    if let Some(tree) = &app.tree_menu {
+        let width = tree.menu.width(text, theme);
+        let panel = tree
+            .menu
+            .place(tree.anchor, width, Rect::from_size(size), theme);
+        tree.menu.paint(&mut ctx, panel);
+    }
+    crate::rail::paint_menu(app, &mut ctx, size);
+
     if let Some(confirm) = &app.confirm {
         confirm.dialog.paint(&mut ctx, size);
     }
@@ -362,6 +365,13 @@ pub fn paint(app: &mut App, scene: &mut Scene, size: Size, theme: &Theme, text: 
     }
     if let Some(error) = &app.error {
         error.paint(&mut ctx, size);
+    }
+
+    // Paleta historii schowka rysowana nad edytorem (Ctrl+Shift+V).
+    if let Some(panel) = paste_panel(app, &lay, theme, text) {
+        if let Some(menu) = &app.paste_menu {
+            menu.paint(&mut ctx, panel);
+        }
     }
 }
 
@@ -618,7 +628,8 @@ fn paint_status(app: &App, ctx: &mut PaintCtx, lay: &Layout) {
     let colors = theme.colors;
     let caption = theme.typography.caption;
     let pad = theme.spacing.md.min((lay.status.width() * 0.04).max(8.0));
-    // Płaski pasek statusu: pełna szerokość, oddzielony samą linią.
+    // Pasek statusu: tło odcina go od treści, a separatorzy oddzielają wartości.
+    ctx.scene.fill_rect(lay.status, colors.shade);
     ctx.scene.fill_rect(
         Rect::from_xywh(lay.status.x(), lay.status.y(), lay.status.width(), 1.0),
         colors.border,
@@ -649,8 +660,15 @@ fn paint_status(app: &App, ctx: &mut PaintCtx, lay: &Layout) {
     let (line, column) = app.view().line_col();
     let position = format!("{} {}, {} {}", tr("Ln"), line, tr("Col"), column);
     let mut right = lay.status.right() - pad;
+    let mut first = true;
     for value in ["UTF-8", app.line_ending().label()] {
         let width = ctx.measure(value, caption.size, weight::NORMAL);
+        if !first {
+            ctx.scene.fill_rect(
+                Rect::from_xywh(right + 8.0, lay.status.center().y - 6.0, 1.0, 12.0),
+                colors.border,
+            );
+        }
         ctx.label_right(
             right,
             lay.status.center().y,
@@ -660,8 +678,13 @@ fn paint_status(app: &App, ctx: &mut PaintCtx, lay: &Layout) {
             colors.dim_text,
         );
         right -= width + 16.0;
+        first = false;
     }
     let width = ctx.measure(&position, caption.size, weight::NORMAL);
+    ctx.scene.fill_rect(
+        Rect::from_xywh(right + 8.0, lay.status.center().y - 6.0, 1.0, 12.0),
+        colors.border,
+    );
     ctx.label_right(
         right,
         lay.status.center().y,
@@ -671,6 +694,10 @@ fn paint_status(app: &App, ctx: &mut PaintCtx, lay: &Layout) {
         colors.dim_text,
     );
     right -= width + 20.0;
+    ctx.scene.fill_rect(
+        Rect::from_xywh(right + 10.0, lay.status.center().y - 6.0, 1.0, 12.0),
+        colors.border,
+    );
     ctx.label_right(
         right,
         lay.status.center().y,
@@ -1380,6 +1407,21 @@ fn menu_panel(
     Some(app.menu.place(lay.menu, width, viewport, theme))
 }
 
+/// Prostokąt palety historii schowka (albo `None`, gdy zamknięta).
+fn paste_panel(app: &App, lay: &Layout, theme: &Theme, text: &TextEngine) -> Option<Rect> {
+    let menu = app.paste_menu.as_ref()?;
+    let viewport = lay.editor.deflate(Insets::splat(8.0));
+    let width = menu
+        .width(text, theme)
+        .min((viewport.width() - 16.0).max(220.0));
+    let anchor = app
+        .pointer
+        .filter(|point| viewport.contains(*point))
+        .map(|point| Rect::from_xywh(point.x, point.y, 1.0, 1.0))
+        .unwrap_or_else(|| Rect::from_xywh(viewport.x() + 8.0, viewport.y() + 8.0, 1.0, 1.0));
+    Some(menu.place(anchor, width, viewport, theme))
+}
+
 fn file_icon(name: &str) -> IconName {
     if Language::from_name(name) == Language::Plain {
         IconName::Document
@@ -1431,6 +1473,34 @@ pub fn handle_events(
             app.request_close();
             continue;
         }
+        // Pasek tytułu i prawy szyn są ponad panelami wtyczek: klik w menu
+        // zamyka formularz ustawień, a PPM na kafelku otwiera menu nad nim.
+        let modal = app.error.is_some()
+            || app.confirm.is_some()
+            || app.overwrite.is_some()
+            || app.pending_delete.is_some();
+        if !modal {
+            if let Event::PointerButton(button) = event {
+                if button.button == PointerButton::Left
+                    && button.state == ButtonState::Pressed
+                    && lay.menu.contains(button.position)
+                {
+                    crate::plugin_ui::dismiss(app);
+                    app.settings_open = false;
+                    app.tree_menu = None;
+                    app.menu.reset_scroll();
+                    app.menu_open = !app.menu_open;
+                    continue;
+                }
+                if button.button == PointerButton::Right
+                    && button.state == ButtonState::Pressed
+                    && lay.rail.contains(button.position)
+                {
+                    crate::rail::handle_click(app, event, lay.rail);
+                    continue;
+                }
+            }
+        }
         if app.error.is_some() {
             handle_alert(app, event, size, theme, text, AlertTarget::Error);
         } else if app.confirm.is_some() {
@@ -1439,6 +1509,10 @@ pub fn handle_events(
             handle_alert(app, event, size, theme, text, AlertTarget::Overwrite);
         } else if app.pending_delete.is_some() {
             handle_alert(app, event, size, theme, text, AlertTarget::Delete);
+        } else if app.menu_open {
+            handle_menu(app, event, &lay, size, theme, text);
+        } else if crate::rail::menu_open(app) {
+            crate::rail::handle_menu_events(app, event, size, theme, text);
         } else if crate::plugin_ui::is_open(app) {
             crate::plugin_ui::handle_events(app, event, size, theme, text);
         } else if app.settings_open {
@@ -1453,8 +1527,8 @@ pub fn handle_events(
             handle_tree_menu(app, event, size, theme, text);
         } else if crate::chat::handle_events(app, event, &lay, theme, text) {
             // Zdarzenie obsłużone przez panel czatu.
-        } else if app.menu_open {
-            handle_menu(app, event, &lay, size, theme, text);
+        } else if crate::rail::handle_click(app, event, lay.rail) {
+            // Kliknięcie w prawą szynę (wtyczki/akcje) — edytor go nie widzi.
         } else {
             handle_normal(app, event, &lay, size, theme, text);
         }
@@ -1615,6 +1689,14 @@ fn handle_goto(app: &mut App, event: &Event, size: Size, theme: &Theme) {
                 _ => {
                     if let Some(dialog) = app.goto.as_mut() {
                         match key.keysym {
+                            0xff08 if key.modifiers.ctrl => dialog.entry.delete_word_backward(),
+                            0xffff if key.modifiers.ctrl => dialog.entry.delete_word_forward(),
+                            0xff51 if key.modifiers.ctrl => {
+                                dialog.entry.move_word_left_selecting(key.modifiers.shift)
+                            }
+                            0xff53 if key.modifiers.ctrl => {
+                                dialog.entry.move_word_right_selecting(key.modifiers.shift)
+                            }
                             0xff08 => dialog.entry.backspace(),
                             0xffff => dialog.entry.delete_forward(),
                             0xff51 => dialog.entry.move_left(),
@@ -1624,13 +1706,9 @@ fn handle_goto(app: &mut App, event: &Event, size: Size, theme: &Theme) {
                             0x61 if key.modifiers.ctrl => dialog.entry.select_all(),
                             _ => {
                                 if !key.modifiers.ctrl {
-                                    if let Some(value) = &key.text {
-                                        let plain: String =
-                                            value.chars().filter(|ch| !ch.is_control()).collect();
-                                        if !plain.is_empty() {
-                                            dialog.entry.insert_str(&plain);
-                                            dialog.error = None;
-                                        }
+                                    if let Some(text) = typed_text(key) {
+                                        dialog.entry.insert_str(&text);
+                                        dialog.error = None;
                                     }
                                 }
                             }
@@ -1694,6 +1772,14 @@ fn handle_prompt(app: &mut App, event: &Event, size: Size, theme: &Theme, text: 
                 _ => {
                     if let Some(prompt) = app.prompt.as_mut() {
                         match key.keysym {
+                            0xff08 if key.modifiers.ctrl => prompt.entry.delete_word_backward(),
+                            0xffff if key.modifiers.ctrl => prompt.entry.delete_word_forward(),
+                            0xff51 if key.modifiers.ctrl => {
+                                prompt.entry.move_word_left_selecting(key.modifiers.shift)
+                            }
+                            0xff53 if key.modifiers.ctrl => {
+                                prompt.entry.move_word_right_selecting(key.modifiers.shift)
+                            }
                             0xff08 => prompt.entry.backspace(),
                             0xffff => prompt.entry.delete_forward(),
                             0xff51 => prompt.entry.move_left(),
@@ -1703,13 +1789,9 @@ fn handle_prompt(app: &mut App, event: &Event, size: Size, theme: &Theme, text: 
                             0x61 if key.modifiers.ctrl => prompt.entry.select_all(),
                             _ => {
                                 if !key.modifiers.ctrl {
-                                    if let Some(value) = &key.text {
-                                        let plain: String =
-                                            value.chars().filter(|ch| !ch.is_control()).collect();
-                                        if !plain.is_empty() {
-                                            prompt.entry.insert_str(&plain);
-                                            prompt.error = None;
-                                        }
+                                    if let Some(text) = typed_text(key) {
+                                        prompt.entry.insert_str(&text);
+                                        prompt.error = None;
                                     }
                                 }
                             }
@@ -1929,6 +2011,18 @@ fn handle_browser(app: &mut App, event: &Event, size: Size) {
                     _ => {
                         if let Some(browser) = app.browser.as_mut() {
                             match key.keysym {
+                                0xff08 if key.modifiers.ctrl => {
+                                    browser.filename.delete_word_backward()
+                                }
+                                0xffff if key.modifiers.ctrl => {
+                                    browser.filename.delete_word_forward()
+                                }
+                                0xff51 if key.modifiers.ctrl => browser
+                                    .filename
+                                    .move_word_left_selecting(key.modifiers.shift),
+                                0xff53 if key.modifiers.ctrl => browser
+                                    .filename
+                                    .move_word_right_selecting(key.modifiers.shift),
                                 0xff08 => browser.filename.backspace(),
                                 0xffff => browser.filename.delete_forward(),
                                 0xff51 => browser.filename.move_left(),
@@ -1938,15 +2032,9 @@ fn handle_browser(app: &mut App, event: &Event, size: Size) {
                                 0x61 if key.modifiers.ctrl => browser.filename.select_all(),
                                 _ => {
                                     if !key.modifiers.ctrl {
-                                        if let Some(value) = &key.text {
-                                            let plain: String = value
-                                                .chars()
-                                                .filter(|ch| !ch.is_control())
-                                                .collect();
-                                            if !plain.is_empty() {
-                                                browser.filename.insert_str(&plain);
-                                                browser.error = None;
-                                            }
+                                        if let Some(text) = typed_text(key) {
+                                            browser.filename.insert_str(&text);
+                                            browser.error = None;
                                         }
                                     }
                                 }
@@ -2036,7 +2124,94 @@ fn handle_menu(
         Event::Key(key) if key.state == ButtonState::Pressed && key.keysym == 0xff1b => {
             app.menu_open = false;
         }
+        Event::Scroll(scroll) => {
+            if let Some(panel) = panel {
+                if panel.contains(scroll.position) {
+                    // Menu dłuższe niż okno przewija się jak lista.
+                    app.menu
+                        .scroll_by(scroll.notches_y() * SCROLL_STEP, panel.height(), theme);
+                }
+            }
+        }
         _ => {}
+    }
+}
+
+/// Obsługa palety historii schowka (Ctrl+Shift+V).
+///
+/// `true`, gdy zdarzenie zostało zużyte — wtedy normalna obsługa jest pomijana.
+fn handle_paste_menu(
+    app: &mut App,
+    event: &Event,
+    lay: &Layout,
+    theme: &Theme,
+    text: &TextEngine,
+) -> bool {
+    let Some(panel) = paste_panel(app, lay, theme, text) else {
+        return false;
+    };
+    match event {
+        Event::PointerMotion { position, .. } => {
+            if !panel.contains(*position) {
+                return false;
+            }
+            if let Some(menu) = app.paste_menu.as_mut() {
+                menu.hover_at(panel, Some(*position), theme);
+            }
+            true
+        }
+        Event::PointerButton(button) if button.button == PointerButton::Left => {
+            if button.state != ButtonState::Pressed {
+                return false;
+            }
+            let picked = app
+                .paste_menu
+                .as_mut()
+                .and_then(|menu| menu.click_at(panel, button.position, theme));
+            match picked {
+                Some(index) => app.paste_from_history(index),
+                None if !panel.contains(button.position) => app.paste_menu = None,
+                None => {}
+            }
+            true
+        }
+        Event::Key(key) if key.state == ButtonState::Pressed => match key.keysym {
+            0xff1b => {
+                app.paste_menu = None;
+                true
+            }
+            // Powtórne Ctrl+Shift+V zamyka paletę.
+            0x76 if key.modifiers.ctrl => {
+                app.paste_menu = None;
+                true
+            }
+            0xff52 => {
+                app.move_paste_selection(-1);
+                true
+            }
+            0xff54 => {
+                app.move_paste_selection(1);
+                true
+            }
+            0xff55 => {
+                app.move_paste_selection(-5);
+                true
+            }
+            0xff56 => {
+                app.move_paste_selection(5);
+                true
+            }
+            0xff0d | 0xff8d => {
+                app.accept_paste_selection();
+                true
+            }
+            // Każdy inny klawisz zamyka paletę i działa normalnie (np. pisanie).
+            _ => {
+                app.paste_menu = None;
+                false
+            }
+        },
+        _ => false,
     }
 }
 
@@ -2048,6 +2223,9 @@ fn handle_normal(
     theme: &Theme,
     text: &TextEngine,
 ) {
+    if handle_paste_menu(app, event, lay, theme, text) {
+        return;
+    }
     match event {
         Event::PointerMotion { position, .. } => {
             app.hover_control = HeaderBar::new()
@@ -2083,7 +2261,10 @@ fn handle_normal(
                 .set_hovered(app.tabs.index_at(lay.tabs, text, theme, *position));
             app.view_mut()
                 .set_scroll_hover(lay.editor, theme, Some(*position));
-            if app.dragging_selection {
+            if app.dragging_rect {
+                let index = app.view().index_at(lay.editor, theme, text, *position);
+                app.view_mut().extend_rect_to(index);
+            } else if app.dragging_selection {
                 let index = app.view().index_at(lay.editor, theme, text, *position);
                 let anchor = app.drag_anchor;
                 app.view_mut().set_selection(anchor, index);
@@ -2104,16 +2285,34 @@ fn handle_normal(
         }
         Event::PointerButton(button) if button.state == ButtonState::Pressed => {
             match button.button {
-                PointerButton::Left => handle_click(app, lay, size, theme, text, button.position),
+                PointerButton::Left => handle_click(
+                    app,
+                    lay,
+                    size,
+                    theme,
+                    text,
+                    button.position,
+                    button.modifiers.alt,
+                ),
                 PointerButton::Right => {
                     handle_right_click(app, lay, button.position);
                 }
+                // Środkowy przycisk = wklejenie selekcji pierwotnej.
+                PointerButton::Middle => app.primary_paste_requested = true,
                 _ => {}
             }
         }
         Event::PointerButton(button) if button.state == ButtonState::Released => {
             app.dragging_selection = false;
+            app.dragging_rect = false;
             app.view_mut().end_scroll_drag();
+            // Zaznaczenie od razu staje się PRIMARY (konwencja X11) — środkowy
+            // przycisk w innym oknie wkleja je bez `Ctrl+C`.
+            if button.button == PointerButton::Left {
+                if let Some(text) = app.doc().copy() {
+                    app.primary_text = Some(text);
+                }
+            }
         }
         Event::Scroll(scroll) => {
             if lay.tabs.contains(scroll.position) {
@@ -2154,6 +2353,7 @@ fn handle_normal(
             }
         }
         Event::Paste(value) => {
+            app.remember_paste(value);
             if app.find_focused() {
                 insert_find_text(app, value);
             } else if !app.workspace_focused {
@@ -2187,6 +2387,7 @@ fn handle_click(
     theme: &Theme,
     text: &TextEngine,
     point: Point,
+    alt: bool,
 ) {
     let header = HeaderBar::new().controls(ControlsSide::Right);
     app.workspace_focused = false;
@@ -2199,6 +2400,7 @@ fn handle_click(
         return;
     }
     if lay.menu.contains(point) {
+        app.menu.reset_scroll();
         app.menu_open = true;
         app.menu.set_hovered(None);
         return;
@@ -2279,12 +2481,18 @@ fn handle_click(
             return;
         }
         if lay.find_entry.contains(point) {
-            let clear = app
-                .find
-                .as_mut()
-                .is_some_and(|find| find.entry.clear_at(lay.find_entry, theme, point));
+            // „×” w polu szukania czyści frazę; wcześniej tylko ustawiał fokus,
+            // więc kliknięcie wyglądało na niedziałające.
+            let cleared = app.find.as_mut().is_some_and(|find| {
+                if find.entry.clear_at(lay.find_entry, theme, point) {
+                    find.entry.clear();
+                    true
+                } else {
+                    false
+                }
+            });
             app.set_find_focus(true);
-            if clear {
+            if cleared {
                 app.refresh_find();
             }
             return;
@@ -2313,13 +2521,39 @@ fn handle_click(
         return;
     }
     if point.x > metrics.gutter.right() && metrics.text_area.contains(point) {
-        if app.dragging_selection {
-            let anchor = app.drag_anchor;
-            app.view_mut().set_selection(anchor, index);
+        if alt {
+            // Alt+przeciąganie — zaznaczenie prostokątne (kolumnowe).
+            app.view_mut().set_rect_anchor(index);
+            app.dragging_rect = true;
+            app.dragging_selection = false;
         } else {
-            app.view_mut().set_cursor(index);
-            app.drag_anchor = index;
-            app.dragging_selection = true;
+            app.dragging_rect = false;
+            let clicks = app.editor_click_count(point);
+            if clicks >= 3 {
+                // Trójklik — cała linia z `\n`, jak w GTK.
+                let line = app.view().line_at(lay.editor, theme, text, point);
+                let start = app.view().line_start(line);
+                let mut end = app.view().line_end(line);
+                if end < app.view().text().len() {
+                    end += 1;
+                }
+                app.view_mut().set_selection(start, end);
+                app.dragging_selection = false;
+            } else if clicks == 2 {
+                // Dwuklik — token pod kursorem. Przeciąganie dalej rozszerza zaznaczenie.
+                if !app.view_mut().select_word_at(index) {
+                    app.view_mut().set_cursor(index);
+                }
+                app.drag_anchor = app.view().selection().map_or(index, |(start, _)| start);
+                app.dragging_selection = true;
+            } else if app.dragging_selection {
+                let anchor = app.drag_anchor;
+                app.view_mut().set_selection(anchor, index);
+            } else {
+                app.view_mut().set_cursor(index);
+                app.drag_anchor = index;
+                app.dragging_selection = true;
+            }
         }
         app.reveal_cursor = true;
     }
@@ -2329,6 +2563,16 @@ fn handle_editor_key(app: &mut App, key: &KeyEvent, lay: &Layout, theme: &Theme)
     let shift = key.modifiers.shift;
     if key.modifiers.alt {
         match key.keysym {
+            0xff52 => {
+                app.move_lines(-1);
+                app.reveal_cursor = true;
+                return;
+            }
+            0xff54 => {
+                app.move_lines(1);
+                app.reveal_cursor = true;
+                return;
+            }
             0xff51 => {
                 app.view_mut().move_left(shift);
                 app.reveal_cursor = true;
@@ -2344,6 +2588,17 @@ fn handle_editor_key(app: &mut App, key: &KeyEvent, lay: &Layout, theme: &Theme)
     }
     if key.modifiers.ctrl {
         match key.keysym {
+            0xff51 => {
+                app.view_mut().move_word_left(shift);
+                app.reveal_cursor = true;
+            }
+            0xff53 => {
+                app.view_mut().move_word_right(shift);
+                app.reveal_cursor = true;
+            }
+            0xff08 => app.delete_word_backward(),
+            0xffff => app.delete_word_forward(),
+            0x2f => app.toggle_comment(),
             0x6f => app.open_open_browser(),
             0x73 if shift => app.open_save_browser(),
             0x73 => app.save(),
@@ -2360,11 +2615,13 @@ fn handle_editor_key(app: &mut App, key: &KeyEvent, lay: &Layout, theme: &Theme)
             }
             0x63 => app.copy(),
             0x78 => app.cut(),
+            0x76 if shift => app.open_paste_menu(),
             0x76 => app.paste_requested = true,
             0x7a if shift => app.redo(),
             0x7a => app.undo(),
             0x79 => app.redo(),
             0x62 => app.toggle_workspace(),
+            0x6b if shift => app.delete_line(),
             0x09 if shift => app.select_prev_tab(),
             0x09 => app.select_next_tab(),
             0xff50 => {
@@ -2425,18 +2682,34 @@ fn handle_editor_key(app: &mut App, key: &KeyEvent, lay: &Layout, theme: &Theme)
                 app.view_mut().clear_selection();
             }
         }
+        // Tekst wpisany przychodzi w `KeyEvent.text` — platforma libLuny nie
+        // wysyła `Event::Text` (jest zarezerwowane dla IME). Skróty z Ctrl/Alt
+        // są obsłużone wyżej.
+        //
+        // Typed characters arrive in `KeyEvent.text`; the platform does not emit
+        // `Event::Text` (reserved for IME). Ctrl/Alt shortcuts were handled above.
         _ => {
-            if let Some(value) = &key.text {
-                let plain: String = value
-                    .chars()
-                    .filter(|ch| *ch == '\n' || *ch == '\t' || !ch.is_control())
-                    .collect();
-                if !plain.is_empty() {
-                    app.insert_text(&plain);
-                }
+            if let Some(text) = typed_text(key) {
+                app.insert_text(&text);
             }
         }
     }
+}
+
+/// Znaki wpisane z klawiatury, oczyszczone ze znaków sterujących.
+///
+/// `KeyEvent.text` to jedyna ścieżka tekstu w libLunie — `Event::Text` nie jest
+/// wysyłany przez platformę.
+///
+/// Typed characters, stripped of control characters. `KeyEvent.text` is the only
+/// text path in libLuna — the platform never emits `Event::Text`.
+fn typed_text(key: &KeyEvent) -> Option<String> {
+    let value = key.text.as_ref()?;
+    let plain: String = value
+        .chars()
+        .filter(|ch| *ch == '\n' || *ch == '\t' || !ch.is_control())
+        .collect();
+    (!plain.is_empty()).then_some(plain)
 }
 
 fn handle_find_key(app: &mut App, key: &KeyEvent) {
@@ -2468,6 +2741,22 @@ fn handle_find_key(app: &mut App, key: &KeyEvent) {
     }
     let changed = if let Some(find) = app.find.as_mut() {
         match key.keysym {
+            0xff08 if key.modifiers.ctrl => {
+                find.entry.delete_word_backward();
+                true
+            }
+            0xffff if key.modifiers.ctrl => {
+                find.entry.delete_word_forward();
+                true
+            }
+            0xff51 if key.modifiers.ctrl => {
+                find.entry.move_word_left_selecting(key.modifiers.shift);
+                false
+            }
+            0xff53 if key.modifiers.ctrl => {
+                find.entry.move_word_right_selecting(key.modifiers.shift);
+                false
+            }
             0xff08 => {
                 find.entry.backspace();
                 true
@@ -2499,14 +2788,9 @@ fn handle_find_key(app: &mut App, key: &KeyEvent) {
             _ => {
                 if key.modifiers.ctrl {
                     false
-                } else if let Some(value) = &key.text {
-                    let plain: String = value.chars().filter(|ch| !ch.is_control()).collect();
-                    if plain.is_empty() {
-                        false
-                    } else {
-                        find.entry.insert_str(&plain);
-                        true
-                    }
+                } else if let Some(text) = typed_text(key) {
+                    find.entry.insert_str(&text);
+                    true
                 } else {
                     false
                 }
@@ -2535,7 +2819,7 @@ fn insert_find_text(app: &mut App, value: &str) {
 mod tests {
     use super::*;
     use crate::app::{TREE_DELETE, TREE_NEW_FILE};
-    use libluna_core::{ButtonState, PointerButton, PointerEvent, ScrollEvent};
+    use libluna_core::{ButtonState, Modifiers, PointerButton, PointerEvent, ScrollEvent};
     use libluna_render::Scene;
 
     /// Ten sam układ, jaki widzi obsługa zdarzeń (zależny od wtyczek w systemie).
@@ -2591,6 +2875,384 @@ mod tests {
             &theme,
             &text,
         );
+    }
+
+    #[test]
+    fn typed_character_is_inserted_from_key_event() {
+        // Platforma libLuny dostarcza wpisane znaki w `KeyEvent.text` i **nie**
+        // wysyła `Event::Text`. Edytor musi czytać to pierwsze — inaczej nie da
+        // się pisać (regresja: dokument ignorował każdy znak).
+        //
+        // The platform delivers typed characters in `KeyEvent.text` and never
+        // emits `Event::Text`; the editor must read the former or typing dies.
+        let mut app = App::new();
+        app.new_file();
+        let theme = theme();
+        let text = TextEngine::none();
+        let key = KeyEvent {
+            keysym: 0x61,
+            keycode: 0,
+            text: Some("a".to_owned()),
+            state: ButtonState::Pressed,
+            modifiers: Default::default(),
+            repeat: false,
+        };
+        handle_events(&mut app, &[Event::Key(key)], size(), &theme, &text);
+        assert_eq!(app.doc().view.text(), "a");
+    }
+
+    #[test]
+    fn double_click_selects_the_word_under_the_cursor() {
+        let mut app = App::new();
+        app.new_file();
+        app.doc_mut().insert_text("alpha beta gamma");
+        let theme = theme();
+        let text = TextEngine::mono();
+        let lay = test_layout(&app, &theme);
+        let metrics = app.view().metrics(lay.editor, &theme, &text);
+        // Środek „beta” (bajty 6..10).
+        let point = Point::new(
+            metrics.text_area.x() + metrics.char_width * 7.5,
+            metrics.text_area.y() + metrics.line_height / 2.0,
+        );
+        let press = |app: &mut App| {
+            handle_events(
+                app,
+                &[Event::PointerButton(PointerEvent {
+                    position: point,
+                    button: PointerButton::Left,
+                    state: ButtonState::Pressed,
+                    modifiers: Default::default(),
+                })],
+                size(),
+                &theme,
+                &text,
+            );
+        };
+        press(&mut app);
+        press(&mut app);
+        assert_eq!(app.view().selected_text(), Some("beta"));
+    }
+
+    #[test]
+    fn ctrl_arrows_and_ctrl_backspace_work_on_tokens() {
+        let mut app = App::new();
+        app.new_file();
+        app.doc_mut().insert_text("foo->bar");
+        let theme = theme();
+        let text = TextEngine::none();
+        let ctrl = Modifiers {
+            ctrl: true,
+            ..Default::default()
+        };
+        let press = |app: &mut App, keysym: u32| {
+            handle_events(
+                app,
+                &[Event::Key(KeyEvent {
+                    keysym,
+                    keycode: 0,
+                    text: None,
+                    state: ButtonState::Pressed,
+                    modifiers: ctrl,
+                    repeat: false,
+                })],
+                size(),
+                &theme,
+                &text,
+            );
+        };
+        press(&mut app, 0xff51); // Ctrl+← → początek „bar”
+        assert_eq!(app.view().cursor(), 5);
+        press(&mut app, 0xff08); // Ctrl+Backspace → usuwa „->”
+        assert_eq!(app.view().text(), "foobar");
+        assert_eq!(app.view().cursor(), 3);
+    }
+
+    #[test]
+    fn paste_history_is_mru_and_deduplicated() {
+        let mut app = App::new();
+        app.remember_paste("one");
+        app.remember_paste("two");
+        app.remember_paste("one");
+        app.remember_paste("   ");
+        assert_eq!(app.paste_history, vec!["one".to_owned(), "two".to_owned()]);
+    }
+
+    #[test]
+    fn clipboard_palette_pastes_the_chosen_entry() {
+        let mut app = App::new();
+        app.new_file();
+        app.remember_paste("first");
+        app.remember_paste("second");
+        let theme = theme();
+        let text = TextEngine::none();
+        let press = |app: &mut App, keysym: u32, modifiers: Modifiers| {
+            handle_events(
+                app,
+                &[Event::Key(KeyEvent {
+                    keysym,
+                    keycode: 0,
+                    text: None,
+                    state: ButtonState::Pressed,
+                    modifiers,
+                    repeat: false,
+                })],
+                size(),
+                &theme,
+                &text,
+            );
+        };
+        press(
+            &mut app,
+            0x76,
+            Modifiers {
+                ctrl: true,
+                shift: true,
+                ..Default::default()
+            },
+        );
+        assert!(app.paste_menu.is_some());
+        press(&mut app, 0xff54, Default::default()); // Down → starszy wpis
+        press(&mut app, 0xff0d, Default::default()); // Enter
+        assert_eq!(app.doc().view.text(), "first");
+        assert_eq!(app.paste_history.first().map(String::as_str), Some("first"));
+    }
+
+    #[test]
+    fn escape_closes_the_clipboard_palette() {
+        let mut app = App::new();
+        app.remember_paste("x");
+        app.open_paste_menu();
+        let theme = theme();
+        let text = TextEngine::none();
+        handle_events(
+            &mut app,
+            &[Event::Key(KeyEvent {
+                keysym: 0xff1b,
+                keycode: 0,
+                text: None,
+                state: ButtonState::Pressed,
+                modifiers: Default::default(),
+                repeat: false,
+            })],
+            size(),
+            &theme,
+            &text,
+        );
+        assert!(app.paste_menu.is_none());
+    }
+
+    #[test]
+    fn paint_draws_the_clipboard_palette() {
+        let mut app = App::new();
+        app.remember_paste("copied text");
+        app.open_paste_menu();
+        let theme = theme();
+        let text = TextEngine::none();
+        let mut scene = Scene::new();
+        paint(&mut app, &mut scene, size(), &theme, &text);
+        assert!(app.paste_menu.is_some());
+    }
+
+    #[test]
+    fn alt_drag_selects_a_column_block() {
+        let mut app = App::new();
+        app.new_file();
+        app.doc_mut().insert_text("aaa\nbbb\nccc");
+        let theme = theme();
+        let text = TextEngine::mono();
+        let lay = test_layout(&app, &theme);
+        let metrics = app.view().metrics(lay.editor, &theme, &text);
+        let start = Point::new(
+            metrics.text_area.x() + metrics.char_width * 1.5,
+            metrics.text_area.y() + metrics.line_height * 0.5,
+        );
+        let end = Point::new(
+            metrics.text_area.x() + metrics.char_width * 2.5,
+            metrics.text_area.y() + metrics.line_height * 2.5,
+        );
+        handle_events(
+            &mut app,
+            &[Event::PointerButton(PointerEvent {
+                position: start,
+                button: PointerButton::Left,
+                state: ButtonState::Pressed,
+                modifiers: Modifiers {
+                    alt: true,
+                    ..Default::default()
+                },
+            })],
+            size(),
+            &theme,
+            &text,
+        );
+        handle_events(
+            &mut app,
+            &[Event::PointerMotion {
+                position: end,
+                modifiers: Default::default(),
+            }],
+            size(),
+            &theme,
+            &text,
+        );
+        assert_eq!(app.view().rect_selection(), Some((0, 1, 2, 2)));
+        assert_eq!(app.doc().copy().as_deref(), Some("a\nb\nc"));
+        handle_events(
+            &mut app,
+            &[Event::PointerButton(PointerEvent {
+                position: end,
+                button: PointerButton::Left,
+                state: ButtonState::Released,
+                modifiers: Default::default(),
+            })],
+            size(),
+            &theme,
+            &text,
+        );
+        assert!(!app.dragging_rect);
+    }
+
+    #[test]
+    fn alt_up_moves_the_line_and_ctrl_shift_k_deletes_it() {
+        let mut app = App::new();
+        app.new_file();
+        app.doc_mut().insert_text("one\ntwo");
+        let theme = theme();
+        let text = TextEngine::none();
+        let press = |app: &mut App, keysym: u32, modifiers: Modifiers| {
+            handle_events(
+                app,
+                &[Event::Key(KeyEvent {
+                    keysym,
+                    keycode: 0,
+                    text: None,
+                    state: ButtonState::Pressed,
+                    modifiers,
+                    repeat: false,
+                })],
+                size(),
+                &theme,
+                &text,
+            );
+        };
+        press(
+            &mut app,
+            0xff52,
+            Modifiers {
+                alt: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(app.doc().view.text(), "two\none");
+        press(
+            &mut app,
+            0x6b,
+            Modifiers {
+                ctrl: true,
+                shift: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(app.doc().view.text(), "one");
+    }
+
+    #[test]
+    fn goto_dialog_accepts_typed_characters() {
+        // Ten sam kontrakt w dialogu „Idź do linii”: tekst z `KeyEvent.text`.
+        let mut app = App::new();
+        app.open_goto_dialog();
+        let theme = theme();
+        let text = TextEngine::none();
+        let typed: Vec<Event> = [0x31u32, 0x32]
+            .into_iter()
+            .map(|keysym| {
+                Event::Key(KeyEvent {
+                    keysym,
+                    keycode: 0,
+                    text: Some(char::from(keysym as u8).to_string()),
+                    state: ButtonState::Pressed,
+                    modifiers: Default::default(),
+                    repeat: false,
+                })
+            })
+            .collect();
+        handle_events(&mut app, &typed, size(), &theme, &text);
+        assert_eq!(
+            app.goto.as_ref().map(|dialog| dialog.entry.text()),
+            Some("12")
+        );
+    }
+
+    #[test]
+    fn header_menu_dismisses_plugin_panels_and_settings() {
+        let mut app = App::new();
+        app.plugin_ui.open = true;
+        app.settings_open = true;
+        let theme = theme();
+        let text = TextEngine::none();
+        let lay = test_layout(&app, &theme);
+        handle_events(
+            &mut app,
+            &[Event::PointerButton(PointerEvent {
+                position: lay.menu.center(),
+                button: PointerButton::Left,
+                state: ButtonState::Pressed,
+                modifiers: Default::default(),
+            })],
+            size(),
+            &theme,
+            &text,
+        );
+        assert!(
+            !app.plugin_ui.open,
+            "panel wtyczek nie może zostać pod menu"
+        );
+        assert!(!app.settings_open, "ustawienia nie mogą prześwitywać");
+        assert!(app.menu_open);
+    }
+
+    #[test]
+    fn right_click_on_a_plugin_tile_opens_menu_over_the_panel() {
+        let mut app = chat_app();
+        app.plugin_ui.open = true;
+        let theme = theme();
+        let lay = test_layout(&app, &theme);
+        // Kafelek wtyczki: PAD (6) + połowa boku kafelka (17).
+        let position = Point::new(lay.rail.center().x, lay.rail.y() + 6.0 + 17.0);
+        right_click(&mut app, position);
+        assert!(
+            app.plugin_ui.rail_menu.is_some(),
+            "PPM musi otworzyć menu szyny mimo otwartego panelu wtyczki"
+        );
+    }
+
+    #[test]
+    fn find_clear_button_empties_the_query() {
+        let (dir, mut app) = tree_app();
+        app.open_path(dir.join("README.md"));
+        app.toggle_find();
+        app.find.as_mut().unwrap().entry.set_text("Test");
+        app.refresh_find();
+        assert!(!app.find.as_ref().unwrap().matches.is_empty());
+
+        let theme = theme();
+        let lay = test_layout(&app, &theme);
+        let clear = app
+            .find
+            .as_ref()
+            .unwrap()
+            .entry
+            .clear_rect(lay.find_entry, &theme)
+            .center();
+        click(&mut app, clear);
+
+        assert!(
+            app.find.as_ref().unwrap().entry.is_empty(),
+            "„×” czyści frazę w polu szukania"
+        );
+        assert!(app.find.as_ref().unwrap().matches.is_empty());
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     fn tree_app() -> (std::path::PathBuf, App) {
@@ -2751,7 +3413,11 @@ mod tests {
         let lay = test_layout(&app, &theme);
         assert!(lay.chat.width() > 0.0);
         assert!(lay.editor.right() <= lay.chat.x());
-        assert!(lay.chat_ai.width() > 0.0);
+        assert_eq!(
+            lay.chat_ai.width(),
+            0.0,
+            "ikona czatu jest w szynie, nie w nagłówku"
+        );
         let mut scene = Scene::new();
         let text = TextEngine::none();
         let mut ctx = PaintCtx::new(&mut scene, &theme, &text);
@@ -2770,9 +3436,8 @@ mod tests {
         assert!(!app.workspace.visible);
         let hidden = test_layout(&app, &theme);
         assert_eq!(hidden.workspace.width(), 0.0);
-        let pad = theme.spacing.md.min((size().width * 0.04).max(8.0));
-        assert_eq!(hidden.editor.x(), pad);
-        assert_eq!(hidden.editor.right(), size().width - pad);
+        assert_eq!(hidden.editor.x(), 0.0);
+        assert_eq!(hidden.editor.right(), size().width - hidden.rail.width());
         click(&mut app, lay.workspace_toggle.center());
         assert!(app.workspace.visible);
     }

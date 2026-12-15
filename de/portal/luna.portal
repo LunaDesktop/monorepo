@@ -1,0 +1,12 @@
+# Natywny backend portali XDG środowiska Luna.
+#
+# `xdg-desktop-portal` czyta te pliki z `/usr/share/xdg-desktop-portal/portals/`
+# (oraz z `$XDG_DATA_HOME`/`$XDG_DATA_DIRS`), żeby wiedzieć, które backendy
+# obsługują dane interfejsy. Nazwa pliku (`luna.portal` → `luna`) jest tym samym
+# identyfikatorem, którego używa `luna-portals.conf`.
+#
+# `UseIn` ogranicza backend do sesji Luny — w GNOME/KDE nie przejmujemy portali.
+[portal]
+DBusName=org.freedesktop.impl.portal.desktop.luna
+Interfaces=org.freedesktop.impl.portal.FileChooser;org.freedesktop.impl.portal.Settings;
+UseIn=Luna;

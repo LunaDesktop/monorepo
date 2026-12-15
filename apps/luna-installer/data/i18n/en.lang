@@ -1067,6 +1067,9 @@ Color = Color
 Screen color = Screen color
 Night light — warmer tones in the evening = Night light — warmer tones in the evening
 Refresh rate = Refresh rate
+Scale = Scale
+Interface scale changed = Interface scale changed
+Interface scale saved — it applies when the session starts = Interface scale saved — it applies when the session starts
 Auto (native) = Auto (native)
 Saved mode — applied when the session starts = Saved mode — applied when the session starts
 Automatic mode from the monitor = Automatic mode from the monitor
@@ -1665,3 +1668,70 @@ Enabled — boot loader is not signed; disable Secure Boot or enroll keys after 
 All screens = All screens
 Active screen = Active screen
 Region = Region
+
+# --- Interface font ---
+System default = System default
+Fonts = Fonts
+Interface font = Interface font
+Used by the panel, windows and applications = Used by the panel, windows and applications
+Install from disk = Install from disk
+Add a .ttf or .otf file and use it right away = Add a .ttf or .otf file and use it right away
+Install font from disk = Install font from disk
+System font restored = System font restored
+Font applied = Font applied
+Font installed and applied = Font installed and applied
+Could not apply the font = Could not apply the font
+Could not install the font = Could not install the font
+
+# Profile picture / Zdjęcie profilowe
+Profile picture = Profile picture
+Remove picture = Remove picture
+Return to the initials of your name = Return to the initials of your name
+Shown on the sign-in screen and in the users list = Shown on the sign-in screen and in the users list
+Initials are shown until you pick a picture = Initials are shown until you pick a picture
+Could not read the image = Could not read the image
+Could not prepare the picture = Could not prepare the picture
+Profile picture updated = Profile picture updated
+Profile picture saved for your account = Profile picture saved for your account
+Profile picture removed = Profile picture removed
+Could not remove the profile picture = Could not remove the profile picture
+Choose a profile picture = Choose a profile picture
+Pick a PNG image, then crop it in a circle = Pick a PNG image, then crop it in a circle
+Drag to reposition, scroll to zoom = Drag to reposition, scroll to zoom
+
+# Window decorations / Dekoracje okien
+Windows = Windows
+Window decorations = Window decorations
+Title bars for applications that do not draw their own = Title bars for applications that do not draw their own
+Colored buttons = Colored buttons
+Could not save window settings = Could not save window settings
+
+# Settings restructure: General and Storage pages
+
+Storage = Storage
+Total = Total
+Used = Used
+Language and time = Language and time
+More settings = More settings
+Storage information unavailable = Storage information unavailable
+Could not read disk usage = Could not read disk usage
+Screen = Screen
+Input Devices = Input Devices
+RAM = RAM
+Battery status = Battery status
+Search settings = Search settings
+No results = No results
+
+# Window decoration picker
+
+Default decorations = Default decorations
+Theme decorations = Theme decorations
+Defaults, the active theme, or forced colored buttons = Defaults, the active theme, or forced colored buttons
+Always takes a screenshot, in addition to the shortcut above = Always takes a screenshot, in addition to the shortcut above
+
+# Global settings search
+
+Search results = Search results
+No matching settings = No matching settings
+Try a different word = Try a different word
+Takes a screenshot immediately, without the menu, in addition to the shortcut above = Takes a screenshot immediately, without the menu, in addition to the shortcut above

@@ -267,7 +267,13 @@ impl ThemeSettings {
     /// Wczytuje ustawienia z domyślnej ścieżki (po cichu zwraca domyślne przy błędzie).
     pub fn load() -> Self {
         Self::config_path()
-            .and_then(|p| std::fs::read_to_string(p).ok())
+            .and_then(|p| {
+                let metadata = std::fs::metadata(&p).ok()?;
+                if !metadata.is_file() || metadata.len() > 1024 * 1024 {
+                    return None;
+                }
+                std::fs::read_to_string(p).ok()
+            })
             .map(|s| Self::from_config_str(&s))
             .unwrap_or_default()
     }
@@ -275,7 +281,7 @@ impl ThemeSettings {
     /// Parsuje konfigurację z tekstu (nieznane klucze są ignorowane).
     pub fn from_config_str(text: &str) -> Self {
         let mut settings = Self::default();
-        for line in text.lines() {
+        for line in text.lines().take(10_000) {
             let line = line.trim();
             if line.is_empty() || line.starts_with('#') {
                 continue;
@@ -356,7 +362,13 @@ pub fn system_dark() -> bool {
         return !v.is_empty() && v != "0";
     }
     system_dark_path()
-        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|p| {
+            let metadata = std::fs::metadata(&p).ok()?;
+            if !metadata.is_file() || metadata.len() > 1024 {
+                return None;
+            }
+            std::fs::read_to_string(p).ok()
+        })
         .map(|s| s.trim() == "1")
         .unwrap_or(false)
 }

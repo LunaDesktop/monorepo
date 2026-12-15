@@ -29,11 +29,13 @@ use std::path::{Path, PathBuf};
 use crate::appearance::Accent;
 use crate::color::Color;
 use crate::style::{ColorScheme, Theme};
+use crate::window_settings::DecorationsStyle;
 
 /// Nadpisania tokenów motywu wczytane z pliku.
 #[derive(Debug, Clone, Default)]
 pub struct ThemePatch {
     name: Option<String>,
+    description: Option<String>,
     entries: BTreeMap<String, String>,
 }
 
@@ -47,10 +49,12 @@ impl ThemePatch {
             if line.is_empty() || line.starts_with('#') || line.starts_with("//") {
                 continue;
             }
-            // `::Name - RedLuna` / `::Name: RedLuna`
+            // Human-readable package metadata.
             if let Some(rest) = line.strip_prefix("::") {
-                if let Some(name) = parse_display_name(rest) {
-                    patch.name = Some(name);
+                if let Some(value) = parse_metadata(rest, "Name") {
+                    patch.name = Some(value);
+                } else if let Some(value) = parse_metadata(rest, "Description") {
+                    patch.description = Some(value);
                 }
                 continue;
             }
@@ -89,6 +93,8 @@ impl ThemePatch {
                 "spacing.",
                 "radius.",
                 "panel.",
+                "decorations.",
+                "window.",
             ]
             .iter()
             .any(|prefix| key.starts_with(prefix));
@@ -104,13 +110,48 @@ impl ThemePatch {
 
     /// Wczytuje styl z pliku.
     pub fn from_file(path: &Path) -> io::Result<ThemePatch> {
+        const MAX_THEME_BYTES: u64 = 1024 * 1024;
+        const MAX_THEME_LINES: usize = 10_000;
+        let metadata = std::fs::metadata(path)?;
+        if !metadata.is_file() || metadata.len() > MAX_THEME_BYTES {
+            return Err(io::Error::other("plik stylu jest za duży"));
+        }
         let src = std::fs::read_to_string(path)?;
+        if src.lines().count() > MAX_THEME_LINES {
+            return Err(io::Error::other("plik stylu ma za dużo linii"));
+        }
         Ok(ThemePatch::parse(&src))
     }
 
-    /// Nazwa wyświetlana stylu (`__name__`), jeśli podana.
+    /// Nazwa wyświetlana stylu (`::Name`), jeśli podana.
     pub fn name(&self) -> Option<&str> {
         self.name.as_deref()
+    }
+
+    /// Krótki opis pakietu (`::Description`), jeśli podany.
+    pub fn description(&self) -> Option<&str> {
+        self.description.as_deref()
+    }
+
+    /// Ścieżki assetów zadeklarowanych w metadanych pakietu.
+    pub fn assets(&self, root: &Path) -> ThemeAssets {
+        let asset = |key: &str| {
+            self.entries
+                .get(key)
+                .and_then(|value| resolve_package_asset(root, value))
+        };
+        let icon_theme =
+            asset("assets.icon_theme").filter(|path| path.join("index.theme").is_file());
+        let cursor_theme =
+            asset("assets.cursor_theme").filter(|path| path.join("cursors").is_dir());
+        let font_regular = asset("assets.font_regular").filter(|path| is_theme_font(path));
+        let font_mono = asset("assets.font_mono").filter(|path| is_theme_font(path));
+        ThemeAssets {
+            icon_theme,
+            cursor_theme,
+            font_regular,
+            font_mono,
+        }
     }
 
     /// Pary `klucz → wartość` (kolejność posortowana).
@@ -157,6 +198,28 @@ impl ThemePatch {
 }
 
 fn apply_entry(theme: &mut Theme, key: &str, value: &str) {
+    if let Some(field) = key.strip_prefix("window.") {
+        if matches!(field, "decorations" | "buttons" | "titlebar") {
+            if let Some(style) = DecorationsStyle::from_key(value) {
+                theme.decorations = style;
+            }
+        }
+        return;
+    }
+    if let Some(field) = key.strip_prefix("decorations.") {
+        if matches!(field, "style" | "buttons" | "titlebar") {
+            if let Some(style) = DecorationsStyle::from_key(value) {
+                theme.decorations = style;
+            }
+        }
+        return;
+    }
+    if matches!(key, "decorations" | "buttons" | "titlebar") {
+        if let Some(style) = DecorationsStyle::from_key(value) {
+            theme.decorations = style;
+        }
+        return;
+    }
     if let Some(field) = key.strip_prefix("colors.") {
         if let Some(color) = parse_color(value) {
             set_color(&mut theme.colors, field, color);
@@ -203,7 +266,7 @@ fn apply_entry(theme: &mut Theme, key: &str, value: &str) {
     }
     macro_rules! set_f64 {
         ($target:expr) => {
-            if let Ok(n) = value.parse::<f64>() {
+            if let Some(n) = finite_in_range(value, 0.0, 256.0) {
                 $target = n;
             }
         };
@@ -211,7 +274,7 @@ fn apply_entry(theme: &mut Theme, key: &str, value: &str) {
     match key {
         // Czytelne aliasy: jeden promień/odstęp rozkładany na skalę.
         "radius.base" => {
-            if let Ok(n) = value.parse::<f64>() {
+            if let Some(n) = finite_in_range(value, 0.0, 256.0) {
                 let n = n.max(0.0);
                 theme.radius.small = (n * 0.6).max(1.0);
                 theme.radius.medium = n.max(1.0);
@@ -219,7 +282,7 @@ fn apply_entry(theme: &mut Theme, key: &str, value: &str) {
             }
         }
         "spacing.base" => {
-            if let Ok(n) = value.parse::<f64>() {
+            if let Some(n) = finite_in_range(value, 1.0, 256.0) {
                 let n = n.max(1.0);
                 theme.spacing.xs = (n * 0.5).max(1.0);
                 theme.spacing.sm = (n * 0.75).max(1.0);
@@ -269,18 +332,61 @@ fn apply_entry(theme: &mut Theme, key: &str, value: &str) {
     }
 }
 
-/// Nazwa wyświetlana z wiersza `::Name - RedLuna`.
-fn parse_display_name(rest: &str) -> Option<String> {
-    let rest = rest.trim();
+fn parse_metadata(line: &str, key: &str) -> Option<String> {
+    let rest = line.trim();
     let rest = rest
-        .strip_prefix("Name")
-        .or_else(|| rest.strip_prefix("name"))
-        .unwrap_or(rest);
-    let name = rest.trim_start_matches([' ', '-', ':', '—']).trim();
-    (!name.is_empty()).then(|| name.to_owned())
+        .strip_prefix(key)
+        .or_else(|| rest.strip_prefix(&key.to_ascii_lowercase()))?;
+    let value = rest.trim_start_matches([' ', '-', ':', '—']).trim();
+    (!value.is_empty()).then(|| value.to_owned())
+}
+
+fn resolve_package_asset(root: &Path, relative: &str) -> Option<PathBuf> {
+    let relative = Path::new(relative.trim());
+    if relative.as_os_str().is_empty()
+        || relative.is_absolute()
+        || relative
+            .components()
+            .any(|component| !matches!(component, std::path::Component::Normal(_)))
+    {
+        return None;
+    }
+    let root = std::fs::canonicalize(root).ok()?;
+    let candidate = root.join(relative);
+    let mut current = root.clone();
+    for component in relative.components() {
+        current.push(component);
+        if std::fs::symlink_metadata(&current)
+            .ok()?
+            .file_type()
+            .is_symlink()
+        {
+            return None;
+        }
+    }
+    let resolved = std::fs::canonicalize(candidate).ok()?;
+    resolved.starts_with(root).then_some(resolved)
+}
+
+fn is_theme_font(path: &Path) -> bool {
+    path.is_file()
+        && path
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .is_some_and(|extension| {
+                matches!(
+                    extension.to_ascii_lowercase().as_str(),
+                    "ttf" | "otf" | "ttc"
+                )
+            })
 }
 
 /// Dzieli wiersz na klucz i wartość po pierwszym `=` albo `:`.
+fn finite_in_range(value: &str, min: f64, max: f64) -> Option<f64> {
+    let number = value.parse::<f64>().ok()?;
+    (number.is_finite() && (min..=max).contains(&number)).then_some(number)
+}
+
 fn split_pair(line: &str) -> Option<(&str, &str)> {
     let eq = line.find('=');
     let colon = line.find(':');
@@ -424,12 +530,25 @@ fn set_syntax_color(syntax: &mut crate::style::SyntaxColors, field: &str, color:
     }
 }
 
-/// Wpis dostępnego stylu: identyfikator (nazwa pliku bez rozszerzenia), ścieżka i nazwa.
+/// Zasoby opcjonalnie dostarczane przez pakiet motywu.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ThemeAssets {
+    pub icon_theme: Option<PathBuf>,
+    pub cursor_theme: Option<PathBuf>,
+    pub font_regular: Option<PathBuf>,
+    pub font_mono: Option<PathBuf>,
+}
+
+/// Wpis dostępnego stylu. `path` wskazuje plik tokenów, a `root` katalog pakietu.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StyledTheme {
     pub id: String,
     pub name: String,
+    pub description: Option<String>,
     pub path: PathBuf,
+    pub root: PathBuf,
+    pub preview: Option<PathBuf>,
+    pub assets: ThemeAssets,
 }
 
 /// Katalogi wyszukiwania stylów (kolejność = priorytet).
@@ -484,22 +603,63 @@ pub fn available_in(dirs: &[PathBuf]) -> Vec<StyledTheme> {
         let Ok(read) = std::fs::read_dir(dir) else {
             continue;
         };
-        for entry in read.flatten() {
-            let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) != Some("theme") {
-                continue;
-            }
-            let Some(id) = path.file_stem().and_then(|s| s.to_str()).map(str::to_owned) else {
+        let mut entries: Vec<_> = read.flatten().collect();
+        entries.sort_by_key(|entry| entry.file_name());
+        for entry in entries {
+            let candidate = entry.path();
+            let file_type = match entry.file_type() {
+                Ok(file_type) => file_type,
+                Err(_) => continue,
+            };
+            let (id, path, root) = if file_type.is_dir() {
+                let Some(id) = candidate.file_name().and_then(|name| name.to_str()) else {
+                    continue;
+                };
+                let path = candidate.join("theme.theme");
+                if !path.is_file() {
+                    continue;
+                }
+                (id.to_owned(), path, candidate)
+            } else if file_type.is_file()
+                && candidate
+                    .extension()
+                    .and_then(|extension| extension.to_str())
+                    == Some("theme")
+            {
+                let Some(id) = candidate.file_stem().and_then(|stem| stem.to_str()) else {
+                    continue;
+                };
+                let Some(root) = candidate.parent() else {
+                    continue;
+                };
+                let root = root.to_path_buf();
+                (id.to_owned(), candidate, root)
+            } else {
                 continue;
             };
-            if out.iter().any(|t| t.id == id) {
+            if out.iter().any(|theme| theme.id == id) {
                 continue;
             }
-            let name = ThemePatch::from_file(&path)
-                .ok()
-                .and_then(|p| p.name().map(str::to_owned))
+            let Ok(patch) = ThemePatch::from_file(&path) else {
+                continue;
+            };
+            let name = patch
+                .name()
+                .map(str::to_owned)
                 .unwrap_or_else(|| id.clone());
-            out.push(StyledTheme { id, name, path });
+            let description = patch.description().map(str::to_owned);
+            let assets = patch.assets(&root);
+            let preview = resolve_package_asset(&root, "preview.png")
+                .filter(|path| path.is_file() && path.extension().is_some_and(|e| e == "png"));
+            out.push(StyledTheme {
+                id,
+                name,
+                description,
+                path,
+                root,
+                preview,
+                assets,
+            });
         }
     }
     out.sort_by(|a, b| a.id.cmp(&b.id));
@@ -517,6 +677,14 @@ pub fn load(id: &str) -> Option<ThemePatch> {
         .into_iter()
         .find(|t| t.id == id)
         .and_then(|t| ThemePatch::from_file(&t.path).ok())
+}
+
+/// Assety zainstalowanego pakietu motywu, jeśli wybrany styl jest pakietem.
+pub fn load_assets(id: &str) -> Option<ThemeAssets> {
+    available()
+        .into_iter()
+        .find(|theme| theme.id == id)
+        .map(|theme| theme.assets)
 }
 
 /// Wczytuje styl z podanej nazwy (`id`) albo bezpośredniej ścieżki do pliku.
@@ -545,10 +713,40 @@ nieznany.klucz = cokolwiek
 ";
 
     #[test]
+    fn rejects_non_finite_and_out_of_range_numbers() {
+        assert!(finite_in_range("NaN", 0.0, 256.0).is_none());
+        assert!(finite_in_range("inf", 0.0, 256.0).is_none());
+        assert!(finite_in_range("-inf", 0.0, 256.0).is_none());
+        assert!(finite_in_range("-1e308", 0.0, 256.0).is_none());
+        assert_eq!(finite_in_range("12", 0.0, 256.0), Some(12.0));
+        let patch = ThemePatch::parse("metrics.button.height = NaN\nradius.medium = 1e308\n");
+        let theme = patch.build(Theme::dark());
+        assert_eq!(
+            theme.metrics.button.height,
+            Theme::dark().metrics.button.height
+        );
+        assert_eq!(theme.radius.medium, Theme::dark().radius.medium);
+    }
+
+    #[test]
     fn parse_name_and_entries() {
         let p = ThemePatch::parse(NORD);
         assert_eq!(p.name(), Some("Nord"));
         assert_eq!(p.entries().count(), 7);
+    }
+
+    #[test]
+    fn theme_can_select_colored_window_buttons() {
+        let patch = ThemePatch::parse("decorations = colorful\n");
+        assert_eq!(
+            patch.build(Theme::dark()).decorations,
+            DecorationsStyle::Colorful
+        );
+        let patch = ThemePatch::parse("[decorations]\nstyle = luna\n");
+        assert_eq!(
+            patch.build(Theme::dark()).decorations,
+            DecorationsStyle::Luna
+        );
     }
 
     #[test]

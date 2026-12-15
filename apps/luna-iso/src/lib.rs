@@ -43,11 +43,13 @@ pub fn run() -> Result<(), Box<dyn Error>> {
     translations::install();
 
     let settings = ThemeSettings::load();
-    let system_dark = std::env::var("LUNA_SYSTEM_DARK")
-        .map(|value| !value.is_empty() && value != "0")
-        .unwrap_or(false);
+    let system_dark = libluna_core::system_dark();
 
     let mut app = App::new();
+    // Administrator rights are requested once, when the wizard opens.
+    //
+    // O uprawnienia administratora pytamy raz, przy otwarciu kreatora.
+    app.request_admin();
     let mut ui_language = libluna_i18n::locale().language().to_owned();
 
     let config = AppConfig::new(app_title())

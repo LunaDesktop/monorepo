@@ -659,6 +659,9 @@ Color = Kolor
 Screen color = Kolor ekranu
 Night light — warmer tones in the evening = Tryb nocny — cieplejsze barwy wieczorem
 Refresh rate = Odświeżanie
+Scale = Skala
+Interface scale changed = Zmieniono skalę interfejsu
+Interface scale saved — it applies when the session starts = Zapisano skalę interfejsu — zadziała przy starcie sesji
 Auto = Automatycznie
 Auto (native) = Automatycznie (natywnie)
 Saved mode — applied when the session starts = Zapisany tryb — zastosuje się przy starcie sesji
@@ -1707,3 +1710,70 @@ Enabled — boot loader is not signed; disable Secure Boot or enroll keys after 
 All screens = Wszystkie ekrany
 Active screen = Aktywny ekran
 Region = Wycinek
+
+# --- Czcionka interfejsu ---
+System default = Domyślna systemowa
+Fonts = Czcionki
+Interface font = Czcionka interfejsu
+Used by the panel, windows and applications = Używana przez panel, okna i aplikacje
+Install from disk = Zainstaluj z dysku
+Add a .ttf or .otf file and use it right away = Dodaj plik .ttf lub .otf i od razu go używaj
+Install font from disk = Zainstaluj czcionkę z dysku
+System font restored = Przywrócono czcionkę systemową
+Font applied = Zastosowano czcionkę
+Font installed and applied = Czcionka zainstalowana i zastosowana
+Could not apply the font = Nie można zastosować czcionki
+Could not install the font = Nie można zainstalować czcionki
+
+# Profile picture / Zdjęcie profilowe
+Profile picture = Zdjęcie profilowe
+Remove picture = Usuń zdjęcie
+Return to the initials of your name = Powrót do inicjałów imienia
+Shown on the sign-in screen and in the users list = Widoczne na ekranie logowania i na liście użytkowników
+Initials are shown until you pick a picture = Do czasu wybrania zdjęcia pokazywane są inicjały
+Could not read the image = Nie udało się odczytać obrazu
+Could not prepare the picture = Nie udało się przygotować zdjęcia
+Profile picture updated = Zdjęcie profilowe zaktualizowane
+Profile picture saved for your account = Zdjęcie profilowe zapisane dla Twojego konta
+Profile picture removed = Zdjęcie profilowe usunięte
+Could not remove the profile picture = Nie udało się usunąć zdjęcia profilowego
+Choose a profile picture = Wybierz zdjęcie profilowe
+Pick a PNG image, then crop it in a circle = Wybierz obraz PNG, a następnie wytnij go w kole
+Drag to reposition, scroll to zoom = Przeciągnij, aby przesunąć; przewiń, aby powiększyć
+
+# Window decorations / Dekoracje okien
+Windows = Okna
+Window decorations = Dekoracje okien
+Title bars for applications that do not draw their own = Paski tytułu dla aplikacji, które nie rysują własnych
+Colored buttons = Kolorowe przyciski
+Could not save window settings = Nie udało się zapisać ustawień okien
+
+# Settings restructure: General and Storage pages
+
+Storage = Pamięć
+Total = Łącznie
+Used = Zajęte
+Language and time = Język i czas
+More settings = Więcej ustawień
+Storage information unavailable = Informacje o pamięci niedostępne
+Could not read disk usage = Nie można odczytać zajętości dysku
+Screen = Ekran
+Input Devices = Urządzenia wejścia
+RAM = Pamięć RAM
+Battery status = Stan baterii
+Search settings = Szukaj ustawień
+No results = Brak wyników
+
+# Window decoration picker
+
+Default decorations = Dekoracje domyślne
+Theme decorations = Dekoracje motywu
+Defaults, the active theme, or forced colored buttons = Domyślne, motyw albo wymuszone kolorowe przyciski
+Always takes a screenshot, in addition to the shortcut above = Zawsze robi zrzut ekranu, dodatkowo obok skrótu powyżej
+
+# Global settings search
+
+Search results = Wyniki wyszukiwania
+No matching settings = Brak pasujących ustawień
+Try a different word = Spróbuj innego słowa
+Takes a screenshot immediately, without the menu, in addition to the shortcut above = Robi zrzut ekranu od razu, bez menu, dodatkowo obok skrótu powyżej

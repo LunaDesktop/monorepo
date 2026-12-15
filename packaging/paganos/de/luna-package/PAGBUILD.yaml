@@ -1,0 +1,54 @@
+# Receptura PaganOS (pagbuild) — luna-package (uniwersalny launcher paczek).
+# Target w repo receptur: de/luna-package/PAGBUILD.yaml
+#
+# Buduje się z tego samego tarballa co libLuna/Selene (`luna-${pkgver}.tar.gz`),
+# ale z własnego workspace'u `apps/luna-package/` (zero zależności crates.io).
+#
+# Narzędzie rozpakowuje deb/rpm/Arch/AppImage/.pag do prywatnego rootfs
+# (`~/.local/share/luna-package`) i uruchamia je w sandboxie bubblewrap.
+# Nie instaluje niczego systemowo, więc działa też bez roota (`--user`).
+
+pkgname: luna-package
+pkgver: '0.0.9'
+pkgrel: '1'
+pkgdesc: 'Uniwersalny launcher paczek (deb, rpm, Arch, AppImage, pag) z sandboxem bubblewrap'
+url: 'https://git.paganlinux.eu/luna.git'
+arch: x86_64
+license:
+- GPL-3.0-or-later
+depends:
+# libarchive czyta deb/rpm/Arch/tar bez rpm2cpio i dpkg-deb.
+- bsdtar
+# Bez bwrap paczki działają, ale widzą cały system gospodarza.
+- bubblewrap
+# GUI (libLuna) linkuje libxkbcommon i ładuje DejaVu Sans przez fontconfig.
+- libxkbcommon
+- dejavu-ttf
+makedepends:
+- rustc
+source:
+- luna-${pkgver}.tar.gz
+sha256sums:
+- __TARBALL_SHA256__
+build: |
+  cd luna-${pkgver}
+
+  ( cd apps/luna-package && cargo build --release --locked )
+  ( cd apps/luna-package-gui && cargo build --release --locked )
+
+  install -Dm755 apps/luna-package/target/release/luna-package \
+      "${PKGDIR}/usr/bin/luna-package"
+  install -Dm755 apps/luna-package-gui/target/release/luna-package-gui \
+      "${PKGDIR}/usr/bin/luna-package-gui"
+  install -Dm644 de/session/eu.luna.Package.desktop \
+      "${PKGDIR}/usr/share/applications/eu.luna.Package.desktop"
+  install -Dm644 de/mime/luna-package.xml \
+      "${PKGDIR}/usr/share/mime/packages/luna-package.xml"
+
+  install -Dm644 apps/luna-package/README.md \
+      "${PKGDIR}/usr/share/doc/${pkgname}/README.md"
+  install -Dm644 LICENSE "${PKGDIR}/usr/share/licenses/${pkgname}/LICENSE"
+package: |
+  # Odświeżenie baz MIME/menu w katalogu pakunku (jeśli narzędzia są dostępne).
+  update-mime-database "${PKGDIR}/usr/share/mime" 2>/dev/null || true
+  update-desktop-database "${PKGDIR}/usr/share/applications" 2>/dev/null || true

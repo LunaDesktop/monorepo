@@ -5,7 +5,7 @@
 //! wypełnia zwrócony `content` własnymi widgetami (np. przełącznik paska bocznego, menu).
 
 use libluna_core::style::weight;
-use libluna_core::{Color, Insets, Point, Rect, Theme};
+use libluna_core::{Color, DecorationsStyle, Insets, Point, Rect, Theme};
 
 use crate::ctx::PaintCtx;
 use crate::icon;
@@ -45,6 +45,11 @@ pub struct ControlsLayout {
     pub content: Rect,
 }
 
+/// Kolory przycisków w stylu „Colorful” (spójne z ramką SSD Selene).
+const COLOR_MIN: Color = Color::rgba(0.93, 0.71, 0.28, 1.0);
+const COLOR_MAX: Color = Color::rgba(0.48, 0.64, 0.97, 1.0);
+const COLOR_CLOSE: Color = Color::rgba(0.85, 0.36, 0.42, 1.0);
+
 /// Pasek tytułu (HeaderBar).
 #[derive(Debug, Clone, Default)]
 pub struct HeaderBar {
@@ -53,6 +58,8 @@ pub struct HeaderBar {
     controls: ControlsSide,
     /// Opcjonalne barwy dobrane do okna: `(tło, tekst/ikony)`.
     tint: Option<(Color, Color)>,
+    /// Wymuszony wygląd przycisków (np. kompozytor rysujący SSD).
+    decorations: Option<DecorationsStyle>,
 }
 
 impl HeaderBar {
@@ -62,6 +69,7 @@ impl HeaderBar {
             title_align: TitleAlign::Center,
             controls: ControlsSide::Right,
             tint: None,
+            decorations: None,
         }
     }
 
@@ -83,6 +91,13 @@ impl HeaderBar {
 
     pub fn controls(mut self, side: ControlsSide) -> Self {
         self.controls = side;
+        self
+    }
+
+    /// Wymusza wygląd przycisków (np. gdy kompozytor rysuje SSD i sam wybrał styl).
+    /// Bez tego `paint` bierze preferencję z `window.conf` i styl z motywu.
+    pub fn decorations(mut self, style: DecorationsStyle) -> Self {
+        self.decorations = Some(style);
         self
     }
 
@@ -166,6 +181,9 @@ impl HeaderBar {
         let colors = theme.colors;
         let layout = self.controls_layout(rect, &theme);
         let (bg, fg_default) = self.tint.unwrap_or((colors.headerbar_bg, colors.text));
+        let decorations = self
+            .decorations
+            .unwrap_or_else(|| libluna_core::effective_decorations(theme.decorations));
 
         ctx.scene.fill_rect(rect, bg);
         let border = if self.tint.is_some() {
@@ -185,6 +203,27 @@ impl HeaderBar {
         ] {
             let Some(box_) = hit else { continue };
             let active = hovered == Some(control);
+            if decorations == DecorationsStyle::Colorful {
+                // Ten sam wygląd co ramka SSD w Selene: trzy kolorowe kwadraty
+                // (od prawej: zamknij, maksymalizuj, minimalizuj).
+                let block = (box_.width() * 0.52).min(box_.height() * 0.52).max(10.0);
+                let color = match control {
+                    WindowControl::Minimize => COLOR_MIN,
+                    WindowControl::Maximize => COLOR_MAX,
+                    WindowControl::Close => COLOR_CLOSE,
+                };
+                ctx.scene.fill_rounded_rect(
+                    Rect::from_xywh(
+                        box_.center().x - block / 2.0,
+                        box_.center().y - block / 2.0,
+                        block,
+                        block,
+                    ),
+                    4.0,
+                    color.scale_alpha(if active { 1.0 } else { 0.9 }),
+                );
+                continue;
+            }
             if active {
                 let bg = if control == WindowControl::Close {
                     colors.error

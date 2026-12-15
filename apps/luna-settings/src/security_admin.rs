@@ -16,9 +16,8 @@ use std::process::{Command, Stdio};
 pub fn set_enabled_with_password(enabled: bool, admin_password: &str) -> Result<(), String> {
     // Tryb podglądu/testów: jawna ścieżka flagi, bez autoryzacji.
     if std::env::var_os("LUNA_SECURITY_FLAG").is_some() {
-        return luna::security::set_system_enabled(enabled).map_err(|err| {
-            format!("{}: {err}", luna::security::system_flag_path().display())
-        });
+        return luna::security::set_system_enabled(enabled)
+            .map_err(|err| format!("{}: {err}", luna::security::system_flag_path().display()));
     }
 
     let helper = helper_path().ok_or_else(|| {
@@ -26,8 +25,11 @@ pub fn set_enabled_with_password(enabled: bool, admin_password: &str) -> Result<
     })?;
     authenticate(admin_password)?;
 
-    let child = Command::new("sudo")
-        .args(["-n", "-p", "", "--"])
+    let sudo = sudo_path()?;
+    let child = Command::new(sudo)
+        .args(["-n", "-p", ""])
+        .env("PATH", libluna_core::trusted::SAFE_PATH)
+        .arg("--")
         .arg(&helper)
         .arg("set-enabled")
         .arg(if enabled { "on" } else { "off" })
@@ -53,8 +55,10 @@ pub fn set_enabled_with_password(enabled: bool, admin_password: &str) -> Result<
 
 /// Uwierzytelnia `sudo` osobno, żeby pomocnik nie dostał hasła na stdin.
 fn authenticate(admin_password: &str) -> Result<(), String> {
-    let mut child = Command::new("sudo")
+    let sudo = sudo_path()?;
+    let mut child = Command::new(sudo)
         .args(["-S", "-p", "", "-v"])
+        .env("PATH", libluna_core::trusted::SAFE_PATH)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
@@ -87,30 +91,18 @@ fn last_error(stderr: &[u8]) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// Szuka `luna-security`: zmienna, katalog binarki Ustawień, typowe prefiksy.
+/// Szuka `luna-security` wyłącznie w zaufanych katalogach systemowych.
+///
+/// Nie używamy `PATH`, `current_exe()` ani `LUNA_SECURITY_BIN`: pomocnik jest
+/// uruchamiany jako root przez `sudo`, więc musi być root-owned i niepodmienialny.
 pub fn helper_path() -> Option<PathBuf> {
-    if let Some(path) = std::env::var_os("LUNA_SECURITY_BIN") {
-        let path = PathBuf::from(path);
-        if path.is_file() {
-            return Some(path);
-        }
-    }
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            let candidate = dir.join("luna-security");
-            if candidate.is_file() {
-                return Some(candidate);
-            }
-        }
-    }
-    [
-        "/usr/local/bin/luna-security",
-        "/usr/bin/luna-security",
-        "/usr/lib/luna/luna-security",
-    ]
-    .into_iter()
-    .map(PathBuf::from)
-    .find(|path| path.is_file())
+    libluna_core::trusted::trusted_root_helper("luna-security")
+}
+
+/// Zaufana ścieżka `sudo` (setuid root, bez zapisu dla grupy/innych).
+fn sudo_path() -> Result<PathBuf, String> {
+    libluna_core::trusted::trusted_setuid_program("sudo")
+        .ok_or_else(|| "sudo is not available — use the system authorization dialog".to_owned())
 }
 
 #[cfg(test)]

@@ -4,6 +4,7 @@
 //! a rysowanie/obsługa wejścia w [`crate::ui`]. Dzięki temu filtrowanie,
 //! scalanie stanu instalacji i akcje da się testować bez okna.
 
+use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::error::Error;
 use std::time::{Duration, Instant, SystemTime};
@@ -19,7 +20,8 @@ use libluna_widgets::{
 use crate::backends::valid_package;
 use crate::cache;
 use crate::config::{Privilege, RepoConfig, StoreConfig};
-use crate::model::{package_key, BackendKind, Package, RawPackage};
+use crate::model::{compare_versions, package_key, BackendKind, Package, RawPackage};
+use crate::rollback::{self, Candidate};
 use crate::worker::{ActionKind, BulkAction, Job, JobResult, JobRunner};
 
 /// Strona główna lub jedno źródło pakietów.
@@ -85,6 +87,11 @@ pub enum PendingAuth {
     UpdateAll,
     /// Instalacja/aktualizacja zaznaczonych pakietów jednym hasłem.
     InstallMany(Vec<Package>),
+    /// Przywrócenie starszej wersji po podaniu hasła.
+    Rollback {
+        package: Box<Package>,
+        candidate: Candidate,
+    },
 }
 
 /// Modalne okno hasła administratora (gdy `pkexec` nie jest setuid).
@@ -104,6 +111,13 @@ impl AuthPrompt {
             error,
         }
     }
+}
+
+/// Modalne okno potwierdzenia rollbacku.
+pub struct RollbackPrompt {
+    pub package: Package,
+    pub candidate: Candidate,
+    pub dialog: AlertDialog,
 }
 
 /// Zmiany, które trzeba zastosować do `Frame` po obsłudze zdarzeń.
@@ -157,6 +171,10 @@ pub struct App {
     pub config_info: Option<AlertDialog>,
     /// Potwierdzenie „Aktualizuj wszystko” (z informacją o haśle).
     pub confirm_update_all: Option<AlertDialog>,
+    /// Potwierdzenie przywrócenia starszej wersji.
+    pub rollback: Option<RollbackPrompt>,
+    /// Ogólne okno informacyjne (np. uprawnienia Flatpaka).
+    pub info: Option<AlertDialog>,
     /// Modalne okno hasła administratora (fallback bez sprawnego pkexec).
     pub auth: Option<AuthPrompt>,
     /// Ostatnia operacja oczekująca na hasło (do ponownego pytania).
@@ -268,6 +286,8 @@ impl App {
             about: None,
             config_info: None,
             confirm_update_all: None,
+            rollback: None,
+            info: None,
             auth: None,
             last_auth: None,
             op_history: Vec::new(),
@@ -492,6 +512,9 @@ impl App {
             PendingAuth::InstallMany(packages) => {
                 self.perform_install_many(packages, Some(password))
             }
+            PendingAuth::Rollback { package, candidate } => {
+                self.perform_rollback(*package, candidate, Some(password))
+            }
         }
     }
 
@@ -515,6 +538,7 @@ impl App {
             ActionKind::Remove => tr("Removing…"),
             ActionKind::Update => tr("Updating…"),
             ActionKind::UpdateAll => tr("Updating all sources…"),
+            ActionKind::Rollback => tr("Restoring…"),
         };
         self.op_started = Some(Instant::now());
         crate::oplog::append(&format!("== {label}: {} ==", package.name));
@@ -843,6 +867,157 @@ impl App {
         }
     }
 
+    /// Przygotowuje rollback zaznaczonego pakietu do najnowszej starszej wersji.
+    pub fn rollback_selected(&mut self) {
+        if self.working.is_some() {
+            self.show_toast(tr("Another operation is running"));
+            return;
+        }
+        let Some(package) = self.selected_package().cloned() else {
+            self.show_toast(tr("Select a package"));
+            return;
+        };
+        if !package.is_installed() {
+            self.show_toast(tr("Only installed packages can be rolled back"));
+            return;
+        }
+        let Some(repo) = self.repo_for(&package.source) else {
+            self.show_toast(tr("Source is not available"));
+            return;
+        };
+        let installed = package.installed_version.clone().unwrap_or_default();
+        let candidates = match rollback::candidates(&repo, &package.id) {
+            Ok(list) => list,
+            Err(error) => {
+                self.show_toast(format!("{}: {error}", tr("Rollback")));
+                return;
+            }
+        };
+        let candidate = candidates.into_iter().find(|candidate| {
+            installed.is_empty()
+                || compare_versions(&candidate.version, &installed) == Ordering::Less
+        });
+        let Some(candidate) = candidate else {
+            self.show_toast(tr("No previous versions available"));
+            return;
+        };
+        let body = tr_args(
+            "{name} will be restored to version {version}.",
+            &[("name", &package.name), ("version", &candidate.version)],
+        );
+        self.rollback = Some(RollbackPrompt {
+            dialog: AlertDialog::new(tr("Restore previous version"), body)
+                .width(560.0)
+                .button(tr("Restore"))
+                .button(tr("Cancel")),
+            package,
+            candidate,
+        });
+    }
+
+    pub fn answer_rollback(&mut self, confirmed: bool) {
+        let Some(prompt) = self.rollback.take() else {
+            return;
+        };
+        if confirmed {
+            self.perform_rollback(prompt.package, prompt.candidate, None);
+        }
+    }
+
+    fn perform_rollback(
+        &mut self,
+        package: Package,
+        candidate: Candidate,
+        password: Option<String>,
+    ) {
+        let Some(repo) = self.repo_for(&package.source) else {
+            self.show_toast(tr("Source is not available"));
+            return;
+        };
+        let operation = match rollback::operation(&repo, &package.id, &candidate) {
+            Ok(operation) => operation,
+            Err(error) => {
+                self.show_toast(format!("{}: {error}", tr("Rollback")));
+                return;
+            }
+        };
+        if operation.privileged
+            && self.config.privilege != Privilege::None
+            && crate::admin::needs_password_prompt(self.config.privilege)
+            && password.is_none()
+        {
+            if !crate::admin::available(self.config.privilege) {
+                self.show_toast(tr("Administrator authorization is unavailable"));
+                return;
+            }
+            self.auth = Some(AuthPrompt::new(
+                PendingAuth::Rollback {
+                    package: Box::new(package),
+                    candidate,
+                },
+                None,
+            ));
+            return;
+        }
+        let label = format!("{} {}", tr("Restoring…"), package.name);
+        self.op_started = Some(Instant::now());
+        self.working = Some(label.clone());
+        self.last_auth = password.is_some().then(|| PendingAuth::Rollback {
+            package: Box::new(package.clone()),
+            candidate: candidate.clone(),
+        });
+        self.close_details();
+        self.search.set_focused(false);
+        crate::oplog::append(&format!("== {label} =="));
+        self.runner.spawn_with_password(
+            Job::Rollback {
+                repo,
+                id: package.id,
+                name: package.name,
+                operation,
+            },
+            password,
+        );
+    }
+
+    /// Pokazuje uprawnienia zainstalowanej aplikacji Flatpak.
+    pub fn show_flatpak_permissions(&mut self) {
+        let Some(package) = self.selected_package().cloned() else {
+            self.show_toast(tr("Select a package"));
+            return;
+        };
+        if package.backend != BackendKind::Flatpak {
+            self.show_toast(tr("Permissions are available for Flatpak apps"));
+            return;
+        }
+        let Some(repo) = self.repo_for(&package.source) else {
+            self.show_toast(tr("Source is not available"));
+            return;
+        };
+        match rollback::flatpak_permissions(&repo, &package.id) {
+            Ok(text) => {
+                let body = if text.trim().is_empty() {
+                    tr("No permissions declared.")
+                } else {
+                    text
+                };
+                self.info = Some(
+                    AlertDialog::new(tr("Flatpak permissions"), body)
+                        .width(600.0)
+                        .button(tr("Done")),
+                );
+            }
+            Err(error) => self.show_toast(format!("{}: {error}", tr("Failed"))),
+        }
+    }
+
+    fn repo_for(&self, source: &str) -> Option<RepoConfig> {
+        self.repos
+            .iter()
+            .find(|repo| repo.cfg.id == source)
+            .map(|repo| repo.cfg.clone())
+    }
+
     pub fn go_to(&mut self, page: Page) {
         self.navigate(page, true);
     }
@@ -1143,6 +1318,9 @@ impl App {
                                 format!("{}: {}", tr("Updated"), outcome.name)
                             }
                             ActionKind::UpdateAll => tr("All updates installed"),
+                            ActionKind::Rollback => {
+                                format!("{}: {}", tr("Restored"), outcome.name)
+                            }
                         };
                         self.show_toast(message);
                         // Powiadomienie systemowe — użytkownik może kliknąć i wrócić
@@ -1154,6 +1332,7 @@ impl App {
                             ActionKind::UpdateAll => {
                                 crate::notify::updates_installed(&outcome.name)
                             }
+                            ActionKind::Rollback => crate::notify::updated(&outcome.name),
                         }
                         if outcome.kind == ActionKind::UpdateAll {
                             self.refresh_statuses();
@@ -1420,8 +1599,10 @@ impl App {
             5 => self.go_to(Page::Updates),
             6 => self.toggle_select_mode(),
             7 => self.go_to(Page::Status),
-            9 => self.open_configuration(),
-            10 => self.show_about(),
+            9 => self.rollback_selected(),
+            10 => self.show_flatpak_permissions(),
+            12 => self.open_configuration(),
+            13 => self.show_about(),
             _ => {}
         }
     }
@@ -1811,6 +1992,9 @@ fn menu_entries() -> Vec<MenuEntry> {
         MenuEntry::action(tr("Select packages")),
         MenuEntry::action(tr("Status")),
         MenuEntry::separator(),
+        MenuEntry::action(tr("Restore previous version")),
+        MenuEntry::action(tr("Flatpak permissions")),
+        MenuEntry::separator(),
         MenuEntry::action(tr("Open repository configuration")),
         MenuEntry::action(tr("About")),
     ]
@@ -1908,9 +2092,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
     libluna_i18n::load_catalogs_from_dirs();
 
     let settings = ThemeSettings::load();
-    let system_dark = std::env::var("LUNA_SYSTEM_DARK")
-        .map(|value| !value.is_empty() && value != "0")
-        .unwrap_or(false);
+    let system_dark = libluna_core::system_dark();
 
     let mut app = App::new();
     app.start_initial_jobs();
@@ -2211,11 +2393,11 @@ mod tests {
         let mut app = test_app();
         app.config.path = Some(std::path::PathBuf::from("/tmp/repositories.conf"));
 
-        app.menu_action(10);
+        app.menu_action(13);
         assert!(app.about.is_some());
         app.about = None;
 
-        app.menu_action(9);
+        app.menu_action(12);
         assert!(app.config_info.is_some());
         app.config_info = None;
 
@@ -2320,5 +2502,47 @@ mod tests {
         assert!(app.find_package("gimp").is_some());
         assert!(app.find_package("org.mozilla.firefox").is_some());
         assert!(app.find_package("nie-ma-takiego").is_none());
+    }
+
+    #[test]
+    fn rollback_prompt_can_be_cancelled() {
+        let mut app = test_app();
+        let package = app
+            .packages
+            .iter()
+            .find(|package| package.id == "gimp")
+            .cloned()
+            .unwrap();
+        app.rollback = Some(RollbackPrompt {
+            package,
+            candidate: Candidate {
+                version: "2.8".into(),
+                reference: "/cache/gimp-2.8-1-x86_64.pkg.tar.zst".into(),
+            },
+            dialog: AlertDialog::new("Rollback", "x")
+                .button("Restore")
+                .button("Cancel"),
+        });
+        assert!(app.rollback.is_some());
+        app.answer_rollback(false);
+        assert!(app.rollback.is_none());
+        assert!(app.working.is_none());
+        assert!(app.auth.is_none());
+    }
+
+    #[test]
+    fn rollback_is_only_offered_for_installed_packages() {
+        let mut app = test_app();
+        let key = app
+            .packages
+            .iter()
+            .find(|package| package.id == "firefox")
+            .map(|package| package.key())
+            .unwrap();
+        // Podgląd katalogu nie ma otwartego panelu szczegółów — ustawiamy ręcznie.
+        app.selected = Some(key);
+        app.rollback_selected();
+        assert!(app.rollback.is_none());
+        assert!(app.working.is_none());
     }
 }

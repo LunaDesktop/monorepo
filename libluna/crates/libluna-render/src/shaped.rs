@@ -1,31 +1,55 @@
-//! Tekst **kształtowany** (shaping, bidi, fallback fontów) przez `cosmic-text`.
+//! Tekst **kształtowany**: shaping, bidi i zawijanie przez `luna-text`,
+//! rasteryzacja naszym FreeType'em (po `glyph_id`, z hintingiem).
 //!
 //! [`crate::text::TextEngine`] rysuje znak po znaku — wystarcza dla interfejsu,
-//! ale nie dla pism złożonych: arabskiego (łączenie liter), dewanagari (przestawianie
-//! znaków), tajskiego (samogłoski przed spółgłoską) czy CJK (fallback fontu).
+//! ale nie dla pism złożonych: arabskiego (łączenie liter), dewanagari
+//! (przestawianie znaków), tajskiego (samogłoski przed spółgłoską) czy CJK
+//! (fallback fontu).
 //!
-//! Ten moduł nie zmienia kontraktu `TextEngine`. Renderuje **cały akapit do obrazu**
-//! RGBA (premnożonego), który scena rysuje jak każdą inną teksturę — dzięki temu
-//! działa identycznie na backendzie CPU i GPU, bez nowych poleceń w grafie sceny.
+//! Ten moduł nie zmienia kontraktu `TextEngine`. Renderuje **cały akapit do
+//! obrazu** RGBA (premnożonego), który scena rysuje jak każdą inną teksturę —
+//! dzięki temu działa identycznie na backendzie CPU i GPU, bez nowych poleceń
+//! w grafie sceny.
 //!
 //! Używany tam, gdzie tekst jest artystyczny i statyczny (np. scena księżycowego
 //! jajka z podziękowaniami w wielu pismach).
 
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 
-use cosmic_text::{
-    Align, Attrs, Buffer, Family, FontSystem, Metrics, Shaping, SwashCache, SwashContent,
-    SwashImage, Weight, Wrap,
-};
+use libluna_core::style::weight;
 use libluna_core::Color;
+use luna_text::{layout, FontFace, Glyph};
 
 use crate::scene::ImageData;
+use crate::text::{fc_match, FtFace, GlyphRaster, REGULAR_CANDIDATES};
 
-/// Silnik kształtowania tekstu. Tworzy `FontSystem` (skan fontów systemowych)
-/// dopiero przy pierwszym użyciu — nie obciąża startu aplikacji.
+/// Kolejne rodziny dobierane przez fontconfig jako fallback dla pism złożonych.
+///
+/// Każda jest tylko kandydatem — `luna-text` wybiera pierwszą, która pokrywa
+/// cały przebieg (brak `.notdef`).
+const FALLBACK_FAMILIES: &[&str] = &[
+    "Noto Sans",
+    "Noto Sans Arabic",
+    "Noto Sans Hebrew",
+    "Noto Sans Thai",
+    "Noto Sans Devanagari",
+    "Noto Sans CJK SC",
+    "Noto Sans Symbols2",
+    "Noto Sans",
+    "DejaVu Sans",
+    "Noto Color Emoji",
+];
+
+/// Silnik kształtowania tekstu: łańcuchy fontów per grubość + twarze FreeType.
 pub struct ShapedText {
-    fonts: FontSystem,
-    swash: SwashCache,
+    /// Łańcuchy fallbacków, budowane leniwie dla każdej grubości.
+    chains: RefCell<HashMap<u16, Rc<Vec<FontFace>>>>,
+    /// Otwarte twarze FreeType (klucz: ścieżka pliku).
+    faces: RefCell<HashMap<PathBuf, FtFace>>,
 }
 
 impl Default for ShapedText {
@@ -37,9 +61,20 @@ impl Default for ShapedText {
 impl ShapedText {
     pub fn new() -> Self {
         Self {
-            fonts: FontSystem::new(),
-            swash: SwashCache::new(),
+            chains: RefCell::new(HashMap::new()),
+            faces: RefCell::new(HashMap::new()),
         }
+    }
+
+    /// Łańcuch fontów dla danej grubości (budowany raz, potem z cache).
+    fn chain_for(&self, font_weight: u16) -> Rc<Vec<FontFace>> {
+        let mut chains = self.chains.borrow_mut();
+        if let Some(chain) = chains.get(&font_weight) {
+            return Rc::clone(chain);
+        }
+        let chain = Rc::new(build_chain(font_weight));
+        chains.insert(font_weight, Rc::clone(&chain));
+        chain
     }
 
     /// Składa akapit wyśrodkowany w `max_width` i zwraca go jako obraz RGBA
@@ -58,146 +93,196 @@ impl ShapedText {
         if text.trim().is_empty() {
             return None;
         }
-        let px = px.clamp(6.0, 120.0);
-        let width = max_width.clamp(px * 2.0, 4096.0);
-        let metrics = Metrics::new(px, (px * 1.4).ceil());
-
-        let mut buffer = Buffer::new(&mut self.fonts, metrics);
-        buffer.set_wrap(&mut self.fonts, Wrap::WordOrGlyph);
-        buffer.set_size(&mut self.fonts, Some(width), None);
-        let attrs = Attrs::new()
-            .family(Family::SansSerif)
-            .weight(Weight(font_weight));
-        buffer.set_text(
-            &mut self.fonts,
-            text,
-            &attrs,
-            Shaping::Advanced,
-            Some(Align::Center),
-        );
-        buffer.shape_until_scroll(&mut self.fonts, false);
-
-        let mut height = 0.0f32;
-        for run in buffer.layout_runs() {
-            height = height.max(run.line_top + run.line_height);
-        }
-        if !(height > 0.0) {
+        let chain = self.chain_for(font_weight);
+        if chain.is_empty() {
             return None;
         }
+        let px = px.clamp(6.0, 120.0);
+        let width = max_width.clamp(px * 2.0, 4096.0);
+        let paragraph = layout(text, &chain, px, width);
+        if paragraph.lines.is_empty() {
+            return None;
+        }
+
+        let line_height = (px * 1.4).ceil();
+        let height = line_height * paragraph.lines.len() as f32;
 
         // Margines na wystające fragmenty glifów (ujemne bearingi, kursywa).
         const PAD: i32 = 4;
         let w = width.ceil() as u32 + (PAD * 2) as u32;
         let h = height.ceil() as u32 + (PAD * 2) as u32;
         let mut rgba = vec![0u8; (w as usize) * (h as usize) * 4];
+        let [r, g, b, a] = color.to_rgba8();
 
-        for run in buffer.layout_runs() {
-            for glyph in run.glyphs {
-                let physical = glyph.physical((0.0, 0.0), 1.0);
-                let Some(image) = self.swash.get_image(&mut self.fonts, physical.cache_key) else {
-                    continue;
-                };
-                let x = physical.x + image.placement.left + PAD;
-                let y = run.line_y as i32 + physical.y - image.placement.top + PAD;
-                composite(
-                    &mut rgba,
-                    w as i32,
-                    h as i32,
-                    x,
-                    y,
-                    image,
-                    glyph
-                        .color_opt
-                        .map(|c| [c.r(), c.g(), c.b(), c.a()])
-                        .unwrap_or_else(|| color.to_rgba8()),
-                );
+        for (index, line) in paragraph.lines.iter().enumerate() {
+            let baseline = (index as f32 + 1.0) * line_height - (line_height - px) * 0.5;
+            let mut pen_x = (width - line.width) / 2.0;
+            for glyph in &line.glyphs {
+                if let Some(raster) = self.raster(&chain, glyph, px) {
+                    let gx = (pen_x + glyph.dx + raster.xmin as f32).round() as i32;
+                    let gy = (baseline - glyph.dy - (raster.height as f32 + raster.ymin as f32))
+                        .round() as i32;
+                    if let Some(color_rgba) = &raster.rgba {
+                        composite_rgba(
+                            &mut rgba,
+                            w as i32,
+                            h as i32,
+                            gx + PAD,
+                            gy + PAD,
+                            &raster,
+                            color_rgba,
+                            [r, g, b, a],
+                        );
+                    } else {
+                        composite_mask(
+                            &mut rgba,
+                            w as i32,
+                            h as i32,
+                            gx + PAD,
+                            gy + PAD,
+                            &raster,
+                            [r, g, b, a],
+                        );
+                    }
+                }
+                pen_x += glyph.advance;
             }
         }
 
         Some(Arc::new(ImageData::new(w, h, rgba).with_sparse(true)))
     }
+
+    /// Rasteryzuje glif w foncie wybranym przez shaping (indeks = `glyph.face`).
+    fn raster(&self, chain: &[FontFace], glyph: &Glyph, px: f32) -> Option<GlyphRaster> {
+        let path = chain.get(glyph.face)?.path()?.to_path_buf();
+        let mut faces = self.faces.borrow_mut();
+        if !faces.contains_key(&path) {
+            faces.insert(path.clone(), FtFace::open(&path)?);
+        }
+        faces.get_mut(&path)?.glyph_raster_by_id(glyph.id, px)
+    }
 }
 
-/// Nakłada bitmapę glifu (maskę albo kolorową bitmapę emoji) na bufor premnożony.
-fn composite(dst: &mut [u8], w: i32, h: i32, gx: i32, gy: i32, image: &SwashImage, color: [u8; 4]) {
-    let pw = image.placement.width as i32;
-    let ph = image.placement.height as i32;
-    if pw <= 0 || ph <= 0 {
+/// Buduje łańcuch: `sans-serif` w danej grubości, potem fallbacki dla pism złożonych.
+fn build_chain(font_weight: u16) -> Vec<FontFace> {
+    let mut out: Vec<FontFace> = Vec::new();
+
+    // Fontconfig używa nazw grubości; mapujemy grubość libLuny (CSS-like).
+    let weight_name = if font_weight >= weight::BOLD {
+        "bold"
+    } else if font_weight >= 600 {
+        "demibold"
+    } else if font_weight >= weight::MEDIUM {
+        "medium"
+    } else {
+        "regular"
+    };
+    let family = format!("sans-serif:weight={weight_name}");
+    if let Some(path) = fc_match(&family) {
+        push_face(&mut out, path);
+    }
+    for family in FALLBACK_FAMILIES {
+        if let Some(path) = fc_match(family) {
+            push_face(&mut out, path);
+        }
+    }
+    if out.is_empty() {
+        for candidate in REGULAR_CANDIDATES {
+            let path = Path::new(candidate);
+            if path.exists() {
+                push_face(&mut out, path.to_path_buf());
+                break;
+            }
+        }
+    }
+    out
+}
+
+/// Dodaje krój, jeśli jeszcze go nie ma (te same pliki wracają z `fc-match`).
+fn push_face(out: &mut Vec<FontFace>, path: PathBuf) {
+    if out.iter().any(|face| face.path() == Some(path.as_path())) {
+        return;
+    }
+    if let Some(face) = FontFace::from_file(&path) {
+        out.push(face);
+    }
+}
+
+/// Ścieżka pliku wybrana przez `fc-match` dla wzorca fontconfig.
+
+/// Nakłada maskę krycia glifu na bufor premnożony.
+fn composite_mask(
+    dst: &mut [u8],
+    w: i32,
+    h: i32,
+    gx: i32,
+    gy: i32,
+    raster: &GlyphRaster,
+    color: [u8; 4],
+) {
+    let gw = raster.width as i32;
+    let gh = raster.height as i32;
+    if gw <= 0 || gh <= 0 {
         return;
     }
     let base_a = color[3] as f32 / 255.0;
+    for row in 0..gh {
+        for col in 0..gw {
+            let cov = raster.coverage[(row * gw + col) as usize] as f32 / 255.0;
+            if cov <= 0.0 {
+                continue;
+            }
+            let a = cov * base_a;
+            blend(
+                dst,
+                w,
+                h,
+                gx + col,
+                gy + row,
+                color[0] as f32 / 255.0 * a,
+                color[1] as f32 / 255.0 * a,
+                color[2] as f32 / 255.0 * a,
+                a,
+            );
+        }
+    }
+}
 
-    match image.content {
-        SwashContent::Mask => {
-            for row in 0..ph {
-                for col in 0..pw {
-                    let cov = image.data[(row * pw + col) as usize] as f32 / 255.0;
-                    if cov <= 0.0 {
-                        continue;
-                    }
-                    let a = cov * base_a;
-                    blend(
-                        dst,
-                        w,
-                        h,
-                        gx + col,
-                        gy + row,
-                        color[0] as f32 / 255.0 * a,
-                        color[1] as f32 / 255.0 * a,
-                        color[2] as f32 / 255.0 * a,
-                        a,
-                    );
-                }
+/// Nakłada kolorowy glif (premnożone RGBA) na bufor premnożony.
+fn composite_rgba(
+    dst: &mut [u8],
+    w: i32,
+    h: i32,
+    gx: i32,
+    gy: i32,
+    raster: &GlyphRaster,
+    rgba: &[u8],
+    color: [u8; 4],
+) {
+    let gw = raster.width as i32;
+    let gh = raster.height as i32;
+    if gw <= 0 || gh <= 0 {
+        return;
+    }
+    let base_a = color[3] as f32 / 255.0;
+    for row in 0..gh {
+        for col in 0..gw {
+            let src = ((row * gw + col) * 4) as usize;
+            let a = rgba[src + 3] as f32 / 255.0 * base_a;
+            if a <= 0.0 {
+                continue;
             }
-        }
-        SwashContent::SubpixelMask => {
-            for row in 0..ph {
-                for col in 0..pw {
-                    let i = ((row * pw + col) * 4) as usize;
-                    let cov = (image.data[i] as f32
-                        + image.data[i + 1] as f32
-                        + image.data[i + 2] as f32)
-                        / (3.0 * 255.0);
-                    if cov <= 0.0 {
-                        continue;
-                    }
-                    let a = cov * base_a;
-                    blend(
-                        dst,
-                        w,
-                        h,
-                        gx + col,
-                        gy + row,
-                        color[0] as f32 / 255.0 * a,
-                        color[1] as f32 / 255.0 * a,
-                        color[2] as f32 / 255.0 * a,
-                        a,
-                    );
-                }
-            }
-        }
-        SwashContent::Color => {
-            // Emoji: bitmapa ma własne kolory (proste RGBA) — premnożymy ją tutaj.
-            for row in 0..ph {
-                for col in 0..pw {
-                    let i = ((row * pw + col) * 4) as usize;
-                    let a = image.data[i + 3] as f32 / 255.0;
-                    if a <= 0.0 {
-                        continue;
-                    }
-                    blend(
-                        dst,
-                        w,
-                        h,
-                        gx + col,
-                        gy + row,
-                        image.data[i] as f32 / 255.0 * a,
-                        image.data[i + 1] as f32 / 255.0 * a,
-                        image.data[i + 2] as f32 / 255.0 * a,
-                        a,
-                    );
-                }
-            }
+            blend(
+                dst,
+                w,
+                h,
+                gx + col,
+                gy + row,
+                rgba[src] as f32 / 255.0 * base_a,
+                rgba[src + 1] as f32 / 255.0 * base_a,
+                rgba[src + 2] as f32 / 255.0 * base_a,
+                a,
+            );
         }
     }
 }
@@ -223,7 +308,6 @@ fn blend(dst: &mut [u8], w: i32, h: i32, x: i32, y: i32, sr: f32, sg: f32, sb: f
 #[cfg(test)]
 mod tests {
     use super::*;
-    use libluna_core::style::weight;
 
     #[test]
     fn shapes_latin_text() {
@@ -243,6 +327,41 @@ mod tests {
             .render_centered("شكرًا لكونك معنا", 18.0, weight::NORMAL, Color::WHITE, 400.0)
             .expect("obraz tekstu arabskiego");
         assert!(image.rgba.iter().any(|b| *b > 0));
+    }
+
+    #[test]
+    fn wraps_into_several_lines() {
+        let mut shaped = ShapedText::new();
+        let text = "The quick brown fox jumps over the lazy dog";
+        let narrow = shaped
+            .render_centered(text, 16.0, weight::NORMAL, Color::WHITE, 120.0)
+            .expect("zawinięty tekst");
+        let mut wide = shaped;
+        let single = wide
+            .render_centered(text, 16.0, weight::NORMAL, Color::WHITE, 4000.0)
+            .expect("jedna linia");
+        assert!(
+            narrow.height > single.height,
+            "zwężenie powinno zwiększyć wysokość ({} vs {})",
+            narrow.height,
+            single.height
+        );
+    }
+
+    #[test]
+    fn colors_emoji() {
+        let mut shaped = ShapedText::new();
+        let Some(image) = shaped.render_centered("😀", 32.0, weight::NORMAL, Color::WHITE, 100.0)
+        else {
+            return;
+        };
+        assert!(
+            image
+                .rgba
+                .chunks_exact(4)
+                .any(|px| px[3] > 0 && (px[0] != px[1] || px[1] != px[2])),
+            "ShapedText powinien złożyć kolorowe emoji"
+        );
     }
 
     #[test]

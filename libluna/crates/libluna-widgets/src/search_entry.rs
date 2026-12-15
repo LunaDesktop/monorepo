@@ -4,6 +4,7 @@
 //! Cała logika edycji żyje w [`Entry`]; tutaj delegujemy, zachowując dawny interfejs.
 
 use libluna_core::{Point, Rect, Theme};
+use libluna_render::TextEngine;
 
 use crate::ctx::PaintCtx;
 use crate::entry::{Entry, EntryIcon};
@@ -21,6 +22,23 @@ impl SearchEntry {
                 .leading(EntryIcon::Search)
                 .clearable(true),
         }
+    }
+
+    /// Zapamiętuje wciśnięcie w polu wyszukiwania.
+    ///
+    /// Klik nadal ustawia kursor; dopiero ruch powyżej progu przesuwa okno.
+    pub fn begin_drag(&mut self, origin: Point) {
+        self.entry.begin_drag(origin);
+    }
+
+    /// Zwraca `true`, gdy gest należy potraktować jako przeciąganie okna.
+    pub fn take_window_drag(&mut self, position: Point, threshold: f64) -> bool {
+        self.entry.take_window_drag(position, threshold)
+    }
+
+    /// Anuluje kandydata na przeciąganie.
+    pub fn cancel_drag(&mut self) {
+        self.entry.cancel_drag();
     }
 
     pub fn text(&self) -> &str {
@@ -53,6 +71,18 @@ impl SearchEntry {
 
     pub fn set_hover_clear(&mut self, hovered: bool) {
         self.entry.set_hover_clear(hovered);
+    }
+
+    /// Ustawia kursor na podstawie kliknięcia w pole wyszukiwania.
+    pub fn place_cursor(
+        &mut self,
+        rect: Rect,
+        theme: &Theme,
+        text: &TextEngine,
+        p: Point,
+        extend: bool,
+    ) -> bool {
+        self.entry.place_cursor(rect, theme, text, p, extend)
     }
 
     pub fn clear(&mut self) {
@@ -153,6 +183,34 @@ impl SearchEntry {
 
     pub fn move_right_selecting(&mut self, shift: bool) {
         self.entry.move_right_selecting(shift);
+    }
+
+    pub fn move_word_left(&mut self) {
+        self.entry.move_word_left();
+    }
+
+    pub fn move_word_right(&mut self) {
+        self.entry.move_word_right();
+    }
+
+    pub fn move_word_left_selecting(&mut self, shift: bool) {
+        self.entry.move_word_left_selecting(shift);
+    }
+
+    pub fn move_word_right_selecting(&mut self, shift: bool) {
+        self.entry.move_word_right_selecting(shift);
+    }
+
+    pub fn delete_word_backward(&mut self) {
+        self.entry.delete_word_backward();
+    }
+
+    pub fn delete_word_forward(&mut self) {
+        self.entry.delete_word_forward();
+    }
+
+    pub fn select_word_at(&mut self, index: usize) -> bool {
+        self.entry.select_word_at(index)
     }
 
     pub fn home_selecting(&mut self, shift: bool) {
@@ -275,6 +333,22 @@ mod tests {
         assert!(!e.clear_at(rect, &theme, c));
         e.insert_str("abc");
         assert!(e.clear_at(rect, &theme, c));
+    }
+
+    #[test]
+    fn a_drag_from_the_entry_can_move_the_window() {
+        let mut e = SearchEntry::new("");
+        let origin = Point::new(10.0, 10.0);
+        e.begin_drag(origin);
+        // A click/tiny jitter stays a click (cursor placement).
+        assert!(!e.take_window_drag(Point::new(12.0, 11.0), 5.0));
+        // Crossing the threshold turns the gesture into a window move once.
+        assert!(e.take_window_drag(Point::new(20.0, 10.0), 5.0));
+        assert!(!e.take_window_drag(Point::new(40.0, 10.0), 5.0));
+
+        e.begin_drag(origin);
+        e.cancel_drag();
+        assert!(!e.take_window_drag(Point::new(40.0, 10.0), 5.0));
     }
 
     #[test]
