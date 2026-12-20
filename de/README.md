@@ -1,321 +1,324 @@
-# Selene — kompozytor Wayland środowiska Luna
+# Selene — the Luna environment's Wayland compositor
 
-**English** — Selene is the Wayland compositor at the heart of the **Luna** desktop. It is
+Selene is the Wayland compositor at the heart of the **Luna** desktop. It is
 written in **pure Rust** and deliberately **does not depend on smithay**: the protocol is
 handled by our own thin layer on top of `wayland-server` (core + xdg-shell), and the event
 loop is a direct `poll` over the listening socket and the backend descriptor. `libLuna` is a
 normal crate dependency (`libluna-core`, `libluna-render`, `libluna-i18n`).
 
-**Polski** — Selene to kompozytor Wayland będący sercem środowiska **Luna**. Napisany w
-**czystym Rust** i świadomie **bez zależności od smithay**: protokół obsługuje własna cienka
-warstwa na `wayland-server` (rdzeń + xdg-shell), a pętla zdarzeń to bezpośredni `poll` po
-gnieździe nasłuchu i deskryptorze backendu. `libLuna` jest zwykłą zależnością crate'ową.
+## Naming
 
-## Nazewnictwo / Naming
-
-| Warstwa / Layer | Nazwa / Name | Opis |
+| Layer | Name | Description |
 | --- | --- | --- |
-| Toolkit GUI | **libLuna** | widgety, render, i18n (`libluna/crates/libluna-*`) |
-| Środowisko | **Luna** | pulpit (panel, launcher, OSD) — `luna` |
-| Kompozytor | **Selene** | serwer Wayland — `selene` |
-| Logowanie | **Luna Greeter** | ekran logowania dla greetd — `luna-greeter` |
+| GUI toolkit | **libLuna** | widgets, rendering, i18n (`libluna/crates/libluna-*`) |
+| Environment | **Luna** | desktop (panel, launcher, OSD) — `luna` |
+| Compositor | **Selene** | Wayland server — `selene` |
+| Login | **Luna Greeter** | login screen for greetd — `luna-greeter` |
 
-Pakiety źródłowe są osobnymi workspace'ami w katalogach najwyższego poziomu:
-`libluna/`, `luna/`, `selene/`, `luna-greeter/` oraz `apps/*`. Katalog `de/` zawiera już
-tylko **integrację sesji** (launcher, wpisy `.desktop`, portale XDG, przykładowy greetd),
-wspólną dla tych pakietów.
+Source packages are separate workspaces in top-level directories:
+`libluna/`, `luna/`, `selene/`, `luna-greeter/` and `apps/*`. The `de/` directory already
+contains only the **session integration** (launcher, `.desktop` entries, XDG portals, sample greetd),
+shared by these packages.
 
-## Co już działa / What works (M-K5)
+## What works (M-K5)
 
-- Globalne interfejsy: `wl_compositor` (v4), `wl_shm`, **`wl_output`** (v4, **jeden na monitor**),
-  `xdg_wm_base` (v1), **`wl_seat`** (v1) z **wskaźnikiem i klawiaturą**, **`zxdg_decoration_manager_v1`**
-  oraz **`zwlr_layer_shell_v1`**.
-- Cykl życia powierzchni: `wl_surface` (`attach`/`damage`/`frame`/`commit`), `wl_callback`
-  (wywołanie `done` przy commicie), `wl_region`.
-- `wl_shm`: `create_pool` → `wl_shm_pool.create_buffer` → `wl_buffer`; piksele bufora są
-  odczytywane bez klonowania (cache `mmap` puli, swizzle BGRA→RGBA) i wstawiane do modelu okien.
-- xdg-shell: `get_xdg_surface` → `get_toplevel`/`get_popup`, pierwszy `commit` wysyła `configure`
-  (oraz `xdg_toplevel.configure`), `ack_configure`, `set_title`/`set_app_id`.
-- **Wyjście nested**: `libluna-platform` otwiera okno na nadrzędnym kompozytorze (osobny
-  wątek), a `libluna-render` komponuje scenę (tło + okna w kolejności `z`). Renderer ma
-  prymityw `Scene::image`/`ImageData` (zero-copy).
-- **Wejście**: magistrala (kolejka + para gniazd do wybudzania `poll`). Wątek wyjścia
-  przekazuje zdarzenia od rodzica; protokół trasuje je do klientów:
-  `wl_pointer` (`enter`/`motion`/`button`/`axis`/`leave`) i `wl_keyboard` (`keymap`
-  z wbudowanej mapy XKB, `enter`/`leave`/`key`/`modifiers` z syntezą modyfikatorów).
-- **Zarządzanie oknami (pływające)**: trafienie w okno = fokus + podniesienie (`z`);
-  **dekoracja po stronie serwera** (SSD): pasek tytułu z tytułem (`set_title`), przyciski
-  **minimalizuj / maksymalizuj / zamknij**, **zmiana rozmiaru za wszystkie krawędzie i narożniki**,
-  **maksymalizacja** i **pełny ekran** (okno ląduje na swoim monitorze), `xdg-decoration`
-  (zawsze `server_side`). Skróty: `Super+M` (minimalizuj), `Super+F` (pełny ekran),
-  `Super+↑`/`Super+↓` (maksymalizuj/przywróć), `Super+Tab` (przełącz okna),
-  `Super+F12` / `Print` (paleta zrzutów: wszystkie monitory, numer monitora,
-  zaznaczenie obszaru), `Super+L` (wyloguj — kończy sesję).
-- **`xdg_popup`**: menu/kontekstowe z pozycjonera (`anchor_rect` + offset), zamknięcie
-  kliknięciem poza (`popup_done`).
-- **`wlr-layer-shell`**: panele/docki — kotwice, marginesy, strefa wyłączna, warstwy
-  (`background`/`bottom`/`top`/`overlay`) i wybór monitora; fundament pulpitu Luna.
-- **Monitory**: model `Vec<OutputInfo>` z pozycją i układem, global `wl_output` per monitor,
-  **przenośne wykrywanie DRM/KMS** (`drm.rs`: ioctl `GETRESOURCES`/`GETCONNECTOR`, tryb natywny),
-  z fallbackiem na pojedyncze wyjście nested, gdy DRM niedostępne.
-- **Schowek** (`wl_data_device_manager`): kopiuj/wklej między klientami — `wl_data_source`,
-  `data_offer`/`offer`/`selection` rozsyłane do pozostałych urządzeń, `wl_data_offer.receive`
-  przekazywane do źródła (`.send`). **Drag & drop**: `start_drag`, `enter`/`motion`/`leave`/
-  `drop` do celu (z ofertą), `dnd_drop_performed`/`dnd_finished`/`cancelled` do źródła.
-- **Klawiatura**: układ i wariant z otoczenia (`LUNA_KEYBOARD_LAYOUT`, `LUNA_KEYBOARD_VARIANT`,
-  sanityzowane), `wl_keyboard.repeat_info`.
-- **Realne wyjście DRM/KMS** (`SELENE_BACKEND=drm`, opcjonalne): przejęcie mastera, wybór
-  trybu natywnego monitora (maks. rozdzielczość, potem najwyższe odświeżanie), bufor
-  „dumb”, framebuffer (`ADDFB2`), `SETCRTC` i **page-flip** na wykrytych monitorach; render
-  sceny wprost do buforów (podwójne buforowanie). Gdy master trzyma inna sesja — bezpieczny
-  fallback do nested (nie odbiera ekranu).
-- **Wejście evdev** (`SELENE_INPUT=evdev`, opcjonalne): własne czytanie `/dev/input/event*`
-  (wskaźnik względny z wirtualnym kursorem, przyciski, kółko, klawiatura) — rodzime wejście
-  dla trybu DRM, bez nadrzędnego kompozytora. Wymaga dostępu do grupy `input`/root.
-- **Izolacja od sygnałów konsoli**: w trybie DRM Selene zakłada własną grupę procesów i
-  przejmuje pierwszy plan VT (`vt.rs`). Bez tego konsola jądra (zostaje w trybie tekstowym)
-  wysyłała `SIGINT` z Ctrl+C do **całej** grupy procesów sesji — ginął proces `greetd`
-  nadzorujący sesję, a logind kończył sesję (wyglądało to jak wylogowanie). `SIGINT`,
-  `SIGQUIT` i `SIGTSTP` są ignorowane, a `SIGTERM`/`SIGHUP` logują pid nadawcy i kończą
-  sesję z kodem `128+n`.
-- Wielojęzyczność (`libluna-i18n`) i optymalizacja (`[profile.release]` LTO, cache `shm`).
+- Global interfaces: `wl_compositor` (v4), `wl_shm`, **`wl_output`** (v4, **one per monitor**),
+  `xdg_wm_base` (v1), **`wl_seat`** (v1) with a **pointer and keyboard**, **`zxdg_decoration_manager_v1`**
+  and **`zwlr_layer_shell_v1`**.
+- Surface lifecycle: `wl_surface` (`attach`/`damage`/`frame`/`commit`), `wl_callback`
+  (`done` call on commit), `wl_region`.
+- `wl_shm`: `create_pool` → `wl_shm_pool.create_buffer` → `wl_buffer`; buffer pixels are
+  read without cloning (mmap cache of the pool, BGRA→RGBA swizzle) and inserted into the window model.
+- xdg-shell: `get_xdg_surface` → `get_toplevel`/`get_popup`, the first `commit` sends `configure`
+  (and `xdg_toplevel.configure`), `ack_configure`, `set_title`/`set_app_id`.
+- **Nested output**: `libluna-platform` opens a window on the parent compositor (a separate
+  thread), and `libluna-render` composes the scene (background + windows in `z` order). The renderer has a
+  `Scene::image`/`ImageData` primitive (zero-copy).
+- **Input**: bus (queue + a socket pair to wake `poll`). The output thread
+  forwards events from the parent; the protocol routes them to clients:
+  `wl_pointer` (`enter`/`motion`/`button`/`axis`/`leave`) and `wl_keyboard` (`keymap`
+  from a built-in XKB map, `enter`/`leave`/`key`/`modifiers` with modifier synthesis).
+- **Window management (floating)**: hitting a window = focus + raise (`z`);
+  **server-side decoration** (SSD): title bar with the title (`set_title`), **minimize /
+  maximize / close** buttons, **resize on all edges and corners**, **maximize** and
+  **fullscreen** (the window lands on its monitor), `xdg-decoration` (always `server_side`).
+  Shortcuts: `Super+M` (minimize), `Super+F` (fullscreen),
+  `Super+↑`/`Super+↓` (maximize/restore), `Super+Tab` (window switcher),
+  `Super+F12` / `Print` (screenshot palette: all monitors, monitor number,
+  area selection), `Super+L` (log out — ends the session).
+- **`xdg_popup`**: menus/context menus from the positioner (`anchor_rect` + offset), closed
+  by clicking outside (`popup_done`).
+- **`wlr-layer-shell`**: panels/docks — anchors, margins, exclusive zone, layers
+  (`background`/`bottom`/`top`/`overlay`) and monitor selection; the foundation of the Luna desktop.
+- **Monitors**: model `Vec<OutputInfo>` with position and layout, one `wl_output` global per monitor,
+  **portable DRM/KMS detection** (`drm.rs`: ioctl `GETRESOURCES`/`GETCONNECTOR`, native mode),
+  with a fallback to a single nested output when DRM is unavailable.
+- **Clipboard** (`wl_data_device_manager`): copy/paste between clients — `wl_data_source`,
+  `data_offer`/`offer`/`selection` broadcast to the remaining devices, `wl_data_offer.receive`
+  forwarded to the source (`.send`). **Drag & drop**: `start_drag`, `enter`/`motion`/`leave`/
+  `drop` to the target (with an offer), `dnd_drop_performed`/`dnd_finished`/`cancelled` to the source.
+- **Keyboard**: layout and variant from the environment (`LUNA_KEYBOARD_LAYOUT`, `LUNA_KEYBOARD_VARIANT`,
+  sanitized), `wl_keyboard.repeat_info`.
+- **Real DRM/KMS output** (`SELENE_BACKEND=drm`, optional): acquiring master, selecting the monitor's
+  native mode (maximum resolution, then highest refresh rate), a "dumb" buffer,
+  framebuffer (`ADDFB2`), `SETCRTC` and **page-flip** on detected monitors; rendering
+  the scene directly into buffers (double buffering). When another session holds master — a safe
+  fallback to nested (it does not take over the screen).
+- **evdev input** (`SELENE_INPUT=evdev`, optional): direct reading of `/dev/input/event*`
+  (relative pointer with a virtual cursor, buttons, wheel, keyboard) — native input
+  for DRM mode, without a parent compositor. Requires access to the `input` group/root.
+- **Isolation from console signals**: in DRM mode, Selene creates its own process group and
+  takes over the VT foreground (`vt.rs`). Without this, the kernel console (which stays in text mode)
+  sent `SIGINT` from Ctrl+C to the **entire** process group of the session — the `greetd`
+  process supervising the session died, and logind ended the session (it looked like a logout). `SIGINT`,
+  `SIGQUIT` and `SIGTSTP` are ignored, and `SIGTERM`/`SIGHUP` log the sender's pid and terminate
+  the session with code `128+n`.
+- Multilingual support (`libluna-i18n`) and optimization (`[profile.release]` LTO, `shm` cache).
 
-## Powłoka Luna / Luna shell (`luna`)
+## Luna shell (`luna`)
 
-Środowisko graficzne Luna (odpowiednik GNOME Shell) na libLunie, działające na kompozytorze
-Selene.
+Luna graphical environment (the GNOME Shell equivalent) on libLuna, running on the Selene
+compositor.
 
-- `luna/src/panel.rs` — **panel górny** (sam przycisk burger, tytuł okna, zegar/data,
-  przełączniki z ikonami, przestrzenie robocze, użytkownik) i **launcher** w trzech widokach:
-  **Lista**, **Siatka**, **Karuzela** (segmentowy przełącznik w nagłówku).
-  Ikony z pakietu `libluna-widgets::icon` (`IconName`/`paint_icon`) — wektorowe, spójne ze stylem.
-- `luna-panel` (bin) — render headless: `docs/images/luna-panel-idle.png`,
-  `luna-launcher-{list,grid,carousel}.png`, `luna-popup-*.png` (w tym
-  `luna-popup-notifications.png`) i `luna-osd.png`.
-- `luna-shell` (bin) — powierzchnia „chrome” na żywo: burger otwiera/zamyka launcher,
-  przełącznik widoku, **przewijanie listy**, klik w aplikację **uruchamia** ją;
-  **nawigacja klawiaturą** (strzałki poruszają zaznaczeniem, `Enter` uruchamia, `Esc` zamyka),
-  do tego **OSD** i **powiadomienia** (`osd.rs`, `notifications.rs`) z ikonami pakietu.
-  Klik w zegar otwiera kalendarz **i centrum powiadomień** (historia, „Wyczyść”);
-  kropka przy zegarze pokazuje, że w historii są powiadomienia.
-- **Wyszukiwanie w launcherze**: pole ma przycisk **„×”** czyszczący frazę, a zamknięcie
-  launchera resetuje wyszukiwanie i przewinięcie — kolejne otwarcie pokazuje pełną listę.
-- **Menu PPM w launcherze**: prawy klik na aplikacji otwiera menu z akcjami
-  *Otwórz*, *Dodaj do ulubionych / Usuń z ulubionych*, *Otwórz jako administrator*
-  (polkit/pkexec — okno hasła), *Kopiuj polecenie uruchamiające* i *Odinstaluj*
-  (otwiera Sklep na pakiecie). Menu obsługuje też strzałki i `Enter`; `Esc` zamyka
-  samo menu, nie launcher.
-- **Świeża lista aplikacji**: po instalacji pakietu (nowy plik `.desktop`) launcher
-  sam wykrywa zmianę (tani znacznik katalogów `applications/`, sprawdzany co sekundę)
-  i doda nową aplikację bez restartu powłoki.
-- **Panel i launcher**: każdy klikalny element (burger, przyciski okien, kropki przestrzeni,
-  przełączniki, zegar, użytkownik, zasilanie, kafelki/wiersze launchera, przełącznik widoku,
-  „×” wyszukiwania, kafelki i przyciski Quick Panelu, menu sesji, listy Wi-Fi i głośności)
-  podświetla się pod kursorem. Mechanizm jest wspólny (`libluna_widgets::Hover`):
-  powłoka podaje mu zdarzenia, a rysowanie pyta `is_hovered`/`index`.
-- **Ekran blokady** (`luna-lock`): pełnoekranowy overlay `wlr-layer-shell` z klawiaturą
-  wyłączną, hasło weryfikowane w tle przez PAM, jedna powierzchnia
-  rysowana na wszystkich monitorach. Wejście: menu sesji → **Zablokuj ekran**.
-  Tło to **ta sama tapeta co na pulpicie** (przyciemniona pod kartę):
-  `LUNA_WALLPAPER`/`SELENE_WALLPAPER`, a potem `~/.config/luna/wallpaper.conf`
-  (`path=/ścieżka/do.png`); brak pliku → wbudowana grafika Luny.
-  `SELENE_NO_WALLPAPER=1` wyłącza tapetę także na ekranie blokady.
-- **Menu sesji**: Ustawienia, Zablokuj ekran, Wyloguj, Uruchom ponownie, Wyłącz komputer.
-  Restart i wyłączenie idą przez `systemctl` (a nie `loginctl`, które takich poleceń nie ma).
-- **Daemon powiadomień** (w `luna-shell`): standardowe `org.freedesktop.Notifications`
-  z akcjami, `replaces_id`, `CloseNotification` i wpisami trwałymi (`expire_timeout = 0`).
-  Historia, DND i centrum powiadomień są w tej samej powłoce; aplikacje wołają zwykły D-Bus.
-- **Luna Settings** (`luna-settings`, `apps/luna-settings`) — centrum ustawień na
-  libLunie: sidebar z sekcjami **Środowisko / Sprzęt / Informacje** i stronami
-  **Wygląd** (motyw, akcent, styl), **Ikony** (styl wektorowy + **zewnętrzne zestawy
-  freedesktop**, np. Papirus, z podglądem i wyborem globalnym), **Ekran logowania**
-  (tapety z miniaturami, motyw i zegar greetera; szkic zmian, przycisk **Zastosuj
-  zmiany** i **formularz hasła administratora** przez `sudo -S`), **Ekran blokady**
-  (per użytkownik, bez roota), **Powiadomienia** (DND + róg toastów + **test**),
-  **Język i region** (wyszukiwany wybór języka/locale/strefy; `locale.conf` +
-  `region.conf`; zmiana języka działa **natychmiast** we wszystkich aplikacjach Luny),
-  **Przestrzenie robocze** (liczba + nazwy; panel i `Super+Tab` aktualizują się
-  na żywo przez `luna-control`), **Ekrany** (odczyt DRM
-  + jasność), **Dźwięk**, **Zasilanie**, **System** i **O Luna**. Wejście z menu sesji
-  („Ustawienia”) i wpisu `.desktop`. Podglądy:
+- `luna/src/panel.rs` — **top panel** (the burger button alone, window title, clock/date,
+  toggle buttons with icons, workspaces, user) and **launcher** in three views:
+  **List**, **Grid**, **Carousel** (segmented switch in the header).
+  Icons from the `libluna-widgets::icon` package (`IconName`/`paint_icon`) — vector, consistent with the style.
+- `luna-panel` (bin) — headless rendering: `docs/images/luna-panel-idle.png`,
+  `luna-launcher-{list,grid,carousel}.png`, `luna-popup-*.png` (including
+  `luna-popup-notifications.png`) and `luna-osd.png`.
+- `luna-shell` (bin) — live "chrome" surface: the burger opens/closes the launcher,
+  view switcher, **list scrolling**, clicking an application **launches** it;
+  **keyboard navigation** (arrows move the selection, `Enter` launches, `Esc` closes),
+  plus the **OSD** and **notifications** (`osd.rs`, `notifications.rs`) with package icons.
+  Clicking the clock opens the calendar **and notification center** (history, "Clear");
+  a dot next to the clock shows that there are notifications in history.
+- **Launcher search**: the field has an **"×"** button that clears the query, and closing
+  the launcher resets the search and scroll position — the next opening shows the full list.
+- **Right-click menu in the launcher**: right-clicking an application opens a menu with actions
+  *Open*, *Add to favorites / Remove from favorites*, *Open as administrator*
+  (polkit/pkexec — password dialog), *Copy launch command* and *Uninstall*
+  (opens the Store on the package). The menu also supports arrows and `Enter`; `Esc` closes
+  only the menu, not the launcher.
+- **Fresh application list**: after installing a package (a new `.desktop` file) the launcher
+  detects the change on its own (a cheap marker of `applications/` directories, checked every second)
+  and adds the new application without restarting the shell.
+- **Panel and launcher**: every clickable element (burger, window buttons, workspace dots,
+  toggles, clock, user, power, launcher tiles/rows, view switcher,
+  search "×", Quick Panel tiles and buttons, session menu, Wi-Fi and volume lists)
+  highlights under the cursor. The mechanism is shared (`libluna_widgets::Hover`):
+  the shell feeds it events, and drawing queries `is_hovered`/`index`.
+- **Lock screen** (`luna-lock`): fullscreen `wlr-layer-shell` overlay with an exclusive keyboard,
+  password verified in the background through PAM, a single surface
+  drawn on all monitors. Entry: session menu → **Lock Screen**.
+  The background is **the same wallpaper as on the desktop** (dimmed behind the card):
+  `LUNA_WALLPAPER`/`SELENE_WALLPAPER`, then `~/.config/luna/wallpaper.conf`
+  (`path=/path/to.png`); no file → built-in Luna artwork.
+  `SELENE_NO_WALLPAPER=1` disables the wallpaper on the lock screen as well.
+- **Session menu**: Settings, Lock Screen, Log Out, Restart, Shut Down.
+  Restart and shutdown go through `systemctl` (not `loginctl`, which has no such commands).
+- **Notification daemon** (in `luna-shell`): standard `org.freedesktop.Notifications`
+  with actions, `replaces_id`, `CloseNotification` and persistent entries (`expire_timeout = 0`).
+  History, DND and the notification center are in the same shell; applications call ordinary D-Bus.
+- **Luna Settings** (`luna-settings`, `apps/luna-settings`) — settings center on
+  libLuna: sidebar with sections **Environment / Hardware / Information** and pages
+  **Appearance** (theme, accent, style), **Icons** (vector style + **external
+  freedesktop sets**, e.g. Papirus, with preview and global selection), **Login Screen**
+  (wallpapers with thumbnails, greeter theme and clock; draft changes, **Apply
+  changes** button and **administrator password form** via `sudo -S`), **Lock Screen**
+  (per user, without root), **Notifications** (DND + toast corner + **test**),
+  **Language & Region** (searchable language/locale/timezone selector; `locale.conf` +
+  `region.conf`; changing the language takes effect **immediately** in all Luna applications),
+  **Workspaces** (count + names; the panel and `Super+Tab` update
+  live through `luna-control`), **Displays** (DRM reading
+  + brightness), **Sound**, **Power**, **System** and **About Luna**. Entry from the session menu
+  ("Settings") and a `.desktop` entry. Previews:
   `cargo run --manifest-path apps/luna-settings/Cargo.toml --bin preview` → `docs/images/luna-settings-*.png`.
-- **Luna Terminal** (`luna-terminal`, `apps/luna-terminal`) — emulator VT100/xterm bez
-  GTK/VTE: `posix_openpt` + `fork`/`exec`, scrollback 2000 linii, kolory 16/256/truecolor,
-  tryb alternatywny (`vim`, `less`, `htop`), kursory aplikacji i mapa klawiatury
-  xterm-256color. Font monospace: `TextEngine::mono()` + `AppConfig::monospace(true)`.
-  Wejście z wpisu `eu.luna.Terminal.desktop`; podgląd headless:
+- **Luna Terminal** (`luna-terminal`, `apps/luna-terminal`) — VT100/xterm emulator without
+  GTK/VTE: `posix_openpt` + `fork`/`exec`, 2000-line scrollback, 16/256/truecolor,
+  alternate screen mode (`vim`, `less`, `htop`), application cursors and an xterm-256color
+  keyboard map. Monospace font: `TextEngine::mono()` + `AppConfig::monospace(true)`.
+  Entry from the `eu.luna.Terminal.desktop` entry; headless preview:
   `cargo run --manifest-path apps/luna-terminal/Cargo.toml --bin preview` → `docs/images/luna-terminal.png`.
-  Szczegóły: [`docs/terminal.md`](../docs/terminal.md).
-- **Luna Editor** (`luna-editor`, `apps/luna-editor`) — edytor tekstu i kodu:
-  podświetlanie składni (Rust, TOML, JSON, Markdown, Shell, C/C++, Python) przez
-  nowy `CodeView` w libLunie, numery linii, bieżąca linia, przewijanie w obu osiach,
-  zaznaczanie, schowek, undo/redo, wyszukiwanie (`Ctrl+F`), „Idź do linii”
-  (`Ctrl+G`), zachowanie LF/CRLF i BOM oraz atomowy zapis pliku.
-  Wejście z `eu.luna.Editor.desktop` (MIME tekst/kod — także z Plików przez
-  „Otwórz za pomocą”); podgląd headless:
+  Details: [`docs/terminal.md`](../docs/terminal.md).
+- **Luna Editor** (`luna-editor`, `apps/luna-editor`) — text and code editor:
+  syntax highlighting (Rust, TOML, JSON, Markdown, Shell, C/C++, Python) via
+  the new `CodeView` in libLuna, line numbers, current line, scrolling on both axes,
+  selection, clipboard, undo/redo, search (`Ctrl+F`), "Go to line"
+  (`Ctrl+G`), LF/CRLF and BOM preservation, and atomic file saving.
+  Entry from the `eu.luna.Editor.desktop` entry (text/code MIME — also from Files via
+  "Open with"); headless preview:
   `cargo run --manifest-path apps/luna-editor/Cargo.toml --bin editor-render --`
-  → `docs/images/luna-editor.png` i `luna-editor-dark.png`.
-  Szczegóły: [`docs/editor.md`](../docs/editor.md).
-- **Luna Media** (`luna-media`, `apps/luna-media`) — przeglądarka obrazów, RAW-ów,
-  filmów i PDF-ów: galeria z miniaturami, podgląd z zoomem i panoramowaniem,
-  pokaz slajdów, odtwarzacz wideo (pauza, przewijanie, wyciszenie) oraz czytnik
-  PDF ze zmianą stron i zaznaczaniem tekstu. Obrazy PNG/JPEG/SVG dekodujemy
-  natywnie, RAW-y przez osadzony podgląd JPEG lub pełną demozajkę `dcraw_emu`,
-  resztę i filmy przez `ffmpeg`, strony PDF przez poppler; dźwięk przez
+  → `docs/images/luna-editor.png` and `luna-editor-dark.png`.
+  Details: [`docs/editor.md`](../docs/editor.md).
+- **Luna Media** (`luna-media`, `apps/luna-media`) — viewer for images, RAW files,
+  videos and PDFs: gallery with thumbnails, preview with zoom and pan,
+  slideshow, video player (pause, seek, mute) and a PDF
+  reader with page changing and text selection. PNG/JPEG/SVG images we decode
+  natively, RAW files through an embedded JPEG preview or full `dcraw_emu` demosaic,
+  everything else and videos through `ffmpeg`, PDF pages through poppler; sound through
   `pw-play`/`paplay`.
-  Wejście z wpisu `eu.luna.Media.desktop`; podgląd headless:
+  Entry from the `eu.luna.Media.desktop` entry; headless preview:
   `cargo run --manifest-path apps/luna-media/Cargo.toml --bin preview` →
   `docs/images/luna-media.png`, `luna-media-viewer.png`, `luna-media-video.png`,
   `luna-media-pdf.png`.
-  Szczegóły: [`docs/media.md`](../docs/media.md).
-- **Luna Time** (`luna-clock`, `apps/luna-clock`) — zegar lokalny i światowy,
-  minutnik, stoper oraz kalendarz z własnymi wydarzeniami, świętami liczącymi się
-  offline i automatycznym motywem o wybranych godzinach. Panel czyta ten sam plik
-  wydarzeń (kropki i plan dnia) i otwiera aplikację na wybranym dniu; po zamknięciu
-  aplikacji działający minutnik/stoper pokazuje się jako widget pod paskiem.
-  Wejście z `eu.luna.Clock.desktop`; podglądy:
+  Details: [`docs/media.md`](../docs/media.md).
+- **Luna Time** (`luna-clock`, `apps/luna-clock`) — local and world clock,
+  timer, stopwatch and calendar with custom events, holidays computed
+  offline and an automatic theme at selected hours. The panel reads the same events
+  file (dots and day schedule) and opens the application on the selected day; after closing
+  the application, a running timer/stopwatch shows up as a widget below the bar.
+  Entry from the `eu.luna.Clock.desktop` entry; previews:
   `cargo run --manifest-path apps/luna-clock/Cargo.toml --bin preview` →
   `docs/images/clock-*.png`.
-  Szczegóły i prywatność: [`docs/clock.md`](../docs/clock.md).
-- **Luna Calculator** (`luna-calculator`, `apps/luna-calculator`) — kalkulator
-  standardowy i naukowy: cztery działania, procenty, nawiasy, trygonometria,
-  logarytmy, potęgi, silnia, `π`/`e`, `DEG`/`RAD` i notacja naukowa. Wynik jest
-  liczony lokalnie, a podgląd pojawia się jeszcze przed `=`. Menu w pasku tytułu
-  daje **Historię** (ostatnie 100 obliczeń, zapis lokalny), **Ustawienia**
-  (jednostka kąta, tryb startowy; zapis w `~/.config/luna/calculator.conf`)
-  i **O kalkulatorze**. Wejście z wpisu
-  `eu.luna.Calculator.desktop`; podglądy:
+  Details and privacy: [`docs/clock.md`](../docs/clock.md).
+- **Luna Calculator** (`luna-calculator`, `apps/luna-calculator`) — standard and
+  scientific calculator: the four operations, percentages, parentheses, trigonometry,
+  logarithms, powers, factorial, `π`/`e`, `DEG`/`RAD` and scientific notation. The result is
+  computed locally, and a preview appears even before `=`. The menu in the title bar
+  offers **History** (the last 100 calculations, saved locally), **Settings**
+  (angle unit, startup mode; saved in `~/.config/luna/calculator.conf`)
+  and **About Calculator**. Entry from the `eu.luna.Calculator.desktop` entry;
+  previews:
   `cargo run --manifest-path apps/luna-calculator/Cargo.toml --bin preview` →
   `docs/images/calculator-*.png`.
-  Szczegóły: [`docs/calculator.md`](../docs/calculator.md).
-- **Wielojęzyczność na żywo**: `libluna-platform` obserwuje `~/.config/luna/locale.conf`,
-  przeładowuje katalogi `libluna-i18n`, ustawia `LANGUAGE`/`LANG` i odrysowuje okno;
-  aplikacje z cache'owanymi napisami (sidebar, nawigacja, tytuł okna) odświeżają je po
-  zmianie języka. Ustawienia zapisują też `~/.config/environment.d/00-luna-locale.conf`
-  i aktualizują środowisko D-Busa/systemd user, więc **nowe aplikacje spoza Luny**
-  startują w nowym języku. Szczegóły: `docs/settings.md`.
-- **Galeria ikon**: `cargo run --manifest-path apps/luna-demo/Cargo.toml --bin icons` → `docs/images/icons.png`
-  (cały `IconName::ALL` z podpisami, motyw jasny i ciemny).
-- **Prawdziwe aplikacje**: `apps.rs` skanuje pliki `.desktop` (`XDG_DATA_HOME`/`XDG_DATA_DIRS`),
-  parsuje `[Desktop Entry]` (nazwy lokalizowane po `LANG`), filtruje `NoDisplay`/`Hidden`;
-  podgląd: `cargo run --manifest-path luna/Cargo.toml --bin luna-apps`. Gdy brak `.desktop` — zestaw demo.
-- `libluna-platform` obsługuje teraz oba tryby: okno `xdg-shell` (CSD) i powierzchnię
-  warstwową (`AppConfig::layer(LayerConfig::…)`) — `LayerConfig::top_panel`/`overlay`/`top_chrome`
-  oraz przezroczyste tło (`AppConfig::transparent`).
-- Dane (`PanelState`, `App`) są oddzielone od rysowania (`PaintCtx`), więc ten sam kod
-  obsługuje podglądy i sesję na żywo. Podgląd centrum powiadomień:
+  Details: [`docs/calculator.md`](../docs/calculator.md).
+- **Live multilingual support**: `libluna-platform` watches `~/.config/luna/locale.conf`,
+  reloads the `libluna-i18n` catalogs, sets `LANGUAGE`/`LANG` and redraws the window;
+  applications with cached strings (sidebar, navigation, window title) refresh them after
+  the language change. Settings also write `~/.config/environment.d/00-luna-locale.conf`
+  and update the D-Bus/systemd user environment, so **new applications outside Luna**
+  start in the new language. Details: `docs/settings.md`.
+- **Icon gallery**: `cargo run --manifest-path apps/luna-demo/Cargo.toml --bin icons` → `docs/images/icons.png`
+  (the entire `IconName::ALL` with labels, light and dark theme).
+- **Real applications**: `apps.rs` scans `.desktop` files (`XDG_DATA_HOME`/`XDG_DATA_DIRS`),
+  parses `[Desktop Entry]` (names localized by `LANG`), filters `NoDisplay`/`Hidden`;
+  preview: `cargo run --manifest-path luna/Cargo.toml --bin luna-apps`. When there are no `.desktop` files — a demo set.
+- `libluna-platform` now supports both modes: an `xdg-shell` window (CSD) and a layer
+  surface (`AppConfig::layer(LayerConfig::…)`) — `LayerConfig::top_panel`/`overlay`/`top_chrome`
+  and a transparent background (`AppConfig::transparent`).
+- Data (`PanelState`, `App`) is separated from drawing (`PaintCtx`), so the same code
+  handles previews and the live session. Notification center preview:
   `docs/images/luna-popup-notifications.png` (`cargo run --manifest-path luna/Cargo.toml --bin luna-panel`).
 
-## Ekran logowania / Login manager (`luna-greeter`)
+## Login manager (`luna-greeter`)
 
-- `luna-greeter` jest frontendem **greetd** (JSON po `GREETD_SOCK` / `/run/greetd-ipc`);
-  PAM, logind i uruchomienie sesji zostają w daemonie, a UI działa jako użytkownik `greeter`.
-- Ekran pokazuje lokalne konta z `/etc/passwd`, pozwala wpisać dowolną nazwę (LDAP/SSSD),
-  a sesje wykrywa z systemowych `wayland-sessions/` i `xsessions/` (menu Wayland/X11).
-  Po udanym logowaniu zapamiętuje ostatnie konto/sesję, a awatary bierze z AccountsService.
-  Obsługuje `auth_message` (`secret`/`visible`/`info`/`error`), ponowną próbę po `auth_error`
-  i uruchamia wybraną sesję przez `start_session`.
-- `de/session/luna-greeter-session` startuje Selene jako kompozytor greetera i po zakończeniu
-  greetera zwalnia DRM. Konfiguracja greetd: `de/greetd/config.toml.example`.
-- Szczegóły instalacji, wymagania (`video`/`render`/`input`, `wlr-layer-shell`) i tryb podglądu:
+- `luna-greeter` is a **greetd** frontend (JSON over `GREETD_SOCK` / `/run/greetd-ipc`);
+  PAM, logind and session startup stay in the daemon, and the UI runs as the `greeter` user.
+- The screen shows local accounts from `/etc/passwd`, allows typing any name (LDAP/SSSD),
+  and detects sessions from the system `wayland-sessions/` and `xsessions/` (Wayland/X11 menu).
+  After a successful login it remembers the last account/session, and takes avatars from AccountsService.
+  It handles `auth_message` (`secret`/`visible`/`info`/`error`), retries after `auth_error`
+  and starts the selected session via `start_session`.
+- `de/session/luna-greeter-session` starts Selene as the greeter compositor and releases DRM
+  after the greeter finishes. greetd configuration: `de/greetd/config.toml.example`.
+- Installation details, requirements (`video`/`render`/`input`, `wlr-layer-shell`) and preview mode:
   [`docs/greeter.md`](../docs/greeter.md).
 
-## Jeszcze nie / Not yet
+## Not yet
 
-- **Wejście evdev** (`evdev.rs`): zaimplementowane i sterowane `SELENE_INPUT=evdev`, ale
-  wymaga dostępu do `/dev/input` (grupa `input`/root); bez tego Selene zgłasza
+- **evdev input** (`evdev.rs`): implemented and controlled by `SELENE_INPUT=evdev`, but
+  it requires access to `/dev/input` (the `input` group/root); without it, Selene reports
   `evdev input unavailable`.
-- GLES/akceleracja: ✅ kompozycja **nested** przez EGL (`SELENE_GPU=1`), bufory GPU
-  klientów (`zwp_linux_dmabuf_v1`); w trybie DRM wyjście nadal CPU. Brakuje
-  hotplug monitorów (`zwlr_output_manager`), `libinput` (gesty touchpada,
-  akceleracja) zamiast surowych zdarzeń.
-- **Selekcja pierwotna** (`primary selection`); IME / `text-input`.
-- `wl_output` dynamiczne (zmiana trybu), fokus klawiatury po kliknięciu poza oknem.
-- Render tylko przy zmianie modelu (częściowe odświeżanie/damage).
+- GLES/acceleration: ✅ **nested** composition through EGL (`SELENE_GPU=1`), client GPU
+  buffers (`zwp_linux_dmabuf_v1`); in DRM mode the output is still CPU. Missing:
+  monitor hotplug (`zwlr_output_manager`), `libinput` (touchpad gestures,
+  acceleration) instead of raw events.
+- **Primary selection** (`primary selection`); IME / `text-input`.
+- Dynamic `wl_output` (mode change), keyboard focus after clicking outside the window.
+- Rendering only when the model changes (partial refresh/damage).
 
-## Uruchomienie / Running
+## Running
 
 ```sh
-# katalog runtime z prawem 0700
+# runtime directory with 0700 permissions
 mkdir -p .selene-runtime && chmod 700 .selene-runtime
 XDG_RUNTIME_DIR="$PWD/.selene-runtime" cargo run --manifest-path selene/Cargo.toml
-# → "Selene compositor started (wayland-0)" + gniazdo wayland-0 w katalogu runtime
+# → "Selene compositor started (wayland-0)" + wayland-0 socket in the runtime directory
 ```
 
-`XDG_RUNTIME_DIR` zwykle ustawia menedżer sesji. Gdy go brak (np. `pam_systemd` nie
-założył sesji), Selene wybiera katalog sam: najpierw `/run/user/<uid>`, a gdy ten nie
-istnieje — tworzy prywatny katalog `0700` pod `$TMPDIR`. Skrypt `luna-session` robi ten
-sam wybór wcześniej, żeby zmienną dziedziczyli także klienci. `luna-session` uruchamia
-także powłokę `luna-shell` (panel/OSD), o ile jest zainstalowana; w trybie DRM Selene
-rysuje własny kursor (strzałkę), bo nie ma nadrzędnego kompozytora.
+`XDG_RUNTIME_DIR` is usually set by the session manager. When it is missing (e.g. `pam_systemd`
+did not create a session), Selene picks the directory itself: first `/run/user/<uid>`, and when that does not
+exist — it creates a private `0700` directory under `$TMPDIR`. The `luna-session` script makes the same
+choice earlier, so clients inherit the variable as well. `luna-session` also starts
+the `luna-shell` shell (panel/OSD), provided it is installed; in DRM mode Selene
+draws its own cursor (an arrow), because there is no parent compositor.
 
-Log uruchomienia sesji trafia do stałego pliku `~/.local/state/luna/session.log`
-(LightDM trzyma tylko dwa pliki `.xsession-errors` i obraca je przy każdej sesji, więc
-bez tego diagnostyka przepada).
-- **Zrzuty bez myszy**: `touch "$XDG_RUNTIME_DIR/luna-shell-launcher"` otwiera/zamyka
-  launcher w działającej powłoce (przydatne do testów języka i wyglądu).
+The session startup log goes to the persistent file `~/.local/state/luna/session.log`
+(LightDM keeps only two `.xsession-errors` files and rotates them on every session, so
+without this the diagnostics are lost).
+- **Screenshots without a mouse**: `touch "$XDG_RUNTIME_DIR/luna-shell-launcher"` opens/closes
+  the launcher in the running shell (useful for language and appearance tests).
 
-Tryb nested (domyślny) uruchamia okno na nadrzędnym kompozytorze. **Realne wyjście DRM**
-(gdy masz wolnego mastera, np. z osobnej konsoli):
+Nested mode (the default) opens a window on the parent compositor. **Real DRM output**
+(when you have a free master, e.g. from a separate console):
 
 ```sh
 SELENE_BACKEND=drm XDG_RUNTIME_DIR="$PWD/.selene-runtime" cargo run --manifest-path selene/Cargo.toml
-# diagnostyka bez zmiany trybu:  SELENE_DRM_PROBE=1 cargo run --manifest-path selene/Cargo.toml
-# rodzime wejście (gdy brak nadrzędnego kompozytora):  SELENE_INPUT=evdev cargo run --manifest-path selene/Cargo.toml
+# diagnostics without changing the mode:  SELENE_DRM_PROBE=1 cargo run --manifest-path selene/Cargo.toml
+# native input (when there is no parent compositor):  SELENE_INPUT=evdev cargo run --manifest-path selene/Cargo.toml
 ```
 
-Uwaga: tryb DRM przejmuje ekran (page-flip); gdy master trzyma Twoja sesja, Selene
-zgłasza to i **nie** rusza wyświetlaczy. Gdy sesję startuje menedżer logowania, greeter
-potrafi jeszcze chwilę trzymać master — Selene czeka na niego do ~5 s, po czym się poddaje.
+Note: DRM mode takes over the screen (page-flip); when your session holds master, Selene
+reports this and does **not** touch the displays. When the session is started by a login manager, the greeter
+may still hold master for a moment — Selene waits for it for up to ~5 s, then gives up.
 
-Instalator środowiska (binarki + sesja „Luna” + tłumaczenia + motywy) — `scripts/install.sh`:
+Environment installer (binaries + the "Luna" session + translations + themes) — `scripts/install.sh`:
 
 ```sh
-./scripts/install.sh --destdir /tmp/luna-test --prefix /usr   # test bez zmian w systemie
-sudo ./scripts/install.sh --prefix /usr                        # instalacja systemowa
+./scripts/install.sh --destdir /tmp/luna-test --prefix /usr   # test without system changes
+sudo ./scripts/install.sh --prefix /usr                        # system installation
 ```
 
-Pliki sesji: `de/session/luna-session` (launcher) i `de/session/selene.desktop`
-(`share/wayland-sessions`). W menu logowania jest jedna sesja **„Luna”**: domyślnie
-`LUNA_GPU=1`, więc Selene ogłasza `zwp_linux_dmabuf_v1` i komponuje bufory klientów
-sprzętowo. Gdy EGL/dmabuf jest niedostępny lub sterownik odrzuci bufor, kompozytor
-automatycznie spada do ścieżki CPU. Do diagnostyki można wyłączyć GPU: `LUNA_GPU=0 luna-session`.
-Ikona sesji (`Icon=luna`) to `assets/branding/luna.svg` — instalator kładzie
-go w `share/icons/hicolor/scalable/apps` oraz rasteryzuje (rsvg-convert) do PNG w rozmiarach
-16–256 i `share/pixmaps`, więc greeter pokaże go nawet bez obsługi SVG.
+Session files: `de/session/luna-session` (launcher) and `de/session/selene.desktop`
+(`share/wayland-sessions`). In the login menu there is one session **"Luna"**: by default
+`LUNA_GPU=1`, so Selene advertises `zwp_linux_dmabuf_v1` and composes client buffers
+in hardware. When EGL/dmabuf is unavailable or the driver rejects the buffer, the compositor
+automatically falls back to the CPU path. For diagnostics you can disable the GPU: `LUNA_GPU=0 luna-session`.
+The session icon (`Icon=luna`) is `assets/branding/luna.svg` — the installer places
+it in `share/icons/hicolor/scalable/apps` and rasterizes it (rsvg-convert) to PNG in sizes
+16–256 and `share/pixmaps`, so the greeter shows it even without SVG support.
 
-Klienta podłączysz ustawiając `WAYLAND_DISPLAY=wayland-0` (`XDG_RUNTIME_DIR` klient wybierze
-awaryjnie sam, tak jak Selene — patrz `libluna_core::runtime`). Renderowanie pojawi się, gdy
-wejdzie backend wyświetlania.
+You can connect a client by setting `WAYLAND_DISPLAY=wayland-0` (`XDG_RUNTIME_DIR` is chosen
+by the client itself as a fallback, just like Selene — see `libluna_core::runtime`). Rendering will appear once
+the display backend comes up.
 
-## Bezpieczeństwo / Security
+## Security
 
-- Klienty Wayland działają z prawami tego samego użytkownika i są **zaufane** — kompozytor
-  nie sandboxuje aplikacji (jak w każdym Waylandzie). Granica bezpieczeństwa to użytkownik/system.
-- Gniazdo Wayland powstaje w `XDG_RUNTIME_DIR` o prawach `0700`; Selene waliduje ten katalog,
-  a gdy go brak — wybiera bezpieczny fallback (bez setuid, bez gniazd sieciowych).
-- Wejście (`/dev/input`, grupa `input`) i master DRM (`/dev/dri`, grupa `video`/root) to
-  uprawnienia grupowe — świadoma decyzja trybu DRM, nie wymóg trybu nested.
-- Odporność: obsługa klienta jest izolowana (`catch_unwind`), blokady odzyskują stan po
-  „zatruciu” mutexa (`sync::LockExt`), bufor `wl_shm` walidowany (rozmiary, `stride`, bez
-  SIGBUS/OOM), a kolejki (frame-callbacks, MIME) mają limity.
+- Wayland clients run with the privileges of the same user and are **trusted** — the compositor
+  does not sandbox applications (as in any Wayland). The security boundary is the user/system.
+- The Wayland socket is created in `XDG_RUNTIME_DIR` with `0700` permissions; Selene validates this directory,
+  and when it is missing — chooses a safe fallback (no setuid, no network sockets).
+- Input (`/dev/input`, `input` group) and DRM master (`/dev/dri`, `video`/root group) are
+  group permissions — a deliberate decision for DRM mode, not a requirement of nested mode.
+- Robustness: client handling is isolated (`catch_unwind`), locks recover state after
+  a mutex is "poisoned" (`sync::LockExt`), the `wl_shm` buffer is validated (sizes, `stride`, no
+  SIGBUS/OOM), and queues (frame-callbacks, MIME) have limits.
 
-## Architektura / Architecture
+## Architecture
 
 ```
 selene/src/
-  main.rs        # display, globale (wl_output per monitor), gniazdo, pętla poll
-  state.rs       # stan: model okien (min/max/fullscreen), z-order, fokus, drag/resize, monitory
-  compositor.rs  # wl_compositor / wl_surface / wl_region / wl_callback + kompozycja okien
-  shm.rs         # wl_shm / wl_shm_pool / wl_buffer (+ cache mmap, odczyt pikseli)
+  main.rs        # display, globals (wl_output per monitor), socket, poll loop
+  state.rs       # state: window model (min/max/fullscreen), z-order, focus, drag/resize, monitors
+  compositor.rs  # wl_compositor / wl_surface / wl_region / wl_callback + window composition
+  shm.rs         # wl_shm / wl_shm_pool / wl_buffer (+ mmap cache, pixel readout)
   shell.rs       # xdg_wm_base / xdg_surface / xdg_toplevel / xdg_popup / xdg_positioner
-  decoration.rs  # zxdg_decoration_manager_v1 (SSD: odpowiedź server_side)
-  layer.rs       # zwlr_layer_shell_v1 (panele/docki: kotwice, warstwy, wybór monitora)
-  data.rs        # wl_data_device_manager (schowek + drag & drop)
-  monitors.rs    # wl_output (model wielu monitorów, układ, trafienia)
-  drm.rs         # wykrywanie + scanout DRM/KMS (ioctl, dumb buffer, page-flip), fallback nested
-  seat.rs        # wl_seat: wskaźnik + klawiatura + trasowanie wejścia i operacje okien
-  evdev.rs       # wejście z /dev/input/event* (tryb DRM, wirtualny kursor)
-  input.rs       # magistrala wejścia (kolejka + wybudzanie)
-  output.rs      # wyjście nested (libluna-platform + libluna-render)
+  decoration.rs  # zxdg_decoration_manager_v1 (SSD: server_side reply)
+  layer.rs       # zwlr_layer_shell_v1 (panels/docks: anchors, layers, monitor selection)
+  data.rs        # wl_data_device_manager (clipboard + drag & drop)
+  monitors.rs    # wl_output (multi-monitor model, layout, hit testing)
+  drm.rs         # DRM/KMS detection + scanout (ioctl, dumb buffer, page-flip), nested fallback
+  seat.rs        # wl_seat: pointer + keyboard + input routing and window operations
+  evdev.rs       # input from /dev/input/event* (DRM mode, virtual cursor)
+  input.rs       # input bus (queue + wakeup)
+  output.rs      # nested output (libluna-platform + libluna-render)
 ```
+
+## Screenshots
+
+![Luna desktop session](../docs/images/luna-desktop.png)
+
+![Luna lock screen](../docs/images/luna-lock.png)
+
+![Luna Greeter](../docs/images/greeter.png)

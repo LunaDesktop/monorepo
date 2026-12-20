@@ -1,45 +1,45 @@
-# AI Writer — wtyczka do Luna Editor
+# AI Writer — a plugin for Luna Editor
 
-Agent AI dla Edytora Luny: pisze nowe treści, kontynuuje dokument, poprawia
-i streszcza zaznaczenie oraz tłumaczy tekst. Ma też **panel czatu z agentem**,
-który widzi projekt i potrafi czytać oraz zapisywać pliki. Obsługuje Gemini,
-OpenAI (ChatGPT), Anthropic (Claude), DeepSeek, OpenRouter, Mistral, Groq oraz
-lokalny Ollama.
+An AI agent for the Luna Editor: it writes new content, continues a document, improves
+and summarizes a selection, and translates text. It also has an **agent chat panel**
+that sees the project and can read and write files. It supports Gemini,
+OpenAI (ChatGPT), Anthropic (Claude), DeepSeek, OpenRouter, Mistral, Groq and
+a local Ollama.
 
-## Instalacja
+## Installation
 
-W Edytorze: **menu ☰ → Plugins… → wklej adres repozytorium → Install**.
+In the Editor: **menu ☰ → Plugins… → paste the repository URL → Install**.
 
 ```
 https://github.com/LunaDesktop/luna-editor-ai-writer
 ```
 
-Potrzebne są: `python3` oraz `curl` (albo `wget`) i `tar` — instalator pobiera
-archiwum z GitHuba.
+Requirements: `python3` and `curl` (or `wget`) and `tar` — the installer downloads the
+archive from GitHub.
 
-## Konfiguracja
+## Configuration
 
 **Plugins… → AI Writer → Settings**:
 
-| Pole | Opis |
+| Field | Description |
 |---|---|
-| Dostawca LLM | `Gemini`, `ChatGPT (OpenAI)`, `Claude (Anthropic)`, `DeepSeek`, `OpenRouter`, `Mistral`, `Groq`, `Ollama` |
-| Model | **lista pobierana z API** po kliknięciu — wybór z popupu z wyszukiwaniem |
-| Klucz API | klucz wybranego dostawcy (dla `Ollama` nie jest wymagany) |
+| LLM provider | `Gemini`, `ChatGPT (OpenAI)`, `Claude (Anthropic)`, `DeepSeek`, `OpenRouter`, `Mistral`, `Groq`, `Ollama` |
+| Model | **list fetched from the API** after clicking — chosen from a searchable popup |
+| API key | the key of the selected provider (not required for `Ollama`) |
 
-Po wpisaniu klucza kliknij pole **Model** — wtyczka pobierze listę modeli
-dostępnych dla tego klucza i pokaże ją w wyszukiwanym popupie. Lista jest
-odświeżana po zmianie klucza lub dostawcy.
+After entering the key, click the **Model** field — the plugin will fetch the list of models
+available for that key and show it in a searchable popup. The list is
+refreshed when the key or provider changes.
 
-Domyślne modele (gdy dostawca nie zwróci listy):
+Default models (when the provider does not return a list):
 
-Klucz jest zapisywany **lokalnie** w
-`~/.config/luna/editor/plugins/ai-writer.conf` z prawami `0600` i wysyłany
-wyłącznie do wybranego dostawcy API. Wtyczka nie zbiera żadnych danych.
+The key is stored **locally** in
+`~/.config/luna/editor/plugins/ai-writer.conf` with permissions `0600` and sent
+only to the selected API provider. The plugin does not collect any data.
 
-Domyślne modele:
+Default models:
 
-| Dostawca | Model domyślny |
+| Provider | Default model |
 |---|---|
 | Gemini | `gemini-2.0-flash` |
 | OpenAI | `gpt-4o-mini` |
@@ -48,61 +48,61 @@ Domyślne modele:
 | OpenRouter | `openai/gpt-4o-mini` |
 | Mistral | `mistral-large-latest` |
 | Groq | `llama-3.3-70b-versatile` |
-| Ollama | `llama3.2` (lokalnie, `http://localhost:11434`) |
+| Ollama | `llama3.2` (locally, `http://localhost:11434`) |
 
-## Polecenia
+## Commands
 
-Po instalacji polecenia są dostępne w **menu głównym Edytora** (sekcja
-„AI Writer”) oraz w menedżerze **Plugins…**.
+After installation, the commands are available in the **Editor's main menu** (the
+"AI Writer" section) and in the **Plugins…** manager.
 
-| Polecenie | Kontekst | Wynik |
+| Command | Context | Result |
 |---|---|---|
-| **Zapytaj AI…** | cały dokument | odpowiada na wpisane pytanie/polecenie w miejscu kursora |
-| **Napisz tekst…** | cały dokument | wstawia wygenerowaną treść w miejscu kursora |
-| **Kontynuuj pisanie** | cały dokument | dopisuje dalszy ciąg w miejscu kursora |
-| **Popraw zaznaczenie** | zaznaczenie | zamienia zaznaczenie poprawioną wersją |
-| **Przetłumacz zaznaczenie…** | zaznaczenie | zamienia zaznaczenie tłumaczeniem |
-| **Streść zaznaczenie** | zaznaczenie | wstawia streszczenie |
+| **Ask AI…** | whole document | answers the typed question/instruction at the cursor position |
+| **Write text…** | whole document | inserts the generated content at the cursor position |
+| **Continue writing** | whole document | appends the continuation at the cursor position |
+| **Improve selection** | selection | replaces the selection with an improved version |
+| **Translate selection…** | selection | replaces the selection with a translation |
+| **Summarize selection** | selection | inserts a summary |
 
-## Czat z agentem
+## Agent chat
 
-Wtyczka deklaruje `chat = true`, więc w Edytorze pojawia się **panel czatu**
-(ikona czatu w nagłówku, `Ctrl+Shift+A`). To tryb agenta: model widzi strukturę
-projektu, treść małych plików i aktywny dokument, a w rozmowie może używać
-narzędzi:
+The plugin declares `chat = true`, so a **chat panel** appears in the Editor
+(chat icon in the header, `Ctrl+Shift+A`). This is agent mode: the model sees the project
+structure, the contents of small files and the active document, and during the conversation it can use
+tools:
 
-| Narzędzie | Do czego |
+| Tool | Purpose |
 |---|---|
-| `read_file` | przeczytanie pliku |
-| `list_dir` | lista zawartości katalogu |
-| `search` | szukanie tekstu w projekcie |
-| `write_file` | zapis całego pliku |
-| `create_file` | nowy plik (błąd, gdy istnieje) |
-| `delete_file` | usunięcie pliku |
+| `read_file` | read a file |
+| `list_dir` | list a directory's contents |
+| `search` | search for text in the project |
+| `write_file` | save a whole file |
+| `create_file` | create a new file (error if it exists) |
+| `delete_file` | delete a file |
 
-Edytor wykonuje narzędzia i wraca do modelu z wynikami (do 6 kroków na turę),
-więc zadania typu „dodaj testy do `src/main.rs`” albo „popraw literówki w
-README” dzieją się na prawdziwych plikach. Zapis do pliku z niezapisanymi
-zmianami jest odrzucany, a wszystkie ścieżki muszą mieścić się w katalogu
-projektu.
+The Editor executes the tools and returns the results to the model (up to 6 steps per turn),
+so tasks such as "add tests to `src/main.rs`" or "fix typos in the
+README" happen on real files. Writing to a file with unsaved
+changes is rejected, and all paths must lie within the project
+directory.
 
-Model jest proszony o odpowiedź w JSON-ie (`{"text": …, "tool_calls": […]}`),
-ale zwykła odpowiedź tekstowa też działa — wtedy kończy turę.
+The model is asked to respond in JSON (`{"text": …, "tool_calls": […]}`),
+but a plain text response also works — in that case it ends the turn.
 
-## Jak to działa
+## How it works
 
-Wtyczka jest zwykłym programem. Edytor przekazuje jej:
+The plugin is an ordinary program. The Editor passes it:
 
-- `LUNA_PLUGIN_ACTION` — identyfikator polecenia (`write`, `continue`, …),
-- `LUNA_PLUGIN_INSTRUCTION` — tekst wpisany w oknie polecenia (jeśli jest),
-- `LUNA_PLUGIN_PATH`, `LUNA_PLUGIN_LANGUAGE` — ścieżka i język dokumentu,
+- `LUNA_PLUGIN_ACTION` — the command identifier (`write`, `continue`, …),
+- `LUNA_PLUGIN_INSTRUCTION` — the text entered in the command window (if any),
+- `LUNA_PLUGIN_PATH`, `LUNA_PLUGIN_LANGUAGE` — the document's path and language,
 - `LUNA_SETTING_PROVIDER`, `LUNA_SETTING_MODEL`, `LUNA_SETTING_API_KEY` —
-  ustawienia z manifestu i pliku konfiguracji,
-- treść kontekstu na standardowym wejściu.
+  settings from the manifest and configuration file,
+- the context content on standard input.
 
-Wynik (czysty tekst) trafia na standardowe wyjście. Błędy wypisuje na
-standardowe wyjście błędów — Edytor pokazuje je w oknie alertu.
+The result (plain text) goes to standard output. Errors are printed to
+standard error — the Editor shows them in an alert window.
 
-## Licencja
+## License
 
 GPL-3.0-or-later. © 2026 Luna Project.

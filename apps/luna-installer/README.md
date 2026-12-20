@@ -1,8 +1,8 @@
 # Luna Installer (`luna-installer`)
 
-Kreator instalacji systemu Luna z obrazu live, zbudowany wyłącznie na libLunie.
-Prowadzi przez kroki w stylu Calamares i zleca pracę z dyskiem backendowi
-uruchamianemu przez `pkexec`.
+Installer wizard for the Luna system from a live image, built exclusively on libLuna.
+It walks through Calamares-style steps and delegates disk work to a backend
+launched via `pkexec`.
 
 ```sh
 cargo run
@@ -10,44 +10,44 @@ cargo test
 cargo run --bin installer-render -- --step disk --dark /tmp/installer.png
 ```
 
-## Kroki
+## Steps
 
-1. **Welcome** — opis instalacji i ostrzeżenie o trybie live.
-2. **Language & keyboard** — języki **z systemu** (nie tylko z Luny) z pokryciem
-   tłumaczeń Luny w procentach, wyszukiwany popup układów XKB, warianty i model.
-3. **Region & timezone** — strefa wykrywana automatycznie, wyszukiwany popup
-   `zone.tab`; język podpowiada strefę.
-4. **Network** — status połączenia, lista Wi-Fi i łączenie przez `nmcli` (sprawdzanie w tle)
-   (hasło przez `stdin`, nie `argv`), ponowne skanowanie.
-5. **Requirements** — architektura, live image, UEFI/BIOS, Secure Boot, RAM,
-   zasilanie, sieć, backend, dyski i wymagane narzędzia. Błędy blokują dalej.
-6. **Disk & partitioning** — dysk + trzy tryby:
-   - **automatyczny** (nowa tablica partycji, cały dysk),
-   - **zainstaluj obok** (największy obszar nieprzydzielony, min. 20 GiB),
-   - **ręczny** (wybór root/EFI/swap, bez zmiany rozmiarów).
-   Do tego **ext4/Btrfs/XFS**, swap (0/2/4/8 GiB lub partycja), **LUKS2**,
-   GRUB albo brak bootloadera i **aktualizacja systemu w trakcie instalacji**.
-7. **Account** — dane użytkownika, hasło, hostname, autologin i tryb roota
-   (zablokowany / hasło użytkownika / osobne hasło roota).
-8. **Summary** — pełny plan, ostrzeżenia i obowiązkowe potwierdzenie
-   „Wyczyść dysk i zainstaluj Lunę”.
-9. **Progress** — procent, dziennik backendu, ukrywanie szczegółów, zapis logu.
-10. **Done** — restart, wyłączenie, ponowna próba po błędzie i zapis logu.
+1. **Welcome** — installation overview and a warning about live mode.
+2. **Language & keyboard** — languages **from the system** (not just Luna) with Luna
+   translation coverage in percent, searchable XKB layout popup, variants and model.
+3. **Region & timezone** — zone detected automatically, searchable `zone.tab`
+   popup; the language suggests the zone.
+4. **Network** — connection status, Wi-Fi list and connecting via `nmcli` (checked in the
+   background) (password via `stdin`, not `argv`), rescanning.
+5. **Requirements** — architecture, live image, UEFI/BIOS, Secure Boot, RAM,
+   power, network, backend, disks and required tools. Errors block proceeding.
+6. **Disk & partitioning** — disk + three modes:
+   - **automatic** (new partition table, whole disk),
+   - **install alongside** (largest unallocated area, min. 20 GiB),
+   - **manual** (select root/EFI/swap, no resizing).
+   Plus **ext4/Btrfs/XFS**, swap (0/2/4/8 GiB or a partition), **LUKS2**,
+   GRUB or no bootloader, and **system update during installation**.
+7. **Account** — user details, password, hostname, autologin and root mode
+   (locked / user password / separate root password).
+8. **Summary** — full plan, warnings and mandatory confirmation
+   "Erase disk and install Luna".
+9. **Progress** — percentage, backend log, hiding details, saving the log.
+10. **Done** — reboot, shut down, retry after an error and save the log.
 
-## Bezpieczeństwo
+## Security
 
-- UI nie formatuje dysków sam: tworzy plan i uruchamia
-  `luna-install-backend` (albo ścieżkę z `LUNA_INSTALL_BACKEND`).
-- Hasła (użytkownik, root, LUKS) idą do backendu osobnymi liniami **stdin**;
-  nigdy nie trafiają do `argv`, `ps` ani dziennika.
-- Dyski z działającym systemem/nośnikiem live i mniejsze niż 8 GiB są
-  zablokowane. Tryb „obok” wymaga 20 GiB nieprzydzielonego miejsca.
-- Bez potwierdzenia w podsumowaniu backend nie jest uruchamiany.
-- Backend dodatkowo sprawdza, czy dysk nie jest partycją i nie jest zamontowany.
+- The UI does not format disks itself: it creates a plan and launches
+  `luna-install-backend` (or the path from `LUNA_INSTALL_BACKEND`).
+- Passwords (user, root, LUKS) go to the backend on separate **stdin** lines;
+  they never appear in `argv`, `ps` or the log.
+- Disks with a running system/live medium and smaller than 8 GiB are
+  blocked. The "alongside" mode requires 20 GiB of unallocated space.
+- Without confirmation in the summary, the backend is not launched.
+- The backend additionally checks that the disk is not a partition and is not mounted.
 
 ## Backend
 
-Kontrakt:
+Contract:
 
 ```sh
 luna-install-backend --mode erase|free|manual --disk /dev/nvme0n1 \
@@ -57,29 +57,29 @@ luna-install-backend --mode erase|free|manual --disk /dev/nvme0n1 \
     --keyboard-layout pl --keyboard-variant "" --keyboard-model pc105 \
     --autologin no --root-mode locked \
     [--root-partition /dev/... --efi-partition /dev/... --swap-partition /dev/...]
-# stdin: hasło użytkownika, hasło roota (custom), hasło LUKS
+# stdin: user password, root password (custom), LUKS password
 ```
 
-Referencyjny backend (`data/luna-install-backend`, instalowany do
-`/usr/libexec/luna/`) obsługuje:
+The reference backend (`data/luna-install-backend`, installed to
+`/usr/libexec/luna/`) supports:
 
-- GPT + ESP/bios_grub albo użycie istniejącej ESP,
-- `ext4`, `Btrfs` (subwoluminy `@`/`@home`, kompresja zstd) i `XFS`,
+- GPT + ESP/bios_grub or reusing an existing ESP,
+- `ext4`, `Btrfs` (`@`/`@home` subvolumes, zstd compression) and `XFS`,
 - LUKS2 + `/etc/crypttab`,
-- swapfile albo wybraną partycję swap,
-- `rsync` systemu live, fstab z UUID, locale, strefę, klawiaturę,
-- konto w grupach `sudo/wheel/video/render/input/audio/...`,
-- autologin w `greetd` (jeśli konfiguracja istnieje),
-- aktualizację w chroot — te same menedżery co Sklep:
+- a swapfile or the selected swap partition,
+- `rsync` of the live system, fstab with UUIDs, locale, timezone, keyboard,
+- an account in the `sudo/wheel/video/render/input/audio/...` groups,
+- autologin in `greetd` (if the configuration exists),
+- update in chroot — the same managers as the Store:
   `pacman -Syu`, `pag upgrade -y`, `apt-get update && apt-get -y upgrade`,
   `dnf -y upgrade`, `emerge -uDN @world`,
-- GRUB UEFI/BIOS oraz odświeżenie initramfs.
+- GRUB UEFI/BIOS and initramfs refresh.
 
-Wymaga m.in. `rsync`, `blkid`, `sgdisk`/`parted`, `mkfs.*`, `cryptsetup`
-(dla LUKS), `grub-install`. Dystrybucja może dostarczyć własny backend o tym
-samym kontrakcie.
+It requires, among others, `rsync`, `blkid`, `sgdisk`/`parted`, `mkfs.*`, `cryptsetup`
+(for LUKS), `grub-install`. A distribution may provide its own backend with the
+same contract.
 
-## Podgląd bez Waylanda
+## Preview without Wayland
 
 ```sh
 for step in welcome language region network requirements disk account summary progress done; do
@@ -88,7 +88,19 @@ done
 cargo run --bin installer-render -- --step done --error --dark /tmp/installer-error.png
 ```
 
-## Licencja
+## Screenshots
 
-GNU GPL v3.0 lub nowsza (`GPL-3.0-or-later`) — pełny tekst w [`LICENSE`](LICENSE).
+![Luna Installer welcome](../../docs/images/installer-welcome.png)
+
+![Language selection](../../docs/images/installer-language.png)
+
+![Disk selection](../../docs/images/installer-disk.png)
+
+![Installation summary](../../docs/images/installer-summary.png)
+
+![Installation progress](../../docs/images/installer-progress.png)
+
+## License
+
+GNU GPL v3.0 or later (`GPL-3.0-or-later`) — full text in [`LICENSE`](LICENSE).
 © 2026 Luna Project.

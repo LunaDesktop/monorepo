@@ -1,92 +1,102 @@
 # Luna ISO — MVP
 
-Uproszczony kreator własnej dystrybucji Linux (Rust edition 2024, egui/eframe,
-bez GTK/Qt). Rdzeń: **detekcja systemu → wybór pakietów PAG → rootfs → ISO**
+A simplified custom Linux distribution builder (Rust edition 2024, egui/eframe,
+without GTK/Qt). Core: **system detection → PAG package selection → rootfs → ISO**
 (SquashFS + GRUB BIOS/UEFI + xorriso + SHA-256).
 
 ```sh
-cargo run                    # GUI (5 ekranów)
-cargo test                   # testy jednostkowe + integracyjne
+cargo run                    # GUI (5 screens)
+cargo test                   # unit + integration tests
 cargo build --release
-luna-iso --detect            # wykryty system/backendu jako JSON
-luna-iso --build-plan plan.json [--dry-run]   # tryb headless (pkexec)
+luna-iso --detect            # detected system/backend as JSON
+luna-iso --build-plan plan.json [--dry-run]   # headless mode (pkexec)
 ```
 
-## Ekrany (5)
+## Screens (5)
 
-1. **System** — wykryty system, PAG/repozytoria, narzędzia, dyski, jądra, gotowość projektu.
-2. **Pakiety** — wszystkie pakiety (zainstalowane i z repozytoriów) z filtrami,
-   kategoriami, krytycznymi zablokowanymi, zależnościami, ostrzeżeniem przy
-   odznaczaniu zależności i automatycznym resolverem.
-3. **Live + Build** — tryb Rebuild/Snapshot, konfiguracja Live, GRUB (UEFI/BIOS),
-   wyjście ISO, kompresja, dry-run, start/anuluj, postęp, walidacja i log.
-4. **Profile** — TOML/YAML: zapis, wczytywanie, duplikowanie, eksport/import.
-5. **Ustawienia** — motyw, domyślny dry-run, logowanie, ścieżki.
+1. **System** — detected system, PAG/repositories, tools, disks, kernels, project readiness.
+2. **Packages** — all packages (installed and from repositories) with filters,
+   categories, locked critical ones, dependencies, a warning when
+   unchecking a dependency, and an automatic resolver.
+3. **Live + Build** — Rebuild/Snapshot mode, Live configuration, GRUB (UEFI/BIOS),
+   ISO output, compression, dry-run, start/cancel, progress, validation and log.
+4. **Profiles** — TOML/YAML: save, load, duplicate, export/import.
+5. **Settings** — theme, default dry-run, logging, paths.
 
-## Moduły
+## Modules
 
 ```
 src/
-  main.rs / lib.rs        wejście CLI + GUI, headless dla pkexec
-  app/                    stan GUI, wątek detekcji, zdarzenia budowy
-  ui/                     egui: motywy, widżety, 5 stron
-  core/                   błędy, zdarzenia, bezpieczne procesy (Command bez powłoki)
-  system/                 detektor systemu (os-release, /proc, /sys, sesje, narzędzia)
+  main.rs / lib.rs        CLI + GUI entry point, headless for pkexec
+  app/                    GUI state, detection thread, build events
+  ui/                     egui: themes, widgets, 5 pages
+  core/                   errors, events, safe processes (Command without a shell)
+  system/                 system detector (os-release, /proc, /sys, sessions, tools)
   packages/
-    backend/pag.rs        PAG: installed.json, world, repo cache, paczki .pag
-    resolver/             zależności, provides, cykle, konflikty, removal impact
-    scanner/              kategorie + krytyczność propagowana po zależnościach
-  profiles/               profil TOML/YAML + magazyn
-  rootfs/                 RootFS Builder: plan, instalacja do rootfs, walidacja
-  snapshot/               Snapshot: rsync + wykluczenia + sanityzacja kont
-  live/                   os-release, konto live, autologin, dracut, usługi
+    backend/pag.rs        PAG: installed.json, world, repo cache, .pag packages
+    resolver/             dependencies, provides, cycles, conflicts, removal impact
+    scanner/              categories + criticality propagated through dependencies
+  profiles/               TOML/YAML profile + store
+  rootfs/                 RootFS Builder: plan, install to rootfs, validation
+  snapshot/               Snapshot: rsync + exclusions + account sanitisation
+  live/                   os-release, live account, autologin, dracut, services
   bootloader/             GRUB (grub-mkimage + xorriso args)
-  iso/                    SquashFS, xorriso, weryfikacja ISO9660 + SHA-256
-  build/                  orkiestracja, protokół zdarzeń, pkexec, historia
-  security/               ścieżki, ochrona hosta, workspace z markerem, sekrety
-  logging/ utils/         tracing, walidacja ścieżek, rozmiary, SHA-256
+  iso/                    SquashFS, xorriso, ISO9660 verification + SHA-256
+  build/                  orchestration, event protocol, pkexec, history
+  security/               paths, host protection, workspace with marker, secrets
+  logging/ utils/         tracing, path validation, sizes, SHA-256
 ```
 
-## PAG (realna obsługa)
+## PAG (real support)
 
-- `/var/lib/pag/installed.json` (w tym numeryczne `release` i float `version`),
+- `/var/lib/pag/installed.json` (including numeric `release` and float `version`),
 - `/var/lib/pag/world`, `/etc/pag/repos.conf`, `/etc/pag/trusted.json`,
-- indeksy `/var/cache/pag/repos/*.json`, paczki `.pag` (`metadata.json` + `data.tar.xz`),
-- pobieranie: cache PAG po SHA-256 lub `curl --proto =https` + SHA-256,
-  opcjonalny podpis GPG (`--homedir /etc/pag/gpg`),
-- rozpakowanie do rootfs po walidacji ścieżek (`data.tar.xz`), zapis bazy PAG w rootfs,
-- `pag files` do usuwania plików wykluczonych pakietów w Snapshot.
+- indexes `/var/cache/pag/repos/*.json`, `.pag` packages (`metadata.json` + `data.tar.xz`),
+- fetching: PAG cache by SHA-256 or `curl --proto =https` + SHA-256,
+  optional GPG signature (`--homedir /etc/pag/gpg`),
+- extraction into the rootfs after path validation (`data.tar.xz`), writing the PAG database into the rootfs,
+- `pag files` for removing files of excluded packages in Snapshot.
 
-Uczciwe ograniczenia: PAG nie ma grup (`capabilities().groups = false`);
-inne menedżery pakietów nie są obsługiwane w MVP.
+Honest limitations: PAG has no groups (`capabilities().groups = false`);
+other package managers are not supported in the MVP.
 
-## Bezpieczeństwo
+## Security
 
-- Brak powłoki — `std::process::Command` z osobnymi argumentami i zaufanym `PATH`.
-- Rootfs tylko w katalogu roboczym z markerem `.luna-iso-workspace`; operacje na
-  `/`, `/etc`, `/usr` itd. są odrzucane. Host nigdy nie jest modyfikowany.
-- Rzeczywista budowa z GUI: `pkexec <luna-iso> --build-plan <plan.json>` (plan 0600).
-  Dry-run nic nie zapisuje i działa bez uprawnień.
-- Snapshot wyklucza `/proc`, `/sys`, `/dev`, `/run`, `/tmp`, `/home`, `/root`,
-  cache, logi, montowania, sekrety; konta UID/GID ≥ 1000 są usuwane, hasła zablokowane.
-- Hasła Live/instalatora nie są zapisywane w profilu.
+- No shell — `std::process::Command` with separate arguments and a trusted `PATH`.
+- Rootfs only in a working directory with a `.luna-iso-workspace` marker; operations on
+  `/`, `/etc`, `/usr` etc. are rejected. The host is never modified.
+- Real build from the GUI: `pkexec <luna-iso> --build-plan <plan.json>` (plan 0600).
+  Dry-run writes nothing and works without privileges.
+- Snapshot excludes `/proc`, `/sys`, `/dev`, `/run`, `/tmp`, `/home`, `/root`,
+  caches, logs, mounts, secrets; accounts with UID/GID ≥ 1000 are removed, passwords locked.
+- Live/installer passwords are not stored in the profile.
 
-## Testy
+## Tests
 
-`cargo test` — **68 testów** (63 jednostkowe + 5 integracyjne): parser os-release,
-detekcja systemu/repozytoriów, PAG na fixture, resolver (zależności, provides, cykle,
-konflikty, removal impact), krytyczność, snapshot/wykluczenia/konta, profile
-TOML/YAML, dry-run rootfs i całego silnika na fixture oraz **rzeczywiste generowanie
-ISO** (mksquashfs + grub-mkimage UEFI/BIOS + xorriso + magic ISO9660).
+`cargo test` — **68 tests** (63 unit + 5 integration): os-release parser,
+system/repository detection, PAG on fixtures, resolver (dependencies, provides, cycles,
+conflicts, removal impact), criticality, snapshot/exclusions/accounts, TOML/YAML
+profiles, dry-run of rootfs and the whole engine on fixtures, and **actual ISO
+generation** (mksquashfs + grub-mkimage UEFI/BIOS + xorriso + ISO9660 magic).
 
-QEMU nie jest częścią MVP (`qemu-system-x86_64` nie był dostępny w środowisku).
+QEMU is not part of the MVP (`qemu-system-x86_64` was not available in the environment).
 
-## Wymagania budującego
+## Builder requirements
 
-`xorriso`, `squashfs-tools`, `grub` (`grub-mkimage` + moduły `i386-pc`/`x86_64-efi`),
-`dracut`, `tar`, `curl`, `rsync` (Snapshot), `openssl` (hasło Live), `gpg`
-(opcjonalnie), `pkexec` (realna budowa z GUI).
+`xorriso`, `squashfs-tools`, `grub` (`grub-mkimage` + `i386-pc`/`x86_64-efi` modules),
+`dracut`, `tar`, `curl`, `rsync` (Snapshot), `openssl` (Live password), `gpg`
+(optional), `pkexec` (real build from the GUI).
 
-## Licencja
+## Screenshots
 
-GNU GPL v3.0 lub nowsza — [`LICENSE`](LICENSE). © 2026 Luna Project.
+![Luna ISO identity](../../docs/images/iso-identity.png)
+
+![Package selection](../../docs/images/iso-packages.png)
+
+![Build summary](../../docs/images/iso-summary.png)
+
+![Build progress](../../docs/images/iso-build.png)
+
+## License
+
+GNU GPL v3.0 or later — [`LICENSE`](LICENSE). © 2026 Luna Project.

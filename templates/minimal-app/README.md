@@ -1,10 +1,10 @@
-# Szablon aplikacji środowiska Luna (libLuna)
+# Luna environment application template (libLuna)
 
-Minimalny start: jedno okno Wayland, motyw jasny/ciemny i gotowy `prelude`.
+Minimal start: one Wayland window, a light/dark theme and a ready `prelude`.
 
-## Szybki start (scaffolder)
+## Quick start (scaffolder)
 
-Z katalogu głównego libLuny:
+From the libLuna root directory:
 
 ```bash
 ./tools/libluna-new.sh ~/projekty/moja-apka
@@ -12,35 +12,35 @@ cd ~/projekty/moja-apka
 cargo run
 ```
 
-Skrypt utworzy katalog, wygeneruje `Cargo.toml` z poprawną ścieżką do libLuny
-i skopiuje `src/main.rs`.
+The script will create the directory, generate `Cargo.toml` with the correct path to libLuna,
+and copy `src/main.rs`.
 
-## Ręcznie
+## Manually
 
-1. Skopiuj ten katalog jako bazę swojej aplikacji.
-2. W `Cargo.toml` podmień `__LIBLUNA_PATH__` na ścieżkę do `crates/libluna`
-   (albo użyj zależności `git`/rejestrowej):
+1. Copy this directory as the base for your application.
+2. In `Cargo.toml`, replace `__LIBLUNA_PATH__` with the path to `crates/libluna`
+   (or use a `git`/registry dependency):
 
    ```toml
    [dependencies]
    libluna = { path = "../libluna/crates/libluna" }
-   # lub:
+   # or:
    # libluna = { git = "https://github.com/LunaDesktop/libLuna.git" }
    ```
-3. Podmień `__APP_NAME__` na nazwę pakietu.
+3. Replace `__APP_NAME__` with the package name.
 
-## Struktura
+## Structure
 
 ```rust
 use libluna::prelude::*;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let config = AppConfig::new("Moja apka").initial_size(800, 600);
+    let config = AppConfig::new("My app").initial_size(800, 600);
     run(config, |frame: &mut Frame| {
-        // frame.events  — zdarzenia wejścia
-        // frame.scene   — graf sceny do wypełnienia
-        // frame.theme   — rozwiązany motyw (jasny/ciemny + akcent)
-        // frame.text    — pomiar tekstu (frame.measure_text)
+        // frame.events  — input events
+        // frame.scene   — scene graph to fill
+        // frame.theme   — resolved theme (light/dark + accent)
+        // frame.text    — text measurement (frame.measure_text)
     })
 }
 ```

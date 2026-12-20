@@ -1,52 +1,60 @@
 # Luna Editor (`luna-editor`)
 
-Lekki edytor tekstu i kodu środowiska Luna, zbudowany wyłącznie na libLunie.
-Podświetlanie składni rysuje `CodeView` z `libluna-widgets`, a zakładki —
-`TabBar` w headerbarze.
+A lightweight text and code editor for the Luna environment, built exclusively on libLuna.
+Syntax highlighting is drawn by `CodeView` from `libluna-widgets`, and tabs by
+`TabBar` in the headerbar.
 
-## Funkcje
+## Features
 
-- języki: Rust, TOML, JSON, Markdown, Shell, C, C++, Python, HTML/XML, CSS,
-  JavaScript/TypeScript, PHP i YAML (po rozszerzeniu),
-- zakładki dla wielu plików, `●` przy niezapisanych zmianach, zamykanie `✕`,
-- wbudowany manager plików dla „Otwórz”, „Zapisz jako…” i „Otwórz folder”,
-- panel projektu z drzewem katalogów i podglądem pliku (`Ctrl+B`),
-- menu kontekstowe drzewa: otwórz, nowy plik/folder, zmień nazwę, usuń,
-  odśwież — plus nawigacja strzałkami, `Enter`, `F2` i `Delete`,
-- zmiana nazwy i usuwanie aktualizują otwarte zakładki,
-- numery linii, bieżąca linia, przewijanie w obu osiach, miękkie tabulatory,
-- zaznaczanie, schowek, undo/redo, auto-wcięcie,
-- `Ctrl+F` (znajdź), `Ctrl+G` (idź do linii), `Ctrl+O`/`Ctrl+S`/`Ctrl+Shift+S`,
-- `Ctrl+W` zamyka kartę, `Ctrl+Tab` przełącza zakładki,
-- ustawienia programu (`Ctrl+,`): szerokość tabulatora, auto-wcięcie, pliki
-  ukryte, foldery budowania, panel projektu przy starcie i autozapis — zapis w
+- languages: Rust, TOML, JSON, Markdown, Shell, C, C++, Python, HTML/XML, CSS,
+  JavaScript/TypeScript, PHP and YAML (by extension),
+- tabs for multiple files, `●` for unsaved changes, close with `✕`,
+- a built-in file manager for "Open", "Save as…" and "Open folder",
+- project panel with a directory tree and file preview (`Ctrl+B`),
+- tree context menu: open, new file/folder, rename, delete,
+  refresh — plus arrow-key navigation, `Enter`, `F2` and `Delete`,
+- renaming and deleting update the open tabs,
+- line numbers, current line, scrolling on both axes, soft tabs,
+- selection, clipboard, undo/redo, auto-indent,
+- `Ctrl+F` (find), `Ctrl+G` (go to line), `Ctrl+O`/`Ctrl+S`/`Ctrl+Shift+S`,
+- `Ctrl+W` closes a tab, `Ctrl+Tab` switches tabs,
+- app settings (`Ctrl+,`): tab width, auto-indent, hidden
+  files, build folders, project panel at startup and autosave — saved in
   `~/.config/luna/editor.conf`,
-- menu kontekstowe (PPM) w obszarze tekstu i na zakładce pliku (schowek,
-  zaznaczanie, cofnij/ponów, kopiowanie ścieżki/nazwy, zamknięcie karty),
-- zachowanie LF/CRLF i BOM, atomowy zapis, ochrona przed plikami binarnymi
-  i zbyt dużymi,
-- dialogi i powiadomienia bez zależności od GTK,
-- **wtyczki instalowane z GitHuba** (menu `Plugins…`, `Ctrl+Shift+P`):
-  zewnętrzne procesy z manifestem `plugin.conf`, bez wbudowywania kodu
-  w Edytor. Pierwsza oficjalna wtyczka to **AI Writer** (Gemini, OpenAI,
-  Claude, DeepSeek, OpenRouter, Mistral, Groq, Ollama). Dokumentacja dla
-  twórców: [`../../docs/plugins.md`](../../docs/plugins.md).
-- **upuszczanie plików** w oknie: pliki otwierają się w zakładkach, a katalog
-  staje się projektem (panel po lewej),
-- **panel czatu z asystentem AI** (`Ctrl+Shift+A`, tylko przy wtyczce
-  z `chat = true`): asystent widzi strukturę projektu, treść małych plików
-  i aktywny dokument, a w rozmowie może czytać i zapisywać pliki. Zmiany
-  pojawiają się od razu w edytorze; bufory z niezapisanymi zmianami są
-  chronione przed nadpisaniem.
+- context menu (RMB) in the text area and on a file tab (clipboard,
+  selection, undo/redo, copying the path/name, closing the tab),
+- LF/CRLF and BOM preservation, atomic saving, protection against binary and
+  oversized files,
+- dialogs and notifications without a GTK dependency,
+- **plugins installed from GitHub** (`Plugins…` menu, `Ctrl+Shift+P`):
+  external processes with a `plugin.conf` manifest, without embedding code
+  in the Editor. The first official plugin is **AI Writer** (Gemini, OpenAI,
+  Claude, DeepSeek, OpenRouter, Mistral, Groq, Ollama). Developer documentation:
+  [`../../docs/plugins.md`](../../docs/plugins.md).
+- **file dropping** in the window: files open in tabs, and a directory
+  becomes the project (panel on the left),
+- **AI assistant chat panel** (`Ctrl+Shift+A`, only with a plugin
+  declaring `chat = true`): the assistant sees the project structure, the contents of small files
+  and the active document, and during a conversation it can read and write files. Changes
+  appear immediately in the editor; buffers with unsaved changes are
+  protected from being overwritten.
 
-## Uruchomienie
+## Running
 
 ```sh
 cargo run -- plik.rs
 cargo run -- --line 42 plik.rs
 ```
 
-## Zrzuty do dokumentacji
+## Screenshots for documentation
+
+![Luna Editor](../../docs/images/luna-editor.png)
+
+![Luna Editor dark theme](../../docs/images/luna-editor-dark.png)
+
+![Luna Editor project panel with preview](../../docs/images/luna-editor-workspace.png)
+
+![Luna Editor plugins](../../docs/images/luna-editor-plugins.png)
 
 ```sh
 cargo run --bin editor-render -- --no-workspace ../../docs/images/luna-editor.png
@@ -60,7 +68,7 @@ cargo run --bin editor-render -- --no-workspace --settings ../../docs/images/lun
 cargo run --bin editor-render -- --plugins ../../docs/images/luna-editor-plugins.png
 ```
 
-## Licencja
+## License
 
-GNU GPL v3.0 lub nowsza (`GPL-3.0-or-later`) — pełny tekst w [`LICENSE`](LICENSE).
+GNU GPL v3.0 or later (`GPL-3.0-or-later`) — full text in [`LICENSE`](LICENSE).
 © 2026 Luna Project.

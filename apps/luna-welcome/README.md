@@ -1,118 +1,130 @@
 # Luna Welcome (`luna-welcome`)
 
-Centrum powitalne środowiska Luna na libLunie: panel boczny z sekcjami,
-panorama powitalna, skróty do Sklepu/Ustawień/dokumentacji, weryfikowalna
-lista pierwszych kroków, nowości z dokumentacji dystrybucji oraz galeria
-zrzutów ekranu aplikacji ekosystemu. Na obrazie live pojawia się wyraźne
-przekierowanie do **Luna Installer**.
+The Luna environment welcome centre on libLuna: a sidebar with sections,
+a welcome panorama, shortcuts to the Store/Settings/documentation, a verifiable
+first-steps checklist, news from the distribution documentation and a gallery
+of screenshots of ecosystem applications. On the live image, a clear
+redirect to **Luna Installer** appears.
 
 ```sh
 cargo run
-cargo run -- --live        # wymuś tryb live (podgląd)
+cargo run -- --live        # force live mode (preview)
 cargo test
 cargo run --bin welcome-render -- --live --dark /tmp/welcome.png
 ```
 
-## Wygląd i strony
+## Appearance and pages
 
-- **Strona główna** — panorama z nazwą i wersją systemu (`os-info`), cztery
-  kafelki szybkich akcji, karta „Pierwsze kroki” z podglądem aplikacji, panel
-  „Nowości w Lunie” i trzy karty (wsparcie, społeczność, rozwój).
-- **Pierwsze kroki** — szczegółowa lista z realną weryfikacją stanu,
-  przyciskami akcji i odświeżaniem.
-- **Aktualizacje** — status systemu, wybór źródła nowości (auto/plik/sieć)
-  i pełna lista zmian.
-- **Aplikacje i możliwości** — wykryte możliwości środowiska (Wayland,
-  kompozytor, architektura, dostępne aplikacje) oraz galeria zrzutów ekranu.
-- **Dostosuj system**, **Pomoc i dokumentacja**, **O Lunie** — skróty do
-  odpowiednich stron Ustawień, dokumentacji i informacje z pakietu wydania.
+- **Home** — a panorama with the system name and version (`os-info`), four
+  quick-action tiles, a "First steps" card with an application preview, a
+  "What's new in Luna" panel and three cards (support, community, development).
+- **First steps** — a detailed list with real status verification,
+  action buttons and refresh.
+- **Updates** — system status, news source selection (auto/file/network)
+  and the full changelog.
+- **Applications and capabilities** — detected environment capabilities (Wayland,
+  compositor, architecture, available applications) and a screenshot gallery.
+- **Customise system**, **Help and documentation**, **About Luna** — shortcuts to
+  the relevant Settings pages, documentation and information from the release package.
 
-Podglądy: `docs/images/luna-welcome-dark.png` i `luna-welcome-light.png`,
-dodatkowo zrzuty poszczególnych stron `luna-welcome-*.png`.
+Previews: `docs/images/luna-welcome-dark.png` and `luna-welcome-light.png`,
+plus per-page screenshots `luna-welcome-*.png`.
 
-Skróty klawiszowe: `Tab`/`Shift+Tab` (fokus), `Enter` (akcja), `↑`/`↓`
-(przewijanie), `?` (dokumentacja), `Esc`/`Ctrl+W` (zamknięcie).
+Keyboard shortcuts: `Tab`/`Shift+Tab` (focus), `Enter` (action), `↑`/`↓`
+(scroll), `?` (documentation), `Esc`/`Ctrl+W` (close).
 
-## Zachowanie
+## Behaviour
 
-- **Wykrywanie live ISO** sprawdza standardowe znaczniki live-boot/casper,
-  `rd.live.image` oraz linię poleceń jądra (`boot=live`). Wynik można wymusić
-  zmienną `LUNA_LIVE=1` (live) albo `LUNA_LIVE=0` (system zainstalowany).
-- Na obrazie live pojawia się pasek **„You're running the Luna live image”**
-  z przyciskiem **Install Luna**, który uruchamia `luna-installer`
-  (albo program wskazany przez `LUNA_INSTALLER`).
-- Na zainstalowanym systemie nie ma przycisku instalatora — zostają skróty do
-  Sklepu, Ustawień i dokumentacji.
-- **Nazwa i wersja systemu** pochodzą z `os-info` (`/etc/luna-release`,
+- **Live ISO detection** checks standard live-boot/casper markers,
+  `rd.live.image` and the kernel command line (`boot=live`). The result can be forced
+  with the `LUNA_LIVE=1` (live) or `LUNA_LIVE=0` (installed system) variable.
+- On the live image, a bar appears: **"You're running the Luna live image"**
+  with an **Install Luna** button that launches `luna-installer`
+  (or the program specified by `LUNA_INSTALLER`).
+- On an installed system there is no installer button — only shortcuts to
+  the Store, Settings and documentation remain.
+- **System name and version** come from `os-info` (`/etc/luna-release`,
   `/etc/pagan-release`, `/etc/os-release`): `NAME`/`PRETTY_NAME`, `VERSION_ID`
-  (skracana do `0.6.0`), architektura procesu i nazwa sesji (`Wayland`/`X11`).
-  `LUNA_SYSTEM_NAME` i `LUNA_VERSION` mogą nadpisać wartości w sesji.
-- **Pierwsze kroki są weryfikowane** (moduł `steps`):
-  - *Aktualizacje* — sukces w dzienniku Sklepu (`operations.log`) albo sonda
-    menedżera pakietów (`checkupdates` / `pacman -Qu` / `apt-get -s upgrade` /
+  (shortened to `0.6.0`), process architecture and session name (`Wayland`/`X11`).
+  `LUNA_SYSTEM_NAME` and `LUNA_VERSION` can override the values in the session.
+- **First steps are verified** (the `steps` module):
+  - *Updates* — success in the Store journal (`operations.log`) or a package
+    manager probe (`checkupdates` / `pacman -Qu` / `apt-get -s upgrade` /
     `dnf check-update`),
-  - *Aplikacje* — dodatkowe wpisy `.desktop` poza podstawowymi aplikacjami Luny,
-  - *Wygląd* — zmienione `theme.conf` lub pliki tapety/ikon/czcionek,
-  - *Możliwości Luny* — odwiedzenie strony „Aplikacje i możliwości”
-    (`explored = true` w `welcome.conf`).
-- **Dokumentacja** („Read the documentation”) otwiera adres z pakietu wydania
-  („os-info”): `LUNA_DOC_URL` → `DOCUMENTATION_URL`/`DOC_URL`/`DOCS_URL`
-  z `/etc/luna-release`, `/etc/pagan-release` lub `/etc/os-release` → lokalny
-  `share/os-info/docs/index.html`. Gdy wydanie nic nie poda — domyślne
-  `https://luna.paganlinux.eu/docs/`. Podobnie `SUPPORT_URL`, `COMMUNITY_URL`,
-  `DEVELOP_URL` i `NEWS_URL` można zdefiniować w pliku wydania.
-- Powitanie **nie zmienia dysku ani ustawień systemowych**. Uruchamia wyłącznie
-  inne aplikacje (`luna-installer`, `luna-store`, `luna-settings`) lub
-  `xdg-open` dla dokumentacji. Błąd uruchomienia trafia do paska komunikatu.
-- Zamknięcie: kontrolki okna, `Esc` lub `Ctrl+W`. Na obrazie live `Enter`
-  uruchamia instalator.
-- **Autostart:** `luna-session` uruchamia powitanie przy każdym logowaniu.
-  Checkbox w stopce **„Nie uruchamiaj ponownie po zalogowaniu”** zapisuje przy
-  zamknięciu okna `$XDG_CONFIG_HOME/luna/welcome.conf` (`autostart = false`),
-  który blokuje kolejne uruchomienia. Usunięcie pliku (albo `autostart = true`)
-  przywraca powitanie.
+  - *Applications* — extra `.desktop` entries beyond Luna's base applications,
+  - *Appearance* — a changed `theme.conf` or wallpaper/icon/font files,
+  - *Luna capabilities* — visiting the "Applications and capabilities" page
+    (`explored = true` in `welcome.conf`).
+- **Documentation** ("Read the documentation") opens the address from the release package
+  ("os-info"): `LUNA_DOC_URL` → `DOCUMENTATION_URL`/`DOC_URL`/`DOCS_URL`
+  from `/etc/luna-release`, `/etc/pagan-release` or `/etc/os-release` → local
+  `share/os-info/docs/index.html`. When the release provides nothing — the default
+  `https://luna.paganlinux.eu/docs/`. Similarly, `SUPPORT_URL`, `COMMUNITY_URL`,
+  `DEVELOP_URL` and `NEWS_URL` can be defined in the release file.
+- Welcome **does not modify the disk or system settings**. It only launches
+  other applications (`luna-installer`, `luna-store`, `luna-settings`) or
+  `xdg-open` for documentation. A launch error appears in the message bar.
+- Closing: window controls, `Esc` or `Ctrl+W`. On the live image, `Enter`
+  launches the installer.
+- **Autostart:** `luna-session` launches Welcome on every login.
+  The **"Don't launch again after login"** checkbox in the footer saves
+  `$XDG_CONFIG_HOME/luna/welcome.conf` (`autostart = false`) when the window is closed,
+  which blocks further launches. Deleting the file (or setting `autostart = true`)
+  restores Welcome.
 
-## „Co nowego”
+## "What's new"
 
-Źródło wybiera `news_source` w `$XDG_CONFIG_HOME/luna/welcome.conf`
-(`auto` / `file` / `network`) albo zmienna `LUNA_WELCOME_NEWS_SOURCE`:
+The source is selected by `news_source` in `$XDG_CONFIG_HOME/luna/welcome.conf`
+(`auto` / `file` / `network`) or the `LUNA_WELCOME_NEWS_SOURCE` variable:
 
-- `auto` (domyślnie) — plik z dysku, potem sieć (jeśli wydanie podało
-  `NEWS_URL`/`RELEASE_NOTES_URL`/`CHANGELOG_URL`), na końcu wbudowane notatki,
-- `file` — tylko plik z dysku / wbudowane,
-- `network` — najpierw pobranie z sieci (`LUNA_WELCOME_NEWS_URL` lub adres
-  z pakietu wydania) przez `curl`/`wget` z limitem czasu, potem fallback do pliku.
+- `auto` (default) — a file from disk, then the network (if the release provided
+  `NEWS_URL`/`RELEASE_NOTES_URL`/`CHANGELOG_URL`), and finally built-in notes,
+- `file` — only the file from disk / built-in notes,
+- `network` — first download from the network (`LUNA_WELCOME_NEWS_URL` or the address
+  from the release package) via `curl`/`wget` with a timeout, then fall back to the file.
 
-Treść z dysku pochodzi z pierwszego dostępnego pliku:
+Content from disk comes from the first available file:
 
-1. `LUNA_WELCOME_NEWS` (własna ścieżka),
-2. `$XDG_DATA_HOME/...` (nadpisanie użytkownika),
-3. `/usr/local/share/` i `/usr/share/` (oraz katalogi z `XDG_DATA_DIRS`),
-   w każdym z nich kolejno:
+1. `LUNA_WELCOME_NEWS` (custom path),
+2. `$XDG_DATA_HOME/...` (user override),
+3. `/usr/local/share/` and `/usr/share/` (and directories from `XDG_DATA_DIRS`),
+   in each of them in order:
    `luna/welcome/news.md`, `os-info/release-notes.md`, `os-info/news.md`,
    `pagan-release/release-notes.md`, `pagan-release/news.md`,
-4. wbudowanego `data/news.md`.
+4. the built-in `data/news.md`.
 
 Format:
 
 ```md
 ## 0.0.8 — 2026-11-05
-- Pierwsza zmiana
-- Druga zmiana
+- First change
+- Second change
 ```
 
-Nagłówek `##` rozpoczyna wydanie, a linie `- ` / `* ` to punkty. Wersję systemu
-czytamy z `LUNA_VERSION`, `/etc/luna-release` (`VERSION=`) albo z pierwszego
-wydania w notatkach.
+A `##` heading starts a release, and lines starting with `- ` / `* ` are bullets. The
+system version is read from `LUNA_VERSION`, `/etc/luna-release` (`VERSION=`) or from the first
+release in the notes.
 
-## Podgląd bez Waylanda
+## Preview without Wayland
 
 ```sh
 cargo run --bin welcome-render -- --live --dark docs/welcome-dark.png
 cargo run --bin welcome-render -- --installed docs/welcome.png
 ```
 
-## Licencja
+## Screenshots
 
-GNU GPL v3.0 lub nowsza (`GPL-3.0-or-later`) — pełny tekst w [`LICENSE`](LICENSE).
+![Luna Welcome home](../../docs/images/luna-welcome-home.png)
+
+![Luna Welcome dark](../../docs/images/luna-welcome-dark.png)
+
+![Luna Welcome light](../../docs/images/luna-welcome-light.png)
+
+![Apps and capabilities](../../docs/images/luna-welcome-apps.png)
+
+![Updates](../../docs/images/luna-welcome-updates.png)
+
+## License
+
+GNU GPL v3.0 or later (`GPL-3.0-or-later`) — full text in [`LICENSE`](LICENSE).
 © 2026 Luna Project.

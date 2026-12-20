@@ -1,105 +1,100 @@
-# Receptury PaganOS dla libLuna i Selene
+# PaganOS recipes for libLuna and Selene
 
 **English** — `PAGBUILD.yaml` recipes for the **PaganOS** build system (`pagbuild`/`pag`),
 packaging **libLuna** (the GUI toolkit) and **Selene** (the Wayland compositor). They follow
 the conventions of the central `recipes` repo (`https://git.paganlinux.eu/recipes.git`):
 a local source tarball, `cargo build --release --locked`, files installed into `${PKGDIR}`.
 
-**Polski** — receptury `PAGBUILD.yaml` dla systemu budowania **PaganOS** (`pagbuild`/`pag`),
-pakietujące **libLunę** (toolkit GUI) oraz **Selene** (kompozytor Wayland). Trzymają się
-konwencji centralnego repo `recipes`: lokalny tarball źródła, `cargo build --release --locked`,
-pliki instalowane do `${PKGDIR}`.
+## Contents
 
-## Zawartość
-
-| Plik | Rola |
+| File | Role |
 | --- | --- |
-| `de/libluna/PAGBUILD.yaml` | pakiet `libluna` — tłumaczenia i przykładowe motywy (bez demo — to osobny, opcjonalny pakiet `luna-demo` dla deweloperów) |
-| `de/selene/PAGBUILD.yaml` | pakiet `selene` — binarka kompozytora, skrypt sesji i wpis sesji Wayland |
-| `de/selene/luna-session` | launcher sesji (ustawia `XDG_*` i `SELENE_BACKEND`) |
-| `de/selene/selene.desktop` | wpis do `/usr/share/wayland-sessions` |
-| `de/luna-settings/PAGBUILD.yaml` | pakiet `luna-settings` — centrum ustawień (wygląd, ekran logowania, sieć, dźwięk, wejście), ikony i tłumaczenia |
-| `de/luna-shell/PAGBUILD.yaml` | pakiet `luna-shell` — powłoka, ekran blokady, keyring, agent polkit, korektor dźwięku, pomocnik kont |
-| `de/luna-greeter/PAGBUILD.yaml` | pakiet `luna-greeter` — ekran logowania (frontend greetd), skrypt sesji greetera i domyślna tapeta |
-| `de/luna-desktop/PAGBUILD.yaml` | **metapakiet** `luna-desktop` — kompozytor, powłoka, Ustawienia i usługi systemowe w jednej instalacji |
-| `de/xdg-desktop-portal-luna/PAGBUILD.yaml` | pakiet `xdg-desktop-portal-luna` — natywny backend portali (FileChooser + Settings) na libLunie, bez GTK/GNOME |
-| `de/luna-package/PAGBUILD.yaml` | pakiet `luna-package` — CLI + GUI (`luna-package-gui`) do uruchamiania paczek (deb, rpm, Arch, AppImage, pag, exe/msi przez Wine) z sandboxem `bubblewrap` |
-| `make-tarball.sh` | generuje tarball i składa gotowy katalog `out/` z uzupełnionymi sha256 |
+| `de/libluna/PAGBUILD.yaml` | the `libluna` package — translations and sample themes (no demo — that is a separate, optional `luna-demo` package for developers) |
+| `de/selene/PAGBUILD.yaml` | the `selene` package — the compositor binary, session script and Wayland session entry |
+| `de/selene/luna-session` | the session launcher (sets `XDG_*` and `SELENE_BACKEND`) |
+| `de/selene/selene.desktop` | the entry in `/usr/share/wayland-sessions` |
+| `de/luna-settings/PAGBUILD.yaml` | the `luna-settings` package — settings center (appearance, login screen, network, sound, input), icons and translations |
+| `de/luna-shell/PAGBUILD.yaml` | the `luna-shell` package — shell, lock screen, keyring, polkit agent, sound equalizer, account helper |
+| `de/luna-greeter/PAGBUILD.yaml` | the `luna-greeter` package — login screen (greetd frontend), greeter session script and default wallpaper |
+| `de/luna-desktop/PAGBUILD.yaml` | the **metapackage** `luna-desktop` — compositor, shell, Settings and system services in a single installation |
+| `de/xdg-desktop-portal-luna/PAGBUILD.yaml` | the `xdg-desktop-portal-luna` package — native portals backend (FileChooser + Settings) on libLuna, without GTK/GNOME |
+| `de/luna-package/PAGBUILD.yaml` | the `luna-package` package — CLI + GUI (`luna-package-gui`) for running packages (deb, rpm, Arch, AppImage, pag, exe/msi via Wine) with `bubblewrap` sandboxing |
+| `make-tarball.sh` | generates the tarball and assembles a ready `out/` directory with completed sha256 checksums |
 
-Oba pakiety budują się z **tego samego** tarballa, ale każdy z **własnego workspace'u**
-(`libluna/`, `selene/`) — dzięki temu można je wydawać i aktualizować
-niezależnie. Katalog w tarballu to
-`luna-${pkgver}/`, stąd `cd luna-${pkgver}` w fazach `build:`.
+Both packages build from **the same** tarball, but each from **its own workspace**
+(`libluna/`, `selene/`) — thanks to this they can be released and updated
+independently. The directory in the tarball is
+`luna-${pkgver}/`, hence `cd luna-${pkgver}` in the `build:` phases.
 
-## Jak zrobić wydanie receptur
+## How to make a recipe release
 
 ```sh
-# 1) Zapisz stan, który chcesz spakować (receptury biorą `git archive HEAD`).
+# 1) Record the state you want to package (recipes take `git archive HEAD`).
 git add -A && git commit -m "release: 0.0.1"
 
-# 2) Wygeneruj tarball + uzupełnij sha256 (powstaje packaging/paganos/out/).
+# 2) Generate the tarball + fill in sha256 (creates packaging/paganos/out/).
 packaging/paganos/make-tarball.sh
 
-# 3) Skopiuj do centralnego repo receptur i zbuduj.
+# 3) Copy to the central recipes repo and build.
 cp -r packaging/paganos/out/de/libluna  <recipes>/de/libluna
 cp -r packaging/paganos/out/de/selene   <recipes>/de/selene
 pagbuild <recipes>/de/libluna/PAGBUILD.yaml
 pagbuild <recipes>/de/selene/PAGBUILD.yaml
 ```
 
-Szablony w `de/*/PAGBUILD.yaml` mają tokeny (`__TARBALL_SHA256__` itd.) i **nie** zawierają
-sum — te wpisuje dopiero skrypt, bo zależą od konkretnego commita/taga.
+The templates in `de/*/PAGBUILD.yaml` have tokens (`__TARBALL_SHA256__` etc.) and do **not**
+contain checksums — the script fills them in only, because they depend on the specific commit/tag.
 
-## Zależności
+## Dependencies
 
-- **runtime:** `libxkbcommon` (linkowane dynamicznie — potwierdzone `ldd`) oraz `dejavu-ttf`
-  (toolkit ładuje `DejaVuSans.ttf` z `/usr/share/fonts`; jeśli jest `adwaita-fonts`, użyje go
-  jako pierwszego).
-- **build:** `rustc` (dostarcza `cargo`). Crates pobiera `cargo`; brak `-sys` wymagających
-  `pkg-config` (wayland-client buduje się z czysto-rdzeniowym backendem — brak `libwayland.so`).
+- **runtime:** `libxkbcommon` (linked dynamically — confirmed by `ldd`) and `dejavu-ttf`
+  (the toolkit loads `DejaVuSans.ttf` from `/usr/share/fonts`; if `adwaita-fonts` is present, it uses it
+  first).
+- **build:** `rustc` (provides `cargo`). Crates are fetched by `cargo`; no `-sys` crates requiring
+  `pkg-config` (wayland-client builds with a pure-core backend — no `libwayland.so`).
 
-## Uwagi
+## Notes
 
-- `Selene` to kompozytor Wayland; wpis sesji startuje na DRM/KMS (`SELENE_BACKEND=drm`).
-  Gdy master DRM trzyma inna sesja, Selene **bezpiecznie** spada do wyjścia nested.
-- `XDG_RUNTIME_DIR` pochodzi od menedżera sesji; gdy go brak (np. `pam_systemd` nie założył
-  sesji), `luna-session` i sam Selene wybierają katalog awaryjnie (`/run/user/<uid>`, dalej
-  prywatny `0700` pod `$TMPDIR`).
-- Wejście w trybie DRM (evdev) to kolejny krok — póki go nie ma, sesja jest „podglądowa”.
-- `selene` nie deklaruje zależności od pakietu `libluna`, bo linkuje toolkit statycznie
-  (Rust) — zależność nie jest potrzebna w runtime.
+- `Selene` is a Wayland compositor; the session entry starts on DRM/KMS (`SELENE_BACKEND=drm`).
+  When another session holds the DRM master, Selene **safely** falls back to nested output.
+- `XDG_RUNTIME_DIR` comes from the session manager; when it is missing (e.g. `pam_systemd` did not create
+  a session), `luna-session` and Selene itself choose a fallback directory (`/run/user/<uid>`, then a
+  private `0700` under `$TMPDIR`).
+- Input in DRM mode (evdev) is the next step — until it exists, the session is "preview".
+- `selene` does not declare a dependency on the `libluna` package because it links the toolkit statically
+  (Rust) — the dependency is not needed at runtime.
 
-## Metapakiet `luna-desktop`
+## The `luna-desktop` metapackage
 
-`de/luna-desktop/PAGBUILD.yaml` nie buduje źródeł — spina to, co musi być w systemie,
-żeby **beta** dała się zainstalować jedną komendą (`pag install luna-desktop`).
-Zależności są podzielone na dwie grupy:
+`de/luna-desktop/PAGBUILD.yaml` does not build sources — it ties together what must be in the system
+for the **beta** to be installable with one command (`pag install luna-desktop`).
+Dependencies are divided into two groups:
 
-1. **Pakiety Luny:** `libluna`, `selene`, `luna-shell`, `luna-settings`, `luna-files`,
+1. **Luna packages:** `libluna`, `selene`, `luna-shell`, `luna-settings`, `luna-files`,
    `luna-terminal`, `luna-greeter`.
-2. **Usługi systemowe** (interfejs tylko z nich korzysta — nie piszemy własnych demonów):
-   `networkmanager` + `wpa_supplicant` (sieć i VPN), `bluez` (Bluetooth),
-   `polkit` (autoryzacja zmian profili, drukowania i kolorów; agent `luna-polkit`),
-   `pipewire` + `wireplumber` (dźwięk), `upower` (bateria),
-   `power-profiles-daemon` (profile zasilania), `cups` (drukarki),
-   `colord` (profile kolorów ICC), `xdg-utils` (domyślne aplikacje: `xdg-mime`),
+2. **System services** (the interface only uses them — we do not write our own daemons):
+   `networkmanager` + `wpa_supplicant` (network and VPN), `bluez` (Bluetooth),
+   `polkit` (authorization for profile, printing and color changes; the `luna-polkit` agent),
+   `pipewire` + `wireplumber` (sound), `upower` (battery),
+   `power-profiles-daemon` (power profiles), `cups` (printers),
+   `colord` (ICC color profiles), `xdg-utils` (default applications: `xdg-mime`),
    `xdg-desktop-portal`
-   (przyszłe portale powiadomień/plików), `libxkbcommon` i `dejavu-ttf`.
+   (future notification/file portals), `libxkbcommon` and `dejavu-ttf`.
 
-Warstwa sieci w Ustawieniach (`luna::network`) nie linkuje żadnej biblioteki
-NetworkManagera — rozmawia z nim po D-Busie. Dlatego pakiet `luna-settings`
-wystarczy zainstalować obok `networkmanager`, a metapakiet nie musi nic kompilować.
+The network layer in Settings (`luna::network`) does not link any NetworkManager
+library — it talks to it over D-Bus. That is why installing the `luna-settings` package
+alongside `networkmanager` is enough, and the metapackage does not need to compile anything.
 
-Receptury `luna-shell`, `luna-settings`, `luna-greeter` i `selene` już są w repo; gdy dołączą
-`luna-files` i `luna-terminal`, metapakiet rozwiąże się w całości.
-Do tego czasu można go traktować jako **listę kontrolną zależności** dla bety.
+The `luna-shell`, `luna-settings`, `luna-greeter` and `selene` recipes are already in the repo; once
+`luna-files` and `luna-terminal` join them, the metapackage will resolve entirely.
+Until then it can be treated as a **dependency checklist** for the beta.
 
-Receptura `luna-shell` (`de/luna-shell/PAGBUILD.yaml`) instaluje także pomocniki
-z workspace'u `luna/`: **`bin/luna-accounts`** (konta i hasła z Ustawień) oraz
-**`bin/luna-eq`** + **`lib/luna/libluna-eq.so`** (korektor dźwięku). Bez nich
-Ustawienia pokazują komunikat o brakującym pomocniku — dlatego `luna-accounts`
-musi być w tym samym pakiecie co `luna-shell` (metapakiet zależy od obu).
-Wzorzec plików jest w `scripts/install.sh` (komponent `luna`).
+The `luna-shell` recipe (`de/luna-shell/PAGBUILD.yaml`) also installs helpers
+from the `luna/` workspace: **`bin/luna-accounts`** (accounts and passwords from Settings) and
+**`bin/luna-eq`** + **`lib/luna/libluna-eq.so`** (sound equalizer). Without them,
+Settings shows a missing-helper message — that is why `luna-accounts`
+must be in the same package as `luna-shell` (the metapackage depends on both).
+The file pattern is in `scripts/install.sh` (component `luna`).
 
-> Uwaga: `pkgver` receptur (`0.1.0`) odpowiada wersji `libluna/Cargo.toml`,
-> bo z niej `make-tarball.sh` bierze nazwę tarballa (`luna-${pkgver}.tar.gz`).
+> Note: the recipes' `pkgver` (`0.1.0`) corresponds to the version in `libluna/Cargo.toml`,
+> because `make-tarball.sh` takes the tarball name from it (`luna-${pkgver}.tar.gz`).

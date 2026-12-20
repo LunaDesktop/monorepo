@@ -1,61 +1,61 @@
 # xdg-desktop-portal-luna
 
-Natywny backend portali XDG dla środowiska **Luna** — bez GTK i bez GNOME.
-Proces zarejestrowany na sesyjnej magistrali jako
-`org.freedesktop.impl.portal.desktop.luna` obsługuje dziś:
+Native XDG portal backend for the **Luna** environment — without GTK and without GNOME.
+A process registered on the session bus as
+`org.freedesktop.impl.portal.desktop.luna` currently supports:
 
-| Interfejs | Metody | Stan |
+| Interface | Methods | State |
 | --- | --- | --- |
-| `FileChooser` | `OpenFile`, `SaveFile`, `SaveFiles` | okno na libLunie, filtry glob/MIME, podgląd |
-| `AppChooser` | `ChooseApplication`, `UpdateChoices` | natywne okno wyboru aplikacji |
-| `Access` | `AccessDialog` | natywne okno zgody Deny/Grant |
-| `Settings` | `Read`, `ReadAll`, `SettingChanged` | motyw, akcent, kontrast i ograniczenie animacji |
-| `Wallpaper` | `SetWallpaperURI` | zapis tapety do `wallpaper.conf` |
-| `Email` | `ComposeEmail` | uruchomienie `luna-email` z gotowym szkicem |
-| `Account` | `GetUserInformation` | zgoda użytkownika, login, nazwa i awatar |
-| `Lockdown` | właściwości | blokady sesji w pamięci |
-| `Inhibit` | `Inhibit`, `CreateMonitor` | uchwyt blokady przez `Request.Close` |
-| `Notification` | `AddNotification`, `RemoveNotification` | przekazanie do `org.freedesktop.Notifications` wraz z akcjami i ikonami |
-| `Print` | `PreparePrint`, `Print` | okno wyboru drukarki CUPS, token i zlecenie `lp` |
-| `DynamicLauncher` | `PrepareInstall`, `RequestInstallToken` | potwierdzenie instalacji skrótu przez okno zgody |
+| `FileChooser` | `OpenFile`, `SaveFile`, `SaveFiles` | libLuna window, glob/MIME filters, preview |
+| `AppChooser` | `ChooseApplication`, `UpdateChoices` | native application chooser window |
+| `Access` | `AccessDialog` | native Deny/Grant consent window |
+| `Settings` | `Read`, `ReadAll`, `SettingChanged` | theme, accent, contrast and reduced motion |
+| `Wallpaper` | `SetWallpaperURI` | saves the wallpaper to `wallpaper.conf` |
+| `Email` | `ComposeEmail` | launches `luna-email` with a ready draft |
+| `Account` | `GetUserInformation` | user consent, login, name and avatar |
+| `Lockdown` | properties | session lockdowns held in memory |
+| `Inhibit` | `Inhibit`, `CreateMonitor` | lock handle via `Request.Close` |
+| `Notification` | `AddNotification`, `RemoveNotification` | forwarding to `org.freedesktop.Notifications` with actions and icons |
+| `Print` | `PreparePrint`, `Print` | CUPS printer selection window, token and `lp` job |
+| `DynamicLauncher` | `PrepareInstall`, `RequestInstallToken` | shortcut install confirmation via a consent window |
 
-Pozostałe interfejsy spoza tej listy są celowo wyłączone w `luna-portals.conf`.
+All other interfaces not on this list are intentionally disabled in `luna-portals.conf`.
 
-## Dlaczego osobny backend
+## Why a separate backend
 
-Backend GTK (`xdg-desktop-portal-gtk`) linkuje `libgnome-desktop` (tapeta) i nie
-wstaje w systemie bez GNOME. Zamiast go łatać, Luna ma własny backend: okno
-wyboru pliku rysuje `libluna-platform` + `libluna-widgets`, a ustawienia czyta
-z tego samego `theme.conf`, którego używa powłoka i Ustawienia Luny.
+The GTK backend (`xdg-desktop-portal-gtk`) links `libgnome-desktop` (wallpaper) and does not
+start on a system without GNOME. Instead of patching it, Luna has its own backend: the file
+chooser window is drawn by `libluna-platform` + `libluna-widgets`, and settings are read
+from the same `theme.conf` that Luna's shell and Settings use.
 
-## Jak to działa
+## How it works
 
-- Okno powstaje **dopiero po żądaniu** — proces czeka na magistrali i nie trzyma
-  ukrytego okna w tle.
-- Dla każdego żądania eksportowany jest obiekt
-  `org.freedesktop.impl.portal.Request` pod ścieżką `handle`, więc frontend może
-  je anulować (`Close`); `Close` budzi pętlę GUI przez `WakeHandle` (bez
-  odpytywania co klatkę).
-- Wynik to lista URI `file://…` (kodowanie procentowe bajtów ścieżki).
-- `Settings` czyta `ThemeSettings::load()` i `AccessibilitySettings::load()` przy
-  każdym wywołaniu, a obserwator plików emituje `SettingChanged`, więc zmiana
-  motywu lub dostępności jest widoczna bez restartu portalu.
+- The window is created **only on request** — the process waits on the bus and does not keep a
+  hidden window in the background.
+- For each request, an `org.freedesktop.impl.portal.Request` object is exported
+  under the `handle` path, so the frontend can
+  cancel it (`Close`); `Close` wakes the GUI loop via `WakeHandle` (without
+  polling every frame).
+- The result is a list of `file://…` URIs (percent-encoded path bytes).
+- `Settings` reads `ThemeSettings::load()` and `AccessibilitySettings::load()` on
+  every call, and a file watcher emits `SettingChanged`, so a theme or accessibility change
+  is visible without restarting the portal.
 
-## Wybór backendu
+## Backend selection
 
-Pliki instalacyjne:
+Installed files:
 
-- `/usr/share/xdg-desktop-portal/portals/luna.portal` — deklaracja interfejsów,
-- `/usr/share/xdg-desktop-portal/luna-portals.conf` — wybór backendów w sesji,
+- `/usr/share/xdg-desktop-portal/portals/luna.portal` — interface declarations,
+- `/usr/share/xdg-desktop-portal/luna-portals.conf` — backend selection in the session,
 - `/usr/share/dbus-1/services/org.freedesktop.impl.portal.desktop.luna.service`,
 - `/usr/lib/systemd/user/xdg-desktop-portal-luna.service`.
 
-W `luna-portals.conf` jest `default=none`. To istotne: bez tego frontend po
-interfejsie nieobsługiwanym przez Lunę sięgałby do systemowego `default=gtk`
-i próbował uruchomić zepsuty backend GTK (kilkadziesiąt sekund oczekiwania przy
-każdym interfejsie). `none` kończy wybór natychmiast.
+`luna-portals.conf` has `default=none`. This matters: without it, for an interface not
+supported by Luna the frontend would fall back to the system `default=gtk`
+and try to launch the broken GTK backend (dozens of seconds of waiting for
+each interface). `none` makes the selection finish immediately.
 
-## Budowanie i testy
+## Building and testing
 
 ```sh
 cd apps/xdg-desktop-portal-luna
@@ -64,14 +64,14 @@ cargo test
 cargo clippy --all-targets
 ```
 
-Test dymny przez **frontend** (`xdg-desktop-portal`), który otwiera okno na 3 s
-i zamyka je przez `Request.Close`:
+A smoke test through the **frontend** (`xdg-desktop-portal`), which opens a window for 3 s
+and closes it via `Request.Close`:
 
 ```sh
 cargo run --example portal-smoke
 ```
 
-Bezpośredni test backendu (bez GUI, bez frontendu) — ustawienia:
+A direct backend test (no GUI, no frontend) — settings:
 
 ```sh
 busctl --user call org.freedesktop.impl.portal.desktop.luna \
@@ -80,20 +80,20 @@ busctl --user call org.freedesktop.impl.portal.desktop.luna \
   org.freedesktop.appearance color-scheme
 ```
 
-## Instalacja bez roota (test)
+## Installation without root (testing)
 
 ```sh
 ./scripts/install.sh --user --only portal --no-build
 systemctl --user restart xdg-desktop-portal.service
 ```
 
-`--user` instaluje jednostkę systemd w `~/.local/share/systemd/user` (to
-katalog, który systemd naprawdę przeszukuje) oraz plik aktywacji D-Bus w
+`--user` installs the systemd unit in `~/.local/share/systemd/user` (a
+directory that systemd actually searches) and the D-Bus activation file in
 `~/.local/share/dbus-1/services`.
 
-## Droga dalej
+## Roadmap
 
-Kolejne ulepszenia, które warto dodać:
+Further improvements worth adding:
 
-- osadzanie okna w oknie aplikacji (`xdg-foreign`, `parent_window`),
-- opcje zadania druku (liczba kopii, zakres stron) w oknie `Print`.
+- embedding the window in the application window (`xdg-foreign`, `parent_window`),
+- print job options (number of copies, page range) in the `Print` window.

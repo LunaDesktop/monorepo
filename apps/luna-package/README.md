@@ -1,166 +1,166 @@
 # luna-package
 
-Uniwersalny launcher paczek: uruchamia **deb, rpm, paczki Arch, AppImage, `.pag`**
-oraz **.exe/.msi przez Wine** na dowolnej dystrybucji Linuksa — bez instalowania
-ich w systemie.
+A universal package launcher: runs **deb, rpm, Arch packages, AppImage, `.pag`**
+and **.exe/.msi via Wine** on any Linux distribution — without installing
+them in the system.
 
-Paczka jest rozpakowywana do **prywatnego rootfs** (`~/.local/share/luna-package`),
-a program startuje w sandboxie [`bubblewrap`](https://github.com/containers/bubblewrap).
-Dzięki temu można pobrać plik `.deb` z Debiana, `.rpm` z Fedory albo `.pkg.tar.zst`
-z Archa i uruchomić go na PaganOS — bez `dpkg`, `rpm`, `pacmana` ani roota.
+The package is unpacked into a **private rootfs** (`~/.local/share/luna-package`),
+and the program starts in a [`bubblewrap`](https://github.com/containers/bubblewrap) sandbox.
+This lets you download a `.deb` from Debian, a `.rpm` from Fedora, or a `.pkg.tar.zst`
+from Arch and run it on PaganOS — without `dpkg`, `rpm`, `pacman`, or root.
 
 ```
-luna-package install program.deb     # rozpakuj do rejestru + launcher
-luna-package run program.AppImage    # uruchom bez instalowania
-luna-package run --installed program # uruchom z rejestru
+luna-package install program.deb     # unpack into the registry + launcher
+luna-package run program.AppImage    # run without installing
+luna-package run --installed program # run from the registry
 luna-package extract package.rpm -o ./root
 ```
 
-## Jak to działa
+## How it works
 
 ```
-plik .deb/.rpm/.pag/.pkg.tar.zst/.AppImage
+.deb/.rpm/.pag/.pkg.tar.zst/.AppImage file
         │
         ▼
-   ekstrakcja (bsdtar / tar / ar / --appimage-extract)
+   extraction (bsdtar / tar / ar / --appimage-extract)
         │
         ▼
- ~/.local/share/luna-package/<ID>/root   ← prywatny rootfs paczki
+ ~/.local/share/luna-package/<ID>/root   ← private rootfs of the package
         │
         ▼
-   bwrap: root paczki = /, system gospodarza = /run/host
+   bwrap: package root = /, host system = /run/host
 ```
 
-W sandboxie:
+Inside the sandbox:
 
-* zawartość paczki jest pod **swoimi oryginalnymi ścieżkami** (`/usr/bin/foo`,
-  `/usr/share/foo/...`) — montowana jako `/`,
-* biblioteki i narzędzia gospodarza są widoczne pod `/run/host/usr`, `/run/host/bin`,
-  a hostowy loader dynamiczny pod `/lib` i `/lib64`,
-* brakujące pliki i katalogi gospodarza z `/usr/lib`, `/usr/share` itd. (m.in.
-  `libsqlite3.so`, locale, `X11/xkb`) są dowiązywane pod **oryginalne** ścieżki —
-  część bibliotek ma w `DT_NEEDED` ścieżki bezwzględne, a `xkbcommon` szuka
-  sztywno `/usr/share/X11/xkb`,
-* jeśli hostowi brakuje jakiejś biblioteki, a masz zainstalowany runtime Flatpak
-  (GNOME/freedesktop), luna-package montuje go read-only i dopisuje do
-  `LD_LIBRARY_PATH` **po** katalogach gospodarza — host ma pierwszeństwo,
-  runtime uzupełnia tylko braki (np. `libavif.so.16`, `libenchant-2.so.2`).
-  Wyłączenie: `LUNA_PACKAGE_NO_FLATPAK_LIBS=1`,
-* sieć jest współdzielona (`--share-net`), chyba że podasz `--no-network`,
-* sesja graficzna działa przez te same `XDG_RUNTIME_DIR`, `WAYLAND_DISPLAY`
-  i `/tmp/.X11-unix`, więc aplikacje GUI po prostu startują.
+* the package contents are at **their original paths** (`/usr/bin/foo`,
+  `/usr/share/foo/...`) — mounted as `/`,
+* host libraries and tools are visible under `/run/host/usr`, `/run/host/bin`,
+  and the host dynamic loader under `/lib` and `/lib64`,
+* missing host files and directories from `/usr/lib`, `/usr/share` etc. (including
+  `libsqlite3.so`, locales, `X11/xkb`) are symlinked under **original** paths —
+  some libraries have absolute paths in `DT_NEEDED`, and `xkbcommon` looks
+  rigidly for `/usr/share/X11/xkb`,
+* if the host is missing some library and you have a Flatpak runtime installed
+  (GNOME/freedesktop), luna-package mounts it read-only and appends it to
+  `LD_LIBRARY_PATH` **after** the host directories — the host takes precedence,
+  the runtime only fills gaps (e.g. `libavif.so.16`, `libenchant-2.so.2`).
+  Disable with: `LUNA_PACKAGE_NO_FLATPAK_LIBS=1`,
+* the network is shared (`--share-net`) unless you pass `--no-network`,
+* the graphical session works through the same `XDG_RUNTIME_DIR`, `WAYLAND_DISPLAY`
+  and `/tmp/.X11-unix`, so GUI applications simply start.
 
-Nic nie jest instalowane do systemu gospodarza. Rejestr, rootfs paczek i cache
-można w każdej chwili usunąć.
+Nothing is installed into the host system. The registry, package rootfs and cache
+can be deleted at any time.
 
 ## GUI (`luna-package-gui`)
 
-Okno na libLunie (bez GTK) do zarządzania paczkami:
+A window on libLuna (no GTK) for managing packages:
 
 ```sh
 luna-package-gui
-luna-package-gui ~/Downloads/program.deb   # od razu instalator lub uruchomienie
+luna-package-gui ~/Downloads/program.deb   # installer or run right away
 ```
 
-**Klik w plik paczki** (deb, rpm, AppImage, `.pag`, Arch, `.exe`, `.msi`) otwiera „Paczki”:
+**Clicking a package file** (deb, rpm, AppImage, `.pag`, Arch, `.exe`, `.msi`) opens "Packages":
 
-* jeśli ta paczka jest już zainstalowana (to samo ID albo ten sam plik źródłowy)
-  — od razu ją **uruchamia**,
-* jeśli nie — pokazuje **instalator** z nazwą, wersją i formatem oraz przyciskami
-  **Zainstaluj i uruchom / Tylko zainstaluj / Anuluj** (Enter = zainstaluj i uruchom).
+* if the package is already installed (same ID or same source file)
+  — it **runs** it right away,
+* if not — it shows an **installer** with the name, version and format, and buttons
+  **Install and run / Install only / Cancel** (Enter = install and run).
 
-Instalator `--user` rejestruje też skojarzenia MIME (`xdg-mime default`), więc
-plik `.deb`/`.rpm`/`.AppImage`/`.pag`/`.pkg.tar.*` domyślnie otwiera Paczki.
+The `--user` installer also registers MIME associations (`xdg-mime default`), so a
+`.deb`/`.rpm`/`.AppImage`/`.pag`/`.pkg.tar.*` file opens Packages by default.
 
-* lista zainstalowanych paczek z przyciskami **Uruchom / Info / Usuń**,
-* **„Dodaj paczkę…”** otwiera wbudowany wybór pliku — pokazuje katalogi i pliki
-  w obsługiwanych formatach, a format każdego pliku jest **wykrywany automatycznie**
-  (magic + rozszerzenie), z podglądem „Wykryto: deb — nazwa wersja”,
-* pole ścieżki wykrywa format na bieżąco podczas wpisywania,
-* **przeciągnij i upuść** pliki na okno — obsługiwane paczki instalują się od razu,
-* w oknie instalatora jest checkbox **„Dodaj do menu aplikacji”** (domyślnie włączony),
-* pliki `.exe`/`.msi` są rozpoznawane i uruchamiane przez Wine (jeśli jest dostępne),
-* AppImage z wieloma programami działa od razu: GUI używa `AppRun` albo `Exec=`
-  z pliku `.desktop` (gdy trzeba wybrać inny program, użyj CLI z `--exec`),
-* jeśli program nie wystartuje, GUI pokazuje pierwszy wiersz błędu (np. brakującą
-  bibliotekę), a pełne wyjście zapisuje w `~/.cache/luna-package/gui-run.log`.
-* przełącznik **„Wszystkie pliki”** pokazuje też pliki o nieznanym formacie
-  (np. żeby sprawdzić, dlaczego nie zostały rozpoznane).
+* a list of installed packages with **Run / Info / Remove** buttons,
+* **"Add package…"** opens a built-in file chooser — it shows directories and files
+  in supported formats, and each file's format is **detected automatically**
+  (magic + extension), with a preview "Detected: deb — name version",
+* the path field detects the format as you type,
+* **drag and drop** files onto the window — supported packages install immediately,
+* the installer window has a **"Add to application menu"** checkbox (enabled by default),
+* `.exe`/`.msi` files are recognised and run via Wine (if available),
+* an AppImage with multiple programs works immediately: the GUI uses `AppRun` or `Exec=`
+  from the `.desktop` file (when you need to choose another program, use the CLI with `--exec`),
+* if a program fails to start, the GUI shows the first line of the error (e.g. a missing
+  library), and writes the full output to `~/.cache/luna-package/gui-run.log`.
+* the **"All files"** toggle also shows files of unknown format
+  (e.g. to check why they were not recognised).
 
-GUI korzysta z tych samych modułów co CLI (wspólna biblioteka `luna_package`),
-więc oba interfejsy mają identyczne zachowanie ekstrakcji, rejestru i sandboxa.
+The GUI uses the same modules as the CLI (the shared `luna_package` library),
+so both interfaces have identical extraction, registry and sandbox behaviour.
 
-## Wymagania
+## Requirements
 
-| Narzędzie | Rola | Wymagane |
+| Tool | Role | Required |
 | --- | --- | --- |
-| `bsdtar` (libarchive) | czyta deb/rpm/Arch/tar bez `dpkg-deb`/`rpm2cpio` | tak (albo `tar` + `ar` + `xz`/`zstd`) |
-| `bwrap` (bubblewrap) | sandbox | zalecane; bez niego jest fallback `--no-sandbox` |
-| `wine` lub Flatpak `org.winehq.Wine` | uruchamianie `.exe`/`.msi` | tylko dla Windows |
-| FUSE | montowanie AppImage w miejscu | opcjonalne; bez FUSE używane jest `APPIMAGE_EXTRACT_AND_RUN=1` |
+| `bsdtar` (libarchive) | reads deb/rpm/Arch/tar without `dpkg-deb`/`rpm2cpio` | yes (or `tar` + `ar` + `xz`/`zstd`) |
+| `bwrap` (bubblewrap) | sandbox | recommended; without it there is a `--no-sandbox` fallback |
+| `wine` or the Flatpak `org.winehq.Wine` | running `.exe`/`.msi` | Windows only |
+| FUSE | mounting AppImage in place | optional; without FUSE, `APPIMAGE_EXTRACT_AND_RUN=1` is used |
 
-`bsdtar` nie jest wymagany, jeśli w systemie są `tar`, `ar`, `xz`, `zstd` i `rpm2cpio`.
-`luna-package` wybiera pierwszy dostępny zestaw narzędzi.
+`bsdtar` is not required if the system has `tar`, `ar`, `xz`, `zstd` and `rpm2cpio`.
+`luna-package` picks the first available tool set.
 
-## Budowanie
+## Building
 
 ```sh
 cd apps/luna-package
 cargo build --release --locked
-# binarka: target/release/luna-package
+# binary: target/release/luna-package
 
 cd ../luna-package-gui
 cargo build --release --locked
-# binarka GUI: target/release/luna-package-gui
+# GUI binary: target/release/luna-package-gui
 ```
 
-Workspace nie ma **żadnych zależności z crates.io** — parsowanie JSON i argumentów
-jest wbudowane. Dzięki temu build działa w pełni offline (`cargo build --offline`).
+The workspace has **no crates.io dependencies** — JSON and argument parsing
+are built in. This makes the build fully offline (`cargo build --offline`).
 
-Instalacja user-level:
+User-level installation:
 
 ```sh
 ./scripts/install.sh --user --only package
 ```
 
-albo systemowo (receptura PaganOS `de/luna-package/PAGBUILD.yaml`).
+or system-wide (PaganOS recipe `de/luna-package/PAGBUILD.yaml`).
 
-## Komendy
+## Commands
 
-### `install <plik>... [--name NAZWA] [--force]`
+### `install <file>... [--name NAME] [--force]`
 
-Rozpakowuje paczkę do rejestru i tworzy launcher w `~/.local/bin`:
+Unpacks a package into the registry and creates a launcher in `~/.local/bin`:
 
 ```
-~/.local/share/luna-package/<ID>/root   — rozpakowana paczka
-~/.local/share/luna-package/<ID>/home   — prywatny HOME aplikacji
+~/.local/share/luna-package/<ID>/root   — unpacked package
+~/.local/share/luna-package/<ID>/home   — private HOME of the application
 ~/.local/share/luna-package/<ID>/package.info
-~/.local/bin/<nazwa>                    — skrypt uruchamiający `run --installed <ID>`
+~/.local/bin/<nazwa>                    — script that runs `run --installed <ID>`
 ```
 
 ```sh
 luna-package install hello_1.2_amd64.deb
 luna-package install app.rpm --name moja-aplikacja
-luna-package install app.pkg.tar.zst --force   # nadpisz istniejący wpis
+luna-package install app.pkg.tar.zst --force   # overwrite an existing entry
 ```
 
-`--name` nadaje własną nazwę (launcher i ID); bez niego nazwa i wersja pochodzą
-z metadanych paczki (`control`, `.PKGINFO`, `metadata.json`) albo z nazwy pliku.
+`--name` sets a custom name (launcher and ID); without it, the name and version come
+from the package metadata (`control`, `.PKGINFO`, `metadata.json`) or from the file name.
 
-Domyślnie instalacja tworzy też **wpis w menu aplikacji**
-(`~/.local/share/applications/luna-package-<ID>.desktop`). Wyłączysz go przez
-`--no-menu`; `remove` usuwa wpis razem z paczką.
+By default, installation also creates **an application menu entry**
+(`~/.local/share/applications/luna-package-<ID>.desktop`). You can disable it with
+`--no-menu`; `remove` deletes the entry together with the package.
 
-**AppImage z kilkoma programami.** Przy instalacji wybierany jest kanoniczny
-punkt wejścia obrazu: `AppRun`, a gdy go nie ma — `Exec=` z pliku `.desktop`
-w środku AppImage. Dopiero gdy to nie wystarcza (zwykłe archiwum z wieloma
-binarkami), trzeba wskazać program: `--exec /usr/bin/foo`. Nieudana instalacja
-nie zostawia po sobie połowicznego wpisu w rejestrze.
+**An AppImage with several programs.** On installation, the canonical entry point
+of the image is chosen: `AppRun`, and if it is missing — `Exec=` from the `.desktop`
+file inside the AppImage. Only when that is not enough (a regular archive with multiple
+binaries) do you need to specify the program: `--exec /usr/bin/foo`. A failed
+installation leaves no half-written registry entry behind.
 
-### `run <plik> [opcje] [-- argumenty]`
+### `run <file> [options] [-- arguments]`
 
-Uruchamia paczkę bez instalowania. Paczka jest rozpakowywana do
-`~/.cache/luna-package/` (cache jest odświeżany, gdy zmieni się plik źródłowy).
+Runs a package without installing. The package is unpacked into
+`~/.cache/luna-package/` (the cache is refreshed when the source file changes).
 
 ```sh
 luna-package run program.AppImage
@@ -168,24 +168,24 @@ luna-package run hello.deb -- --wersja
 luna-package run app.rpm --exec /opt/app/app
 ```
 
-AppImage jest uruchamiany bezpośrednio (jest samowystarczalny), bez sandboxa.
-Dla AppImage z kilkoma programami `--exec` rozpakowuje obraz i uruchamia
-wskazany program w sandboxie, np. `run app.AppImage --exec usr/bin/tool`.
+An AppImage is run directly (it is self-contained), without a sandbox.
+For an AppImage with several programs, `--exec` unpacks the image and runs
+the specified program in the sandbox, e.g. `run app.AppImage --exec usr/bin/tool`.
 
-Opcje:
+Options:
 
-| Opcja | Znaczenie |
+| Option | Meaning |
 | --- | --- |
-| `--installed <ID>` | uruchom paczkę z rejestru zamiast pliku |
-| `--exec ŚCIEŻKA` | wskaż program w paczce, gdy heurystyka nie trafi |
-| `--no-sandbox` | bez `bwrap` (paczka widzi system gospodarza) |
-| `--share-home` | udostępnij prawdziwy `$HOME` zamiast prywatnego |
-| `--no-network` | odetnij sieć |
-| `--extract-and-run` | AppImage: wymuś rozpakowanie zamiast FUSE |
+| `--installed <ID>` | run a package from the registry instead of a file |
+| `--exec PATH` | specify the program in the package when the heuristic misses |
+| `--no-sandbox` | without `bwrap` (the package sees the host system) |
+| `--share-home` | share the real `$HOME` instead of a private one |
+| `--no-network` | cut off the network |
+| `--extract-and-run` | AppImage: force extraction instead of FUSE |
 
-### `run --installed <ID> [-- argumenty]`
+### `run --installed <ID> [-- arguments]`
 
-Uruchamia paczkę z rejestru. To robią launchery z `~/.local/bin`:
+Runs a package from the registry. This is what the launchers in `~/.local/bin` do:
 
 ```sh
 luna-package run --installed hello-1.2 -- --wersja
@@ -193,42 +193,42 @@ luna-package run --installed hello-1.2 -- --wersja
 
 ### `list`
 
-Tabela zainstalowanych paczek: ID, nazwa, wersja, format, program.
+Table of installed packages: ID, name, version, format, program.
 
-### `info <ID|nazwa>`
+### `info <ID|name>`
 
-Szczegóły wpisu: format, źródło, program, launcher, rootfs.
+Entry details: format, source, program, launcher, rootfs.
 
-### `remove <ID|nazwa>...`
+### `remove <ID|name>...`
 
-Usuwa rootfs, prywatny HOME i launcher. Launcher jest kasowany **tylko** wtedy,
-gdy zawiera znacznik `luna-package: <ID>` — cudze pliki w `~/.local/bin` zostają.
+Removes the rootfs, private HOME and launcher. The launcher is deleted **only** if
+it contains the `luna-package: <ID>` marker — other people's files in `~/.local/bin` are left alone.
 
-### `extract <plik> [-o KATALOG]`
+### `extract <file> [-o DIRECTORY]`
 
-Tylko rozpakowuje zawartość paczki (bez launchera i uruchamiania). Domyślnie
-tworzy `<nazwa>-root` obok pliku.
+Only unpacks the package contents (no launcher, no running). By default it
+creates `<name>-root` next to the file.
 
 ```sh
 luna-package extract package.rpm -o ./root
 ```
 
-## Format `.pag`
+## `.pag` format
 
-Paczka PaganOS to `tar.xz` z `metadata.json` i `data.tar.xz`:
+A PaganOS package is a `tar.xz` with `metadata.json` and `data.tar.xz`:
 
 ```
 metadata.json   {"name": "...", "version": "...", "release": 1, "description": "..."}
-data.tar.xz     właściwe pliki paczki
+data.tar.xz     the actual package files
 ```
 
-`luna-package` czyta `metadata.json` (własny parser JSON, obsługa `\uXXXX`),
-a następnie rozpakowuje `data.tar.xz`.
+`luna-package` reads `metadata.json` (its own JSON parser with `\uXXXX` support),
+and then unpacks `data.tar.xz`.
 
 ## Windows `.exe` / `.msi` (Wine)
 
-Pliki PE są wykrywane po magic `MZ`/rozszerzeniu `.exe`, a instalatory po `.msi`.
-Nie ma tu rootfs do rozpakowania — luna-package tworzy **prywatny prefix Wine**:
+PE files are detected by the `MZ` magic/`.exe` extension, and installers by `.msi`.
+There is no rootfs to unpack here — luna-package creates a **private Wine prefix**:
 
 ```
 ~/.local/share/luna-package/<ID>/program.exe
@@ -236,72 +236,72 @@ Nie ma tu rootfs do rozpakowania — luna-package tworzy **prywatny prefix Wine*
 ```
 
 ```sh
-luna-package run setup.exe          # uruchom przez Wine (prefix w cache)
-luna-package install app.exe        # skopiuj + launcher + wpis w menu
-luna-package install program.msi    # msiexec /i w prywatnym prefixie
+luna-package run setup.exe          # run via Wine (prefix in the cache)
+luna-package install app.exe        # copy + launcher + menu entry
+luna-package install program.msi    # msiexec /i in a private prefix
 ```
 
-Wine jest wykrywany automatycznie: najpierw natywne `wine`/`wine64`, potem
-Flatpak `org.winehq.Wine`. Gdy go nie ma, komunikat mówi wprost, co zainstalować.
+Wine is detected automatically: first the native `wine`/`wine64`, then the
+Flatpak `org.winehq.Wine`. When it is not available, the message states plainly what to install.
 
-**Ograniczenia:** to nie jest sandbox `bwrap` — Wine potrzebuje szerokiego
-dostępu do hosta. Anty-cheat, sterowniki jądra i część DRM nie zadziałają.
-Instalatory zostawiają aplikację w `drive_c` prefixu; dla portable `.exe`
-launcher od razu uruchamia skopiowany plik.
+**Limitations:** this is not a `bwrap` sandbox — Wine needs broad access to the host.
+Anti-cheat, kernel drivers and some DRM will not work.
+Installers leave the application in the prefix's `drive_c`; for portable `.exe`
+files, the launcher runs the copied file right away.
 
-## Wpis w menu aplikacji
+## Application menu entry
 
-Każda instalacja domyślnie dodaje wpis `.desktop`:
+Every installation adds a `.desktop` entry by default:
 
 ```
 ~/.local/share/applications/luna-package-<ID>.desktop
 Exec=<launcher>   X-Luna-Package-Id=<ID>
 ```
 
-W GUI jest do tego checkbox **„Dodaj do menu aplikacji”** w oknie instalatora.
-Przy ponownej instalacji z `--no-menu` (albo odznaczonym checkboxem) stary wpis
-jest usuwany. `luna-package remove <ID>` kasuje wpis tylko wtedy, gdy zawiera
-nasz znacznik `X-Luna-Package-Id`.
+In the GUI there is also an **"Add to application menu"** checkbox in the installer window.
+When reinstalling with `--no-menu` (or with the checkbox unchecked), the old entry
+is removed. `luna-package remove <ID>` deletes the entry only if it contains
+our `X-Luna-Package-Id` marker.
 
-## Zmienne środowiskowe
+## Environment variables
 
-| Zmienna | Domyślnie | Znaczenie |
+| Variable | Default | Meaning |
 | --- | --- | --- |
-| `LUNA_PACKAGE_DIR` | `~/.local/share/luna-package` | rejestr zainstalowanych paczek |
-| `LUNA_PACKAGE_CACHE` | `~/.cache/luna-package` | cache paczek uruchamianych ad hoc |
-| `LUNA_PACKAGE_BSD_TAR` | — | ścieżka do `bsdtar` |
-| `LUNA_PACKAGE_BIN` | — | ścieżka do binarki CLI używanej przez launchery i GUI |
-| `LUNA_PACKAGE_ALLOW_ROOT` | — | pozwól uruchamiać paczki jako root (domyślnie zabronione) |
-| `LUNA_PACKAGE_NO_FLATPAK_LIBS` | — | nie używaj bibliotek z runtime'ów Flatpak jako uzupełnienia braków |
+| `LUNA_PACKAGE_DIR` | `~/.local/share/luna-package` | registry of installed packages |
+| `LUNA_PACKAGE_CACHE` | `~/.cache/luna-package` | cache for packages run ad hoc |
+| `LUNA_PACKAGE_BSD_TAR` | — | path to `bsdtar` |
+| `LUNA_PACKAGE_BIN` | — | path to the CLI binary used by launchers and the GUI |
+| `LUNA_PACKAGE_ALLOW_ROOT` | — | allow running packages as root (disabled by default) |
+| `LUNA_PACKAGE_NO_FLATPAK_LIBS` | — | do not use libraries from Flatpak runtimes to fill gaps |
 
-## Ograniczenia
+## Limitations
 
-* **To nie jest pełny rootfs dystrybucji.** Paczka widzi biblioteki gospodarza
-  pod `/run/host/...` oraz pod oryginalnymi ścieżkami (`/usr/lib`, `/usr/share`).
-  Program linkowany z biblioteką, której nie ma **ani w paczce, ani w systemie**,
-  nie wystartuje — wtedy trzeba doinstalować bibliotekę w systemie albo użyć
-  wersji AppImage (AppImage zwykle wiezie własne biblioteki).
-* Programy wymagające **usług systemowych** (systemd, D-Bus systemowy, polkit)
-  mogą nie działać w sandboxie. Sesja użytkownika (Wayland, X11, D-Bus, PipeWire)
-  jest udostępniana.
-* Uzupełnianie bibliotek z runtime'ów Flatpak pomaga przy pojedynczych brakach,
-  ale **mieszanie** hostowego stosu graficznego (np. webkit) z bibliotekami runtime
-  może nie wystarczyć — wtedy użyj wersji AppImage albo doinstaluj brakujące
-  biblioteki systemowo.
-* AppImage działa poza sandboxem — jest samowystarczalny i sam zarządza swoim
-  rootfs. Przy braku FUSE jest rozpakowywany do katalogu tymczasowego.
-* **RPM** jest czytany przez `bsdtar`; bez niego potrzebne są `rpm2cpio` i `cpio`.
-* Nie uruchamiaj jako root. Jeśli naprawdę musisz: `LUNA_PACKAGE_ALLOW_ROOT=1`.
+* **This is not a full distribution rootfs.** The package sees the host libraries
+  under `/run/host/...` and under their original paths (`/usr/lib`, `/usr/share`).
+  A program linked against a library that is missing **both in the package and in the system**
+  will not start — you then need to install the library in the system or use
+  an AppImage version (AppImages usually bundle their own libraries).
+* Programs requiring **system services** (systemd, system D-Bus, polkit)
+  may not work in the sandbox. The user session (Wayland, X11, D-Bus, PipeWire)
+  is shared.
+* Filling in libraries from Flatpak runtimes helps with individual gaps,
+  but **mixing** the host graphics stack (e.g. webkit) with runtime libraries
+  may not be enough — in that case, use an AppImage version or install the missing
+  libraries system-wide.
+* AppImage runs outside the sandbox — it is self-contained and manages its own
+  rootfs. When FUSE is unavailable, it is unpacked into a temporary directory.
+* **RPM** is read via `bsdtar`; without it, `rpm2cpio` and `cpio` are needed.
+* Do not run as root. If you really must: `LUNA_PACKAGE_ALLOW_ROOT=1`.
 
-## Dodanie nowego formatu
+## Adding a new format
 
-1. Dopisz wariant do `Format` w `src/format.rs` i rozpoznawanie w `detect_from`.
-2. W `src/extract.rs` dodaj gałąź w `extract_to` (najczęściej wystarczy
-   `extract_raw`, które obsługuje wszystko, co czyta `bsdtar`).
-3. Jeśli format ma metadane, dopisz parser w `src/metadata.rs`.
-4. Dodaj testy jednostkowe rozpoznawania i parsowania (bez systemu plików).
+1. Add a variant to `Format` in `src/format.rs` and recognition in `detect_from`.
+2. In `src/extract.rs`, add a branch in `extract_to` (most often `extract_raw`
+   is enough, which handles everything `bsdtar` can read).
+3. If the format has metadata, add a parser in `src/metadata.rs`.
+4. Add unit tests for recognition and parsing (without a filesystem).
 
-## Testy
+## Tests
 
 ```sh
 cargo test --locked

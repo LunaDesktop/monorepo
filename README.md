@@ -2,13 +2,11 @@
 
 **English** — A lightweight, pure-Rust GUI toolkit: a from-scratch alternative to **GTK4 + libadwaita**, built for the **Luna** desktop.
 
-**Polski** — Lekki zestaw narzędzi GUI w czystym **Rust**: alternatywa od zera dla **GTK4 + libadwaita**, tworzona dla środowiska **Luna**.
+![Settings — light](docs/images/settings-light.png)
 
-![Ustawienia — jasny](docs/images/settings-light.png)
-
-> Status: **M0 działające** — fundament, rysowanie, okno Wayland oraz **wielojęzyczność
-> i przełączanie wyglądu** (tryb jasny/ciemny/auto, kolory akcentu, metryki kontrolek).
-> Repozytorium: <https://github.com/LunaDesktop/libLuna>.
+> Status: **M0 working** — foundation, drawing, Wayland window, plus **multilingual support
+> and appearance switching** (light/dark/auto mode, accent colors, control metrics).
+> Repository: <https://github.com/LunaDesktop/libLuna>.
 
 ## Why libLuna exists
 
@@ -33,194 +31,171 @@ idioms* without the GTK/Qt bloat.
 In short: libLuna is a deliberately small toolkit that gives Luna a fast, memory-safe, cohesive
 UI layer it fully controls — written in the language we already build the rest of the system in.
 
-## Dlaczego powstała libLuna
+## Naming
 
-libLuna powstała, bo zbudowanie pulpitu tak, jak chcemy — małego, szybkiego, bezpiecznego
-pamięciowo i spójnego — jest niewygodne przy dostępnych obecnie opcjach.
+Following GTK / GNOME / Mutter (and Qt / KDE / KWin), we separate three layers:
 
-- **GTK4 + libadwaita jest możne, ale ciężkie.** Wciąga runtime GObject/glib, duże drzewo
-zależności w C i ręczne liczenie referencji. Dla lekkiego pulpitu to więcej maszynerii, niż trzeba.
-- **Alternatywy nie pasują lepiej.** Wiązania do Qt są ogromne; większość natywnych dla Rusta
-toolkitów (egui, iced, …) jest nastawiona na render/immediate-mode i nie odwzorowuje „chrome”
-pulpitu — pasków tytułu z CSD, pasków bocznych, okruszków ścieżki, zakładek, popoverów — tak jak
-robi to libadwaita.
-- **Chcemy jeden stos, w czystym Rust.** Bez GObject, bez glib, bez GTK: sam Rust, graf sceny
-i backend CPU/Wayland, z przewidywalną wydajnością i małym rozmiarem binarki.
-- **Chcemy wymienny wygląd.** Wygląd opisują tokeny — kolory *oraz* geometria kontrolek — więc
-motyw (a w przyszłości instalowany plik stylu) może zmienić UI bez dotykania kodu widgetów.
-- **Budujemy pulpit, nie tylko demo widgetów.** libLuna to fundament UI środowiska **Luna**
-(kompozytor Wayland **Selene**), odtwarzający *wygląd i idiomy* GTK4/libadwaita — bez balastu GTK/Qt.
-
-Krótko: libLuna to celowo mały toolkit, który daje Lunie szybką, bezpieczną pamięciowo i spójną
-warstwę UI, w pełni przez nas kontrolowaną — napisaną w języku, w którym budujemy resztę systemu.
-
-## Nazewnictwo
-
-Wzorem GTK / GNOME / Mutter (i Qt / KDE / KWin) rozdzielamy trzy warstwy:
-
-| Warstwa | Odpowiednik GNOME | Odpowiednik KDE | Nasza nazwa |
+| Layer | GNOME equivalent | KDE equivalent | Our name |
 |---|---|---|---|
-| Toolkit (biblioteka) | GTK | Qt | **libLuna** |
-| Środowisko / powłoka | GNOME | KDE Plasma | **Luna** |
-| Kompozytor Wayland | Mutter | KWin | **Selene** |
+| Toolkit (library) | GTK | Qt | **libLuna** |
+| Environment / shell | GNOME | KDE Plasma | **Luna** |
+| Wayland compositor | Mutter | KWin | **Selene** |
 
-To repozytorium to **libLuna** (toolkit). Środowisko **Luna** (powłoka, panele, aplikacje)
-i kompozytor **Selene** buduje się na nim.
+This repository is **libLuna** (the toolkit). The **Luna** environment (shell, panels, applications)
+and the **Selene** compositor are built on top of it.
 
-## Decyzje projektowe
+## Design decisions
 
-- **Język: czysty Rust** — bez GObject/glib i bez GTK/Qt. Stąd lekkość i bezpieczeństwo
-  pamięci; integracja z powłoką odbywa się przez standardowy Wayland (`xdg-shell`,
-  a dla paneli `wlr-layer-shell`).
-- **Rysowanie: własny stos** — graf sceny + backend CPU (tiny-skia) i opcjonalny GPU (EGL/GLES2); tekst przez `luna-text` (harfrust) + FreeType/fontdue. Bez Cairo/Pango.
-- **Wielojęzyczność: własna, bez gettext** — kluczem jest angielski napis, więc brak
-  tłumaczenia degraduje się łagodnie do angielskiego. **Każdy język to osobny plik**
-  `i18n/<kod>.lang`; wbudowane: **pl, en, de**, a kolejne można dołożyć w runtime bez
-  rekompilacji (katalogi `~/.config/luna/i18n`, `~/.local/share/luna/i18n`, `/usr/share/luna/i18n`).
-- **Kompozytor docelowy: Selene** (Wayland) — jako zwykły klient `xdg-shell`/`wlr-layer-shell`.
+- **Language: pure Rust** — no GObject/glib and no GTK/Qt. Hence the lightweight nature and
+  memory safety; integration with the shell happens through standard Wayland (`xdg-shell`,
+  and `wlr-layer-shell` for panels).
+- **Drawing: our own stack** — scene graph + CPU backend (tiny-skia) and optional GPU backend (EGL/GLES2); text via `luna-text` (harfrust) + FreeType/fontdue. No Cairo/Pango.
+- **Multilingual support: our own, without gettext** — the key is the English string, so a missing
+  translation gracefully degrades to English. **Each language is a separate file**
+  `i18n/<code>.lang`; built in: **pl, en, de**, and more can be added at runtime without
+  recompilation (directories `~/.config/luna/i18n`, `~/.local/share/luna/i18n`, `/usr/share/luna/i18n`).
+- **Target compositor: Selene** (Wayland) — as a regular `xdg-shell`/`wlr-layer-shell` client.
 
-## Struktura repozytorium
+## Repository structure
 
-To **meta-repozytorium**: każdy pakiet jest osobnym workspace'em Cargo (własny
-`Cargo.lock`), więc można go wydać i aktualizować niezależnie (GitHub / pakiet OS).
+This is a **meta-repository**: each package is a separate Cargo workspace (its own
+`Cargo.lock`), so it can be released and updated independently (GitHub / OS package).
 
 ```
-luna/                        # meta-repozytorium (dev + integracja)
-  libluna/                   # TOOLKIT — [workspace], osobny pakiet/repo
+luna/                        # meta-repository (dev + integration)
+  libluna/                   # TOOLKIT — [workspace], separate package/repo
     crates/
-      libluna/               # fasada: jedno wejście (core + render + platform + widgets) + prelude
-      libluna-core/          # geometria, kolor, skala, zdarzenia, motyw (primitives/theme/system)
-      libluna-i18n/          # czysty, instancyjny silnik i18n (Language, Locale, Catalog, Translations, I18n)
-      libluna-render/        # graf sceny + backend CPU/GPU (FreeType/fontdue, EGL/GLES2)
-      libluna-services/      # usługi systemowe: accounts, os, printers, trusted (poza fasadą UI)
-      libluna-platform/      # Wayland: xdg-shell (CSD), wl_shm, wejście, pętla zdarzeń, motyw w Frame
-      libluna-widgets/       # widgety: ViewSwitcher, NavList, Menu, Button, Switch, Slider, DropDown, HeaderBar, TabBar/TabView, BottomSheet, Pager, PathBar, SearchEntry, ItemView, ScrollView, Stepper, CheckButton, RadioGroup, Card, ActionRow
-    templates/minimal-app/   # szablon startowy aplikacji
-    tools/libluna-new.sh     # scaffolder: generuje gotowy projekt aplikacji
-  luna-i18n/                 # polityka Luny + LunaI18n i shim zgodności (locale.conf, katalogi, tr/set_locale)
-  luna-region/               # region i kalendarz Luny (DateFormat, nazwy miesięcy/dni)
-  luna/                      # POWŁOKA — [workspace]: panel, launcher, OSD, powiadomienia, keyring/polkit
-  selene/                    # KOMPOZYTOR — [workspace]: Wayland na Smithayu 0.7 (DRM/KMS+GBM+EGL, winit)
-  luna-greeter/              # LOGOWANIE — [workspace]: ekran logowania (frontend greetd)
-  apps/                      # APLIKACJE — każda osobny [workspace]
-    luna-demo/               # dokumentacja widgetów (żywe przykłady, kod, warianty HeaderBar)
-    luna-files/              # menedżer plików Luna Files
-    luna-media/              # przeglądarka obrazów i filmów (ffmpeg)
-    luna-editor/             # edytor tekstu i kodu z podświetlaniem składni
-    luna-clock/              # czas: zegar, minutnik, stoper, strefy i prywatny kalendarz
-    luna-calculator/         # kalkulator standardowy i naukowy
-    luna-settings/          # centrum ustawień środowiska i systemu
-    luna-store/              # sklep: pacman/pag/apt/dnf/emerge/Flatpak + aktualizacje
-    luna-welcome/            # powitanie, nowości i skrót do instalatora (live ISO)
-    luna-installer/          # kreator instalacji systemu z obrazu live
-    luna-iso/                # kreator własnej dystrybucji / live ISO z instalatorem
-    luna-terminal/           # terminal: PTY + VT100/xterm, font monospace, kolory ANSI
-  de/                        # integracja sesji (wspólna dla pakietów)
-    README.md                # opis środowiska, Selene i nazewnictwo
-    greetd/                  # przykładowa konfiguracja greetd dla Luny
-    session/                 # launcher sesji, wpisy .desktop, portale XDG
-  docs/                      # architektura, roadmap, zrzuty ekranu
-  web/luna.paganlinux.eu/    # strona projektu + dokumentacja deweloperska (PL)
-  examples/                  # przykładowe motywy i tłumaczenia
-  packaging/                 # receptury PaganOS
-  scripts/install.sh         # instalator całego środowiska / pojedynczego pakietu
-  Makefile                   # wspólne build/test/install
+      libluna/               # facade: single entry point (core + render + platform + widgets) + prelude
+      libluna-core/          # geometry, color, scale, events, theme (primitives/theme/system)
+      libluna-i18n/          # pure, instance-based i18n engine (Language, Locale, Catalog, Translations, I18n)
+      libluna-render/        # scene graph + CPU/GPU backend (FreeType/fontdue, EGL/GLES2)
+      libluna-services/      # system services: accounts, os, printers, trusted (outside the UI facade)
+      libluna-platform/      # Wayland: xdg-shell (CSD), wl_shm, input, event loop, theme in Frame
+      libluna-widgets/       # widgets: ViewSwitcher, NavList, Menu, Button, Switch, Slider, DropDown, HeaderBar, TabBar/TabView, BottomSheet, Pager, PathBar, SearchEntry, ItemView, ScrollView, Stepper, CheckButton, RadioGroup, Card, ActionRow
+    templates/minimal-app/   # starter app template
+    tools/libluna-new.sh     # scaffolder: generates a ready-to-use app project
+  luna-i18n/                 # Luna policy + LunaI18n and compatibility shim (locale.conf, catalogs, tr/set_locale)
+  luna-region/               # Luna region and calendar (DateFormat, month/day names)
+  luna/                      # SHELL — [workspace]: panel, launcher, OSD, notifications, keyring/polkit
+  selene/                    # COMPOSITOR — [workspace]: Wayland on Smithay 0.7 (DRM/KMS+GBM+EGL, winit)
+  luna-greeter/              # LOGIN — [workspace]: login screen (greetd frontend)
+  apps/                      # APPLICATIONS — each a separate [workspace]
+    luna-demo/               # widget documentation (live examples, code, HeaderBar variants)
+    luna-files/              # Luna Files file manager
+    luna-media/              # image and video viewer (ffmpeg)
+    luna-editor/             # text and code editor with syntax highlighting
+    luna-clock/              # time: clock, timer, stopwatch, time zones and private calendar
+    luna-calculator/         # standard and scientific calculator
+    luna-settings/          # environment and system settings center
+    luna-store/              # store: pacman/pag/apt/dnf/emerge/Flatpak + updates
+    luna-welcome/            # welcome, what's new and shortcut to installer (live ISO)
+    luna-installer/          # system installation wizard from a live image
+    luna-iso/                # custom distribution / live ISO builder with installer
+    luna-terminal/           # terminal: PTY + VT100/xterm, monospace font, ANSI colors
+  de/                        # session integration (shared across packages)
+    README.md                # description of the environment, Selene and naming
+    greetd/                  # sample greetd configuration for Luna
+    session/                 # session launcher, .desktop entries, XDG portals
+  docs/                      # architecture, roadmap, screenshots
+  web/luna.paganlinux.eu/    # project site + developer documentation (PL)
+  examples/                  # sample themes and translations
+  packaging/                 # PaganOS recipes
+  scripts/install.sh         # installer for the whole environment / a single package
+  Makefile                   # shared build/test/install
 ```
 
-Mapowanie pojęć GTK/GDK/Gsk/libadwaita → libLuna: [`docs/architecture.md`](docs/architecture.md).
-Plan dalszej pracy: [`docs/roadmap.md`](docs/roadmap.md).
-Czas i kalendarz: [`docs/clock.md`](docs/clock.md).
-Kalkulator: [`docs/calculator.md`](docs/calculator.md).
-Centrum ustawień: [`docs/settings.md`](docs/settings.md).
-Sklep z oprogramowaniem: [`docs/store.md`](docs/store.md).
-Powitanie i instalacja: [`docs/welcome.md`](docs/welcome.md), [`docs/installer.md`](docs/installer.md).
-Wtyczki Edytora i dokumentacja dla twórców: [`docs/plugins.md`](docs/plugins.md).
-Zestaw ikon: [`docs/icons.md`](docs/icons.md).
-Menedżer logowania: [`docs/greeter.md`](docs/greeter.md).
-Osobne repozytoria i aktualizacja pojedynczych pakietów: [`docs/repositories.md`](docs/repositories.md).
-Gry, Steam Flatpak, uprawnienia `uinput` i portal XDG: [`docs/steam.md`](docs/steam.md).
+Mapping GTK/GDK/Gsk/libadwaita concepts → libLuna: [`docs/architecture.md`](docs/architecture.md).
+Further work plan: [`docs/roadmap.md`](docs/roadmap.md).
+Time and calendar: [`docs/clock.md`](docs/clock.md).
+Calculator: [`docs/calculator.md`](docs/calculator.md).
+Settings center: [`docs/settings.md`](docs/settings.md).
+Software store: [`docs/store.md`](docs/store.md).
+Welcome and installation: [`docs/welcome.md`](docs/welcome.md), [`docs/installer.md`](docs/installer.md).
+Editor plugins and documentation for creators: [`docs/plugins.md`](docs/plugins.md).
+Icon set: [`docs/icons.md`](docs/icons.md).
+Login manager: [`docs/greeter.md`](docs/greeter.md).
+Separate repositories and updating individual packages: [`docs/repositories.md`](docs/repositories.md).
+Games, Steam Flatpak, `uinput` permissions and XDG portal: [`docs/steam.md`](docs/steam.md).
 
-Przykładowe motywy środowiska (Nord, Paper, RedLuna): [`examples/luna/themes/README.md`](examples/luna/themes/README.md).
+Sample environment themes (Nord, Paper, RedLuna): [`examples/luna/themes/README.md`](examples/luna/themes/README.md).
 
-Dokumentacja dla deweloperów: <https://luna.paganlinux.eu/docs/> — szybki start,
-[koncepcje](https://luna.paganlinux.eu/docs/concepts.html),
-[biblioteka 77 widgetów](https://luna.paganlinux.eu/docs/widgets.html),
-[motywy](https://luna.paganlinux.eu/docs/theming.html) i
-[indeks API](https://luna.paganlinux.eu/docs/api.html).
-Wersja angielska: <https://luna.paganlinux.eu/en/docs/>.
-Podglądy widgetów i indeks API generują się z kodu: `make web-assets`; pełne
+Developer documentation: <https://luna.paganlinux.eu/docs/> — quick start,
+[concepts](https://luna.paganlinux.eu/docs/concepts.html),
+[77-widget library](https://luna.paganlinux.eu/docs/widgets.html),
+[themes](https://luna.paganlinux.eu/docs/theming.html) and
+[API index](https://luna.paganlinux.eu/docs/api.html).
+English version: <https://luna.paganlinux.eu/en/docs/>.
+Widget previews and the API index are generated from code: `make web-assets`; full
 rustdoc: `make web-api`.
 
-## Budowanie i uruchamianie
+## Building and running
 
-Wymagany stabilny toolchain Rust. Jeśli go brak:
+Stable Rust toolchain required. If you don't have one:
 
 ```bash
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 ```
 
 ```bash
-# bez zależności od make (działa wszędzie):
-./scripts/workspaces.sh build    # wszystkie pakiety
-./scripts/workspaces.sh test     # testy (bez doctestów)
-./scripts/workspaces.sh check    # szybka weryfikacja typów
-./scripts/workspaces.sh test-doc # doctesty (wymaga rustdoc w PATH)
-./scripts/workspaces.sh smoke    # test dymny sesji (zagnieżdżony Selene)
-./scripts/workspaces.sh lock     # odśwież Cargo.lock po zmianie wersji
+# no make dependency (works everywhere):
+./scripts/workspaces.sh build    # all packages
+./scripts/workspaces.sh test     # tests (without doctests)
+./scripts/workspaces.sh check    # quick type check
+./scripts/workspaces.sh test-doc # doctests (requires rustdoc in PATH)
+./scripts/workspaces.sh smoke    # session smoke test (nested Selene)
+./scripts/workspaces.sh lock     # refresh Cargo.lock after a version change
 
-# albo, jeśli masz sprawne make:
+# or, if you have a working make:
 make build
 make test
-make smoke      # test dymny sesji (zagnieżdżony Selene)
+make smoke      # session smoke test (nested Selene)
 make check
 
-# pojedynczy pakiet — tak samo jak w osobnym repozytorium:
+# single package — same as in its separate repository:
 cd libluna && cargo build
 cd apps/luna-terminal && cargo build
 ```
 
-`test` celowo pomija doctesty: część toolchainów (np. systemowy `rustc` na PaganOS)
-nie zawiera `rustdoc`. Doctesty uruchomisz przez `test-doc` — najlepiej z toolchainem
-rustup, który ma `rustdoc` w `~/.cargo/bin`.
+`test` deliberately skips doctests: some toolchains (e.g. the system `rustc` on PaganOS)
+don't include `rustdoc`. Run doctests with `test-doc` — preferably with a rustup toolchain that has `rustdoc` in `~/.cargo/bin`.
 
-`smoke` uruchamia **pełny przepływ sesji** na zagnieżdżonym Selene (panel, okna,
-klawiatura, schowek między klientami, ekran blokady) — szczegóły i wymagania:
+`smoke` runs a **full session flow** on nested Selene (panel, windows, keyboard,
+clipboard between clients, lock screen) — details and requirements:
 [`docs/testing.md`](docs/testing.md).
 
-Pomiar rasteryzacji (baseline CPU pod decyzję o backendzie GPU):
+Rasterization benchmark (CPU baseline to decide on the GPU backend):
 
 ```bash
 cargo run --release --manifest-path libluna/Cargo.toml \
     -p libluna-render --example render_bench
 ```
 
-Wyniki, kryteria GPU i zasady stabilności API: [`docs/rendering.md`](docs/rendering.md),
+Results, GPU criteria and API stability rules: [`docs/rendering.md`](docs/rendering.md),
 [`docs/api-stability.md`](docs/api-stability.md).
 
-Jeśli `make` w ogóle nie startuje (`libguile-3.0.so.1: cannot open shared object file`),
-to problem systemowego pakietu `make`, nie projektu: użyj `./scripts/workspaces.sh`
-albo doinstaluj zależność: `sudo pag install guile`.
+If `make` doesn't start at all (`libguile-3.0.so.1: cannot open shared object file`),
+it's a problem with the system `make` package, not the project: use `./scripts/workspaces.sh`
+or install the dependency: `sudo pag install guile`.
 
-Oba warianty używają wspólnego `target/` (dzięki temu `scripts/install.sh` widzi
-wszystkie binarki). Wspólny katalog wymusza `.cargo/config.toml` w katalogu
-głównym, więc także bezpośrednie `cargo build`/`cargo test` uruchomione w
-podkatalogu pakietu trafia do tego samego `target/` (nadpisać można przez
-`CARGO_TARGET_DIR`, np. `CARGO_TARGET_DIR=/tmp/t cargo build`).
+Both variants use a shared `target/` (so `scripts/install.sh` sees all binaries). The shared
+directory requires `.cargo/config.toml` in the root directory, so direct `cargo build`/`cargo test`
+run in a package subdirectory also goes to the same `target/` (can be overridden via
+`CARGO_TARGET_DIR`, e.g. `CARGO_TARGET_DIR=/tmp/t cargo build`).
 
-Profil `dev` ma `debug = "line-tables-only"` — backtrace'y zachowują numery linii,
-a artefakty są znacznie mniejsze i szybsze do zapisania niż z pełnym debuginfo.
+The `dev` profile has `debug = "line-tables-only"` — backtraces keep line numbers,
+while artifacts are much smaller and faster to save than with full debuginfo.
 
-Okno dokumentacji widgetów (wymaga kompozytora Wayland, np. Selene):
+Widget documentation window (requires a Wayland compositor, e.g. Selene):
 
 ```bash
 cargo run --manifest-path apps/luna-demo/Cargo.toml
 ```
 
-To okno pokazuje wyłącznie stronę „Widgety”: listę komponentów, działające przykłady,
-gotowy kod i noty „jak użyć”. Demo Ustawień pozostało jedynie jako narzędzia
-developerskie (`render`, `simulate`, `layout`) — nie jest już interfejsem aplikacji.
+This window shows only the "Widgets" page: a list of components, working examples,
+ready-to-use code and "how to use" notes. The Settings demo remains only as developer
+tools (`render`, `simulate`, `layout`) — it is no longer an application UI.
 
-Podgląd bez kompozytora — render do PNG (język, motyw i akcent do wyboru):
+Preview without a compositor — render to PNG (language, theme and accent selectable):
 
 ```bash
 cargo run --manifest-path apps/luna-demo/Cargo.toml --bin render -- --lang pl docs/images/settings-light.png
@@ -228,165 +203,165 @@ cargo run --manifest-path apps/luna-demo/Cargo.toml --bin render -- --no-sidebar
 cargo run --manifest-path apps/luna-demo/Cargo.toml --bin render -- --dark --accent purple --lang de docs/images/settings-de-dark.png
 ```
 
-### Demo interaktywne bez kompozytora (headless)
+### Interactive demo without a compositor (headless)
 
-Logika interakcji jest niezależna od Waylanda (bierze zdarzenia + ustawienia), więc da się
-ją uruchomić bez okna. „Driver” przepuszcza **prawdziwe zdarzenia** (klik w segment motywu,
-w kropkę akcentu, w pozycję nawigacji, w przełącznik widoku, w ikonę `◧`, przeciąganie
-krawędzi) przez tę samą funkcję `handle_events` i renderuje klatki:
+Interaction logic is independent of Wayland (it takes events + settings), so it can be
+run without a window. The "driver" passes **real events** (clicking a theme segment,
+an accent dot, a navigation item, the view switcher, the `◧` icon, edge dragging) through
+the same `handle_events` function and renders frames:
 
 ```bash
 cargo run --manifest-path apps/luna-demo/Cargo.toml --bin simulate            # → docs/images/demo-step-*.png + demo-montage.png
-cargo test --manifest-path apps/luna-demo/Cargo.toml --test interaction       # te same interakcje jako asercje
+cargo test --manifest-path apps/luna-demo/Cargo.toml --test interaction       # the same interactions as assertions
 ```
 
-![Sekwencja interakcji](docs/images/demo-montage.png)
+![Interaction sequence](docs/images/demo-montage.png)
 
-## Instalacja środowiska na PC (testowo / na stałe)
+## Installing the environment on a PC (test / permanent)
 
-`scripts/install.sh` buduje binarki w trybie release i instaluje **środowisko Luna**
-(kompozytor `selene`, powłoka `luna-shell`, sesja `luna-session`, tłumaczenia, motywy,
-wpis sesji Wayland, **ikonę sesji** oraz ekran logowania `luna-greeter`).
-Demo/galeria widgetów (`luna-demo`, `luna-gallery`, `luna-showcase`) to narzędzie dla
-deweloperów — **nie** jest instalowane domyślnie; włącza je `--with-demo`.
+`scripts/install.sh` builds binaries in release mode and installs the **Luna environment**
+(compositor `selene`, shell `luna-shell`, session `luna-session`, translations, themes,
+Wayland session entry, **session icon** and login screen `luna-greeter`).
+The widget demo/gallery (`luna-demo`, `luna-gallery`, `luna-showcase`) is a developer
+tool — it is **not** installed by default; `--with-demo` enables it.
 
 ```bash
-# instalacja bez roota — np. sam sklep w ~/.local
+# install without root — e.g. just the store in ~/.local
 ./scripts/install.sh --user --only store
 
-# instalacja testowa do katalogu (bez ruszania systemu) — nic nie wymaga uprawnień
+# test install into a directory (without touching the system) — requires no privileges
 ./scripts/install.sh --destdir /tmp/luna-test --prefix /usr
 
-# podgląd planu bez zmian
+# preview the plan without changes
 ./scripts/install.sh --dry-run
 
-# instalacja systemowa
+# system installation
 sudo ./scripts/install.sh --prefix /usr
 
-# usunięcie
+# removal
 sudo ./scripts/install.sh --prefix /usr --uninstall
 
-# aktualizacja TYLKO jednego komponentu (np. terminala) — bez całego środowiska
+# update ONLY one component (e.g. the terminal) — without the whole environment
 sudo ./scripts/install.sh --prefix /usr --only terminal
 
-# doinstalowanie demo/galerii widgetów (dokumentacja dla deweloperów)
+# install the widget demo/gallery (developer documentation)
 sudo ./scripts/install.sh --prefix /usr --with-demo
 ```
 
-Komponenty dla `--only`: `base`, `selene`, `luna`, `greeter`, `settings`,
-`files`, `media`, `clock`, `store`, `editor`, `terminal`, `icons` oraz `demo`
-(dokumentacja widgetów, tylko na żądanie). `base` instaluje tylko wspólne zasoby (sesja, tłumaczenia, motywy,
-ikona, licencja), a `icons` sam pastelowy pakiet ikon (`share/icons/Luna-Icons`:
-PNG 16–512 px + skalowalne SVG).
+Components for `--only`: `base`, `selene`, `luna`, `greeter`, `settings`,
+`files`, `media`, `clock`, `store`, `editor`, `terminal`, `icons` and `demo`
+(widget documentation, on demand only). `base` installs only shared resources (session, translations, themes,
+icon, license), and `icons` installs just the pastel icon pack (`share/icons/Luna-Icons`:
+PNG 16–512 px + scalable SVG).
 
-Po instalacji sesja „Luna” pojawia się w menedżerze logowania (`share/wayland-sessions/selene.desktop`),
-z ikoną Luna (`share/icons/hicolor/.../apps/luna.svg` + PNG w kilku rozmiarach oraz `pixmaps/luna.png`,
-rysowanymi z `assets/branding/luna.svg`). Instalator kładzie też `luna-greeter`
-i `luna-greeter-session` — ekran logowania dla greetd (konfiguracja i wymagania:
+After installation, the "Luna" session appears in the login manager (`share/wayland-sessions/selene.desktop`),
+with the Luna icon (`share/icons/hicolor/.../apps/luna.svg` + PNGs in several sizes and `pixmaps/luna.png`,
+rendered from `assets/branding/luna.svg`). The installer also places `luna-greeter`
+and `luna-greeter-session` — the login screen for greetd (configuration and requirements:
 [`docs/greeter.md`](docs/greeter.md)).
-Na sprzęcie Selene przejmuje ekran przez DRM/KMS — trzeba **wylogować bieżący pulpit** (wolny
-master DRM) i mieć dostęp do `/dev/input` (grupa `input`) dla wejścia. Testowo, obok działającej
-sesji, można uruchomić `SELENE_BACKEND=nested selene` (okno na obecnym pulpicie) i podłączyć
-`luna-shell`. Gdy sesja od razu wraca do menedżera logowania, sprawdź `XDG_RUNTIME_DIR` —
-Selene i `luna-session` wybierają go awaryjnie same. Szczegóły: `de/README.md`.
+On hardware, Selene takes over the screen through DRM/KMS — you need to **log out of the current desktop**
+(free DRM master) and have access to `/dev/input` (the `input` group) for input. For testing, alongside
+a running session, you can run `SELENE_BACKEND=nested selene` (a window on the current desktop) and connect
+`luna-shell`. If the session immediately returns to the login manager, check `XDG_RUNTIME_DIR` —
+Selene and `luna-session` pick it as a fallback themselves. Details: `de/README.md`.
 
-## Budowanie własnej aplikacji na libLunie
+## Building your own app on libLuna
 
-Najszybsza droga to **fasada `libluna`** — jedna zależność zamiast czterech. Trzy sposoby:
+The fastest path is the **`libluna` facade** — one dependency instead of four. Three ways:
 
 ```toml
 [dependencies]
-libluna = { path = "../libluna/crates/libluna" }     # monorepo / sąsiedni katalog
-# libluna = { git = "https://github.com/LunaDesktop/libLuna.git" }  # z repozytorium
-# libluna = "0.0.1"                                      # z rejestru (docelowo)
+libluna = { path = "../libluna/crates/libluna" }     # monorepo / neighboring directory
+# libluna = { git = "https://github.com/LunaDesktop/libLuna.git" }  # from the repository
+# libluna = "0.0.1"                                      # from the registry (eventually)
 ```
 
-W kodzie wystarczy `prelude`:
+In code, the `prelude` is enough:
 
 ```rust
 use libluna::prelude::*;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     set_locale(Locale::from_env());
-    let config = AppConfig::new("Moja apka").initial_size(800, 600);
+    let config = AppConfig::new("My app").initial_size(800, 600);
     run(config, |frame: &mut Frame| {
-        // frame.events — zdarzenia; frame.scene — graf sceny;
-        // frame.theme  — motyw;    frame.measure_text(...) — pomiar tekstu
+        // frame.events — events; frame.scene — scene graph;
+        // frame.theme  — theme;    frame.measure_text(...) — text measurement
     })
 }
 ```
 
-### Scaffolder (najszybciej)
+### Scaffolder (quickest)
 
 ```bash
 ./libluna/tools/libluna-new.sh ~/projekty/moja-apka
 cd ~/projekty/moja-apka && cargo run
 ```
 
-Skrypt tworzy projekt z poprawną ścieżką do libLuny. Szablon: [`libluna/templates/minimal-app`](libluna/templates/minimal-app).
+The script creates a project with the correct path to libLuna. Template: [`libluna/templates/minimal-app`](libluna/templates/minimal-app).
 
-### Działający przykład
+### Working example
 
 ```bash
 cargo run --manifest-path libluna/Cargo.toml -p libluna --example minimal
 ```
 
-> Uwaga: na tym etapie (przed M2) aplikacja wypełnia **graf sceny** ręcznie. Gdy wejdą
-> layout i drzewo widgetów, ten sam `run(...)` przyjmie deklaratywne drzewo — kod aplikacji
-> stanie się jeszcze krótszy.
+> Note: at this stage (before M2), the application fills in the **scene graph** manually. Once
+> layout and the widget tree are in place, the same `run(...)` will accept a declarative tree — application code
+> will become even shorter.
 
-## Sterowanie w dokumentacji widgetów
+## Controls in the widget documentation
 
-- **Pasek tytułu (CSD)** — przeciągnij za tytuł, aby przesunąć okno; kontrolki
-  `[—][□][✕]` minimalizują, maksymalizują i zamykają okno.
-- **Lista widgetów** — wyszukiwarka filtruje po nazwie, opisie, źródle i kategorii;
-  klik wybiera widget, a `↑/↓`, `Home/End` i `←/→` przechodzą po liście.
-- **Działający przykład** — klikaj, przeciągaj i pisz w podglądzie. Widgety ze stanem
-  są oznaczone `INTERAKTYWNY`; pozostałe mają podgląd `PODGLĄD`.
-- **Kod** — jest zawsze widoczny; „Kopiuj kod” wysyła go do systemowego schowka.
-- **Jak użyć** — nota o stanie i metodach `*_at` dla wybranego widgetu.
-- **Motywy** — przełącznik `Jasny | Ciemny | Auto` w stopce listy; wybór jest zapisywany
-  do `~/.config/luna/theme.conf`. Tryb `Auto` czyta `LUNA_SYSTEM_DARK=1`.
-- **Pola tekstowe** — `Ctrl+C/X/V` działa w wyszukiwarce i polach przykładów;
-  `Esc` zdejmuje fokus.
-- **HeaderBar** — wpis w kategorii „Okna” pokazuje cztery warianty paska tytułu
-  (klasyczny, tytuł z lewej, kontrolki z lewej, z akcjami) i pozwala klikać kontrolki okna.
+- **Title bar (CSD)** — drag by the title to move the window; the `[—][□][✕]` controls
+  minimize, maximize and close the window.
+- **Widget list** — the search box filters by name, description, source and category;
+  clicking selects a widget, and `↑/↓`, `Home/End` and `←/→` move through the list.
+- **Working example** — click, drag and type in the preview. Stateful widgets
+  are marked `INTERACTIVE`; the rest have a `PREVIEW`.
+- **Code** — always visible; "Copy code" sends it to the system clipboard.
+- **How to use** — a note about the state and `*_at` methods for the selected widget.
+- **Themes** — the `Light | Dark | Auto` switcher in the list footer; the choice is saved
+  to `~/.config/luna/theme.conf`. `Auto` mode reads `LUNA_SYSTEM_DARK=1`.
+- **Text fields** — `Ctrl+C/X/V` works in the search box and example fields;
+  `Esc` removes focus.
+- **HeaderBar** — the entry in the "Windows" category shows four title bar variants
+  (classic, title on the left, controls on the left, with actions) and lets you click the window controls.
 
-## Własny wygląd (motywy)
+## Custom look (themes)
 
-Wygląd libLuny to **tokeny**, nie kod widgetów — dlatego „odejście od Adwaty” to głównie
-podmiana zestawu tokenów, a nie przepisywanie komponentów. Wygląd opisują trzy warstwy:
+libLuna's look is defined by **tokens**, not widget code — so "moving away from Adwaita" is mostly
+swapping the token set rather than rewriting components. The look is described by three layers:
 
-1. **Wariant** — `Ciemny / Jasny / Auto` (`ThemePreference`).
-2. **Kolor akcentu** (`Accent`, 9 kolorów).
-3. **Geometria kontrolek** (`Metrics`) — rozmiary i paddingi widgetów.
+1. **Variant** — `Dark / Light / Auto` (`ThemePreference`).
+2. **Accent color** (`Accent`, 9 colors).
+3. **Control geometry** (`Metrics`) — widget sizes and paddings.
 
-Wszystkie tokeny (odstępy, promienie, typografia, **metryki kontrolek**, paleta) żyją
-w `Theme` w `libluna-core`. Zmiana wariantu i akcentu jest natychmiastowa, a wybór zapisuje się
-w `~/.config/luna/theme.conf`.
+All tokens (spacing, radii, typography, **control metrics**, palette) live
+in `Theme` in `libluna-core`. Changing the variant and accent is immediate, and the choice is saved
+in `~/.config/luna/theme.conf`.
 
 ### Component metrics
 
-Rozmiary i paddingi kontrolek nie są już stałymi w widgetach, lecz **tokenami**
-(`Theme::metrics`) podzielonymi na sekcje per widget: `headerbar`, `button`, `switch`,
+Control sizes and paddings are no longer constants in widgets, but **tokens**
+(`Theme::metrics`) divided into per-widget sections: `headerbar`, `button`, `switch`,
 `slider`, `dropdown`, `menu`, `nav`, `segmented`, `tabs`, `sheet`, `pager`, `pathbar`, `entry`,
-`itemview`, `scrollview`, `stepper`, `check`, `radio`, `card`, `row`, `toast`, `status`. Dzięki temu wygląd steruje **także
-geometrią**, nie tylko kolorami — np. `theme.metrics.switch.width` albo
-`theme.metrics.headerbar.height`. Widgety czytają te wartości w `paint`/`layout`, więc
-przyszły, instalowany styl może zmienić np. wysokość paska tytułu czy rozmiar przełącznika
-bez dotykania kodu.
+`itemview`, `scrollview`, `stepper`, `check`, `radio`, `card`, `row`, `toast`, `status`. Thanks to this, the look controls **geometry as well**,
+not just colors — e.g. `theme.metrics.switch.width` or
+`theme.metrics.headerbar.height`. Widgets read these values in `paint`/`layout`, so a
+future installed style can change e.g. the title bar height or switch size
+without touching code.
 
-### Style instalowane z plików (jak w GNOME/KDE)
+### Styles installed from files (like in GNOME/KDE)
 
-Wygląd można wybrać nie tylko enumatorem w kodzie, lecz **stylem zainstalowanym jako plik**.
-Style to pliki `*.theme` w katalogach (kolejność = priorytet):
+The look can be chosen not only via an enum in code, but via a **style installed as a file**.
+Styles are `*.theme` files in the directories (order = priority):
 `~/.config/luna/themes`, `~/.local/share/luna/themes`, `/usr/share/luna/themes`.
 
-Format jest liniowy (`klucz = wartość`, `#` = komentarz), z **kropkowymi kluczami**:
+The format is line-based (`key = value`, `#` = comment), with **dotted keys**:
 
 ```ini
-__name__ = Nord          # nazwa w UI
-appearance = dark        # light | dark (wybiera bazową paletę)
+__name__ = Nord          # name in the UI
+appearance = dark        # light | dark (selects the base palette)
 colors.card_bg = #3b4252
 colors.text = #eceff4
 accent = teal
@@ -395,13 +370,13 @@ metrics.button.height = 36
 metrics.headerbar.height = 48
 ```
 
-Klucze pokrywają `colors.*`, `spacing.*`, `radius.*`, `typography.*.size` i `metrics.*`
-(np. `metrics.switch.width`) — **styl steruje więc nie tylko kolorami, ale i geometrią**.
-Nieznane klucze są ignorowane (zgodność wprzód). Wczytuje/nakłada to
-`libluna_core::theme_file` (`ThemePatch`), a wybrany styl zapisuje się w `theme.conf`
-(`style = <nazwa>`). Przykłady: `examples/luna/themes/nord.theme`, `paper.theme`.
+Keys cover `colors.*`, `spacing.*`, `radius.*`, `typography.*.size` and `metrics.*`
+(e.g. `metrics.switch.width`) — **so a style controls not only colors but also geometry**.
+Unknown keys are ignored (forward compatibility). Loading/applying is done by
+`libluna_core::theme_file` (`ThemePatch`), and the selected style is saved in `theme.conf`
+(`style = <name>`). Examples: `examples/luna/themes/nord.theme`, `paper.theme`.
 
-Ten sam plik można też pisać czytelniej — z nazwą po `::`, sekcjami i myślnikami:
+The same file can also be written more readably — with a name after `::`, sections and dashes:
 
 ```ini
 ::Name - RedLuna
@@ -415,295 +390,295 @@ panel:
 -transparent: 40%
 ```
 
-W sekcji `panel` działają `color-bar`, `round`, `float`, `transparent` (procent
-przezroczystości) i `opacity` (procent krycia). Kolory przyjmują `#rrggbb[aa]`
-lub nazwy (`red`, `teal`, `black`…). Pełny przykład wszystkich kluczy to
-`examples/luna/themes/full-example.theme`, a plan rozszerzenia o grafiki
-(PNG/SVG, 9-slice, stany kontrolek) — [`THEMING-TODO.md`](THEMING-TODO.md).
+In the `panel` section, `color-bar`, `round`, `float`, `transparent` (transparency
+percentage) and `opacity` (opacity percentage) work. Colors accept `#rrggbb[aa]`
+or names (`red`, `teal`, `black`…). A full example of all keys is
+`examples/luna/themes/full-example.theme`, and the plan for extending with graphics
+(PNG/SVG, 9-slice, control states) is in [`THEMING-TODO.md`](THEMING-TODO.md).
 
-Podgląd (headless) tego samego okna w stylach:
+Headless preview of the same window in styles:
 
 ```sh
 cargo run --manifest-path apps/luna-demo/Cargo.toml --bin render -- --theme examples/luna/themes/nord.theme docs/images/settings-nord.png
 cargo run --manifest-path apps/luna-demo/Cargo.toml --bin layout -- --theme examples/luna/themes/nord.theme --out docs/images/layout-nord.png
 ```
 
-Do zrobienia pozostaje **okno podglądu na żywo** wewnątrz aplikacji (miniatura aktualizowana przy
-przewijaniu listy). Sam wybór stylu działa już w demo: **menu `☰` → „Styl”** otwiera listę
-(„Domyślny” + style z plików), a wybór jest natychmiast stosowany i zapisywany w `theme.conf`.
-Headlessowy podgląd (montaż motywów) to `cargo run --manifest-path apps/luna-demo/Cargo.toml --bin styles` →
-`docs/images/styles.png`. W headless demo/testach katalog ze stylami wskazuje `LUNA_THEMES_DIR`.
+What remains to be done is the **live preview window** inside the application (a thumbnail updated
+as the list scrolls). Style selection itself already works in the demo: **`☰` menu → "Style"** opens a list
+("Default" + styles from files), and the choice is immediately applied and saved in `theme.conf`.
+The headless preview (theme montage) is `cargo run --manifest-path apps/luna-demo/Cargo.toml --bin styles` →
+`docs/images/styles.png`. In headless demo/tests, the styles directory is set via `LUNA_THEMES_DIR`.
 
-### Co jeszcze decyduje o „looku GTK4”
+### What else determines the "GTK4 look"
 
-Tokeny zmieniają kolory i geometrię kontrolek, ale o tym, czy okno „wygląda jak z GTK4”,
-decyduje też **chrome okna**: umiejscowienie kontrolek (`[—][□][✕]`), wyrównanie tytułu,
-zaokrąglone narożniki, cień. To warstwa widgetu `HeaderBar` (opcje `ControlsSide`,
-`TitleAlign`, `ControlsLayout`) — dzięki temu stronę kontrolek czy wyrównanie tytułu można
-zmienić bez przepisywania aplikacji. Rozmiar samych kontrolek okna jest już tokenem
+Tokens change control colors and geometry, but whether a window "looks like GTK4" is also
+determined by **window chrome**: control placement (`[—][□][✕]`), title alignment,
+rounded corners, shadow. That's the `HeaderBar` widget layer (options `ControlsSide`,
+`TitleAlign`, `ControlsLayout`) — so control side or title alignment can be
+changed without rewriting the application. The size of the window controls themselves is already a token
 (`theme.metrics.headerbar.control`).
 
-## Dodawanie i edycja języków
+## Adding and editing languages
 
-Każdy język to **jeden plik** `luna-i18n/i18n/<kod>.lang`. Format:
+Each language is **one file** `luna-i18n/i18n/<code>.lang`. Format:
 
 ```
-__name__ = Français          # natywna nazwa języka w UI (opcjonalne)
-Appearance = Apparence       # klucz (angielski) = tłumaczenie
-# linie zaczynające się od # to komentarze
+__name__ = Français          # native language name in the UI (optional)
+Appearance = Apparence       # key (English) = translation
+# lines starting with # are comments
 ```
 
-- Wbudowane pliki (`pl`, `en`, `de`) są wkompilowane przez `include_str!`.
-- Kolejne języki wystarczy wrzucić jako `<kod>.lang` do `~/.config/luna/i18n`,
-  `~/.local/share/luna/i18n` lub `/usr/share/luna/i18n` — zostaną **doładowane przy starcie**
-  (nadpisują wbudowane; brakujące klucze spadają do angielskiego).
-- Demo przełącza się między wszystkimi wykrytymi językami (klawisz `g` lub klik w „Język”).
+- Built-in files (`pl`, `en`, `de`) are compiled in via `include_str!`.
+- Additional languages just need to be placed as `<code>.lang` in `~/.config/luna/i18n`,
+  `~/.local/share/luna/i18n` or `/usr/share/luna/i18n` — they are **loaded at startup**
+  (they override built-ins; missing keys fall back to English).
+- The demo switches between all detected languages (the `g` key or clicking "Language").
 
-Przykładowy, kompletny plik francuski jest w `examples/luna/i18n/fr.lang`:
+A sample, complete French file is in `examples/luna/i18n/fr.lang`:
 
 ```bash
 XDG_CONFIG_HOME="$PWD/examples" cargo run --manifest-path apps/luna-demo/Cargo.toml --bin render -- --lang fr /tmp/fr.png
 ```
 
-## Co już działa (M0 + i18n/wygląd)
+## What already works (M0 + i18n/appearance)
 
-- `libluna-core`: `Point/Size/Rect/Insets`, `Color` (sRGB, hex), `Scale`, zdarzenia, tokeny
-  motywu (`Spacing`, `Radius`, `Typography`), **metryki kontrolek** (`Metrics`) oraz
-  **ustawienia wyglądu** (`ThemePreference`, `Accent`, `ThemeSettings` z trwałością
-  i rozwiązywaniem `light/dark`), a także **style instalowane z plików** (`theme_file`:
-  `ThemePatch`, skanowanie katalogów `available_themes()`). Animacje: `motion` (`Easing`,
-  `lerp`, `Animation`) — matematyka ruchu i animowany skalar, bez stanu w widgetach.
-- `libluna-i18n`: czysty silnik tłumaczeń (`Language`, pełny `Locale`, `Catalog`,
-  `Translations`, instancja `I18n`) — bez stanu globalnego i bez zależności od systemu;
-  aplikacja tworzy własny stos tłumaczeń. Każdy pakiet Luny osadza własny katalog
-  `i18n/{en,pl,de}.lang`, a `luna-i18n` dostarcza tylko wspólne pojęcia interfejsu.
-- `luna-i18n`: polityka Luny i `LunaI18n` (katalogi systemowe i wbudowane `pl`/`en`/`de`,
-  `locale.conf`, propagacja sesji) + opcjonalny shim globalny (`tr`/`tr_args`/`set_locale`,
-  makro `t!`) za cechą `legacy-global`, domyślnie wyłączoną. Aplikacje współdzielą własną
-  `LunaI18n` z pętlą przez generyczny
-  `AppConfig::poll` (domknięcie), więc **zmiana języka w Ustawieniach działa od razu**
-  we wszystkich procesach Luny, a libLuna nie zna polityki tłumaczeń.
-- `luna-region`: `DateFormat` i nazwy dat; zależy od `libluna-core` i `luna-i18n`, dzięki
-  czemu `luna-i18n` nie ciągnie typów core.
-- `libluna-render`: graf sceny (prostokąty, zaokrąglenia, obramowania, linie, clip, tekst,
-  **obrazy** `Scene::image`/`ImageData`) + backendy CPU/GPU; shaping w `luna-text`, pomiar
-  przez `TextLayout`, rasteryzacja glifów w prywatnym `glyph.rs` (FreeType/fontdue).
-- `libluna-services`: operacje systemowe (`accounts`, `os`, `printers`, `trusted`) poza
-  fasadą UI; zależy tylko od typów/parserów `libluna-core`.
-- `libluna-platform`: okno `xdg-shell` z CSD, bufor `wl_shm`, pętla `calloop`, generyczny
-  hook `AppConfig::poll` (domknięcie `Fn() -> bool + 'static`, odświeżanie na zmianę stanu
-  zewnętrznego aplikacji), **zdarzenia
-  wejścia** (wskaźnik, klawiatura, scroll) w `Frame`, odświeżanie na żądanie, zarządzanie
-  motywem przez `Frame::set_preference` / `set_accent` (zapis + natychmiastowe przerysowanie).
-  `Frame::close/minimize/toggle_maximize` to **realne akcje okna** (`xdg_toplevel`),
-  a `Frame::set_title` pozwala zmienić tytuł okna bez restartu (np. po zmianie języka).
-  **Klatki animacji**: aplikacja czyta `Frame::delta_time()` i woła `Frame::request_frame()`,
-  dopóki trwa animacja — okno odświeża się wtedy płynnie (~60 Hz), a bez tego tylko na zdarzenia.
-- `libluna-widgets`: **widgety wielokrotnego użycia** w modelu immediate — `ViewSwitcher`
-  (segmentowy), `NavList` (menu nawigacji z sekcjami), `Menu` (popover `☰`), `Button`
-  (z wariantami i chevronem), `Switch`, `Slider`, `DropDown` (z rozwinięciem przez `Menu`),
-  `HeaderBar` (pasek tytułu: tytuł, kontrolki okna, obszar na treść), `TabBar`/`TabView`
-  (pasek zakładek i model stron: wybór, dodawanie, zamykanie; przy przepełnieniu przewijany
-  z przyciskami na krawędziach), `BottomSheet` (dolny panel
-  modalny z „grabberem”, przeciąganiem i zamykaniem), `Pager` (karuzela stron z kropkami),
-  `PathBar` (okruszki z separatorem `›`, wskaźnikiem `▾` i zwijaniem do `…`), `Entry`
-  (pole tekstowe: kursor, edycja, **zaznaczanie** i schowek — `select_all`/`copy`/`cut`/`paste`,
-  Shift+strzałki/Ctrl+A, opcjonalna ikona wiodąca i czyszczenie; to samo w `TextView`)
-  — z `SearchEntry`
-  jako jego wyszukiwarkową nakładką (lupka + czyszczenie), `ItemView` (pliki/katalogi w siatce lub
-  liście, z zaznaczaniem i przewijaniem) i `ScrollView` (pionowe przewijanie: rolka + „kciuk”)
-  oraz `Stepper`, `CheckButton` i `RadioGroup` (krokowiec, pole wyboru, wybór jednokrotny),
-  a także `Card` (karta z nagłówkiem), `ActionRow` (wiersz ustawień), `Toast` (powiadomienie
-  nakładkowe z akcją, np. „Cofnij”), `StatusPage` (ekran stanu: ikona, tytuł, opis, akcja —
-  używany jako „pusty stan” listy), `Spinner` (wskaźnik zajętości — obracający się łuk),
-  `Tooltip` (dymek podpowiedzi) i `Banner` (pasek komunikatu info/ostrzeżenie/błąd z akcjami)
-  oraz wspólny `PaintCtx`.
-- `libluna-widgets` — **galeria w duchu libadwaita** (dalszy zestaw): `Avatar`, `ShortcutLabel`,
-  `ToggleGroup`, `SplitButton`, `Bin`; rodzina wierszy `Row` (`switch`/`combo`/`expander`/`entry`/
-  `password`/`spin`/`slider`/`button`/`nav`) oraz `PreferencesGroup`/`PreferencesPage`;
-  `Dialog`, `AlertDialog`, `AboutDialog`, `ShortcutsDialog`, `PreferencesDialog`; nawigacja
-  `NavigationView`, `NavigationSplitView`, `OverlaySplitView`, `Sidebar` (`Carousel` = alias
-  `Pager`); pomocniki `ToolbarView`, `WindowTitle`, `Clamp`, `WrapBox`, `BreakpointBin`,
+- `libluna-core`: `Point/Size/Rect/Insets`, `Color` (sRGB, hex), `Scale`, events, theme
+  tokens (`Spacing`, `Radius`, `Typography`), **control metrics** (`Metrics`) and
+  **appearance settings** (`ThemePreference`, `Accent`, `ThemeSettings` with persistence
+  and `light/dark` resolution), as well as **styles installed from files** (`theme_file`:
+  `ThemePatch`, directory scanning `available_themes()`). Animations: `motion` (`Easing`,
+  `lerp`, `Animation`) — motion math and an animated scalar, without state in widgets.
+- `libluna-i18n`: pure translation engine (`Language`, full `Locale`, `Catalog`,
+  `Translations`, `I18n` instance) — no global state and no system dependency;
+  the application creates its own translation stack. Each Luna package embeds its own
+  `i18n/{en,pl,de}.lang` catalog, and `luna-i18n` provides only common interface concepts.
+- `luna-i18n`: Luna policy and `LunaI18n` (system and built-in `pl`/`en`/`de` catalogs,
+  `locale.conf`, session propagation) + optional global shim (`tr`/`tr_args`/`set_locale`,
+  `t!` macro) behind the `legacy-global` feature, disabled by default. Applications share their own
+  `LunaI18n` with the loop via the generic
+  `AppConfig::poll` (closure), so **changing the language in Settings works immediately**
+  across all Luna processes, and libLuna knows nothing about translation policy.
+- `luna-region`: `DateFormat` and date names; depends on `libluna-core` and `luna-i18n`, so
+  `luna-i18n` doesn't pull in core types.
+- `libluna-render`: scene graph (rectangles, rounded corners, borders, lines, clip, text,
+  **images** `Scene::image`/`ImageData`) + CPU/GPU backends; shaping in `luna-text`, measurement
+  via `TextLayout`, glyph rasterization in private `glyph.rs` (FreeType/fontdue).
+- `libluna-services`: system operations (`accounts`, `os`, `printers`, `trusted`) outside
+  the UI facade; depends only on `libluna-core` types/parsers.
+- `libluna-platform`: `xdg-shell` window with CSD, `wl_shm` buffer, `calloop` loop, generic
+  `AppConfig::poll` hook (closure `Fn() -> bool + 'static`, refresh on external application
+  state change), **input
+  events** (pointer, keyboard, scroll) in `Frame`, refresh on demand, theme management
+  via `Frame::set_preference` / `set_accent` (save + immediate redraw).
+  `Frame::close/minimize/toggle_maximize` are **real window actions** (`xdg_toplevel`),
+  and `Frame::set_title` lets you change the window title without a restart (e.g. after a language change).
+  **Animation frames**: the application reads `Frame::delta_time()` and calls `Frame::request_frame()`
+  while the animation is running — the window then refreshes smoothly (~60 Hz), and without it only on events.
+- `libluna-widgets`: **reusable widgets** in the immediate model — `ViewSwitcher`
+  (segmented), `NavList` (navigation menu with sections), `Menu` (`☰` popover), `Button`
+  (with variants and chevron), `Switch`, `Slider`, `DropDown` (with expansion via `Menu`),
+  `HeaderBar` (title bar: title, window controls, content area), `TabBar`/`TabView`
+  (tab bar and page model: select, add, close; scrollable
+  with edge buttons when overflowing), `BottomSheet` (bottom modal panel
+  with a "grabber", dragging and closing), `Pager` (page carousel with dots),
+  `PathBar` (breadcrumbs with `›` separator, `▾` indicator and collapsing to `…`), `Entry`
+  (text field: cursor, editing, **selection** and clipboard — `select_all`/`copy`/`cut`/`paste`,
+  Shift+arrows/Ctrl+A, optional leading icon and clear; the same in `TextView`)
+  — with `SearchEntry`
+  as its search overlay (magnifier + clear), `ItemView` (files/directories in a grid or
+  list, with selection and scrolling) and `ScrollView` (vertical scrolling: wheel + "thumb")
+  and `Stepper`, `CheckButton` and `RadioGroup` (stepper, checkbox, single choice),
+  as well as `Card` (card with header), `ActionRow` (settings row), `Toast` (overlay
+  notification with an action, e.g. "Undo"), `StatusPage` (status screen: icon, title, description, action —
+  used as an "empty state" for lists), `Spinner` (busy indicator — rotating arc),
+  `Tooltip` (tooltip bubble) and `Banner` (info/warning/error message bar with actions)
+  as well as a shared `PaintCtx`.
+- `libluna-widgets` — **libadwaita-style gallery** (next set): `Avatar`, `ShortcutLabel`,
+  `ToggleGroup`, `SplitButton`, `Bin`; the `Row` family (`switch`/`combo`/`expander`/`entry`/
+  `password`/`spin`/`slider`/`button`/`nav`) and `PreferencesGroup`/`PreferencesPage`;
+  `Dialog`, `AlertDialog`, `AboutDialog`, `ShortcutsDialog`, `PreferencesDialog`; navigation
+  `NavigationView`, `NavigationSplitView`, `OverlaySplitView`, `Sidebar` (`Carousel` = alias of
+  `Pager`); helpers `ToolbarView`, `WindowTitle`, `Clamp`, `WrapBox`, `BreakpointBin`,
   `ButtonContent`.
-- `libluna-widgets` — **galeria GTK4** (kolejny zestaw): prezentacja `Label`, `Separator`,
-  `ProgressBar`, `LevelBar`, `Frame`, `Revealer`, `Overlay`, `AspectFrame`; przyciski
-  `ToggleButton`, `LinkButton`, `ColorButton`; pola specjalne `PasswordEntry` (maskowanie +
-  podgląd „oko”) i `EditableLabel`; kontenery `CenterBox`, `Grid`, `Fixed`, `Paned`
-  (przeciągany separator), `Stack`, `ActionBar`, `PopoverMenuBar`; oraz `MenuButton`,
-  `SearchBar`, `Expander`, `Statusbar`, `Calendar`, `Image` (ikony wektorowe),
-  `TextView` (pole wielolinijkowe), `Popover` (generyczny), `ColumnView` (tabela),
-  `Assistant` (kreator kroków), `Scrollbar`/`Adjustment` (przewijanie w obu osiach),
-  `ColorChooser` (paleta), `FlowBox` (zawijająca siatka z wyborem), `SpinButton` (pole liczbowe),
-  `EmojiChooser` (siatka emoji), `NavigationRail` (kompaktowa szyna nawigacji),
-  `Viewport`, `WindowHandle` (obszar chwytu okna);
-  aliasy `ScrolledWindow` = `ScrollView`,
+- `libluna-widgets` — **GTK4 gallery** (another set): presentation `Label`, `Separator`,
+  `ProgressBar`, `LevelBar`, `Frame`, `Revealer`, `Overlay`, `AspectFrame`; buttons
+  `ToggleButton`, `LinkButton`, `ColorButton`; special fields `PasswordEntry` (masking +
+  "eye" preview) and `EditableLabel`; containers `CenterBox`, `Grid`, `Fixed`, `Paned`
+  (draggable separator), `Stack`, `ActionBar`, `PopoverMenuBar`; and `MenuButton`,
+  `SearchBar`, `Expander`, `Statusbar`, `Calendar`, `Image` (vector icons),
+  `TextView` (multiline field), `Popover` (generic), `ColumnView` (table),
+  `Assistant` (step wizard), `Scrollbar`/`Adjustment` (scrolling in both axes),
+  `ColorChooser` (palette), `FlowBox` (wrapping grid with selection), `SpinButton` (numeric field),
+  `EmojiChooser` (emoji grid), `NavigationRail` (compact navigation rail),
+  `Viewport`, `WindowHandle` (window drag area);
+  aliases `ScrolledWindow` = `ScrollView`,
   `StackSwitcher` = `ViewSwitcher`, `Notebook` = `TabView`, `ListBox` = `NavList`.
-  **Animacje wcielone w widgety**: przejścia `Stack` (slide/fade przez `StackTransition`),
-  płynny `Revealer`, `Toast` (wjazd + fade), `BottomSheet` (wysuwanie), `Pager` (animowane
-  przyciąganie do strony) — sterowane z aplikacji przez `advance(dt, …)`.
-- `libluna-widgets` — **spójne zachowanie**: `ScrollArea` (przewijanie kółkiem, klawiaturą
-  i przeciąganiem „kciuka” — jeden typ dla list w aplikacjach) oraz `FocusModel`
-  (`Tab`/`Shift+Tab`, aktywacja Enter/spacją, pierścień fokusu z `paint_focus_ring`;
-  wzorcowe użycie w Luna Welcome).
-- `libluna-widgets::layout`: **dwuprzebiegowy układ** (retencyjne drzewo `measure`/`allocate`) —
+  **Animations built into widgets**: `Stack` transitions (slide/fade via `StackTransition`),
+  smooth `Revealer`, `Toast` (slide-in + fade), `BottomSheet` (slide-out), `Pager` (animated
+  snap to page) — driven from the application via `advance(dt, …)`.
+- `libluna-widgets` — **consistent behavior**: `ScrollArea` (scrolling with wheel, keyboard
+  and dragging the "thumb" — one type for lists in applications) and `FocusModel`
+  (`Tab`/`Shift+Tab`, activation with Enter/space, focus ring with `paint_focus_ring`;
+  reference usage in Luna Welcome).
+- `libluna-widgets::layout`: **two-pass layout** (retained `measure`/`allocate` tree) —
   [`Node`] (`VBox`/`HBox`, `Padding`, `Expanded`, `Center`, `Spacer`, `Label`, `Fixed`),
-  [`Constraints`](min/max) i [`Layout`](`desired_size`/`fit`). Liście pochłaniają nadmiar
-  (`Expanded`/`Spacer`), `Label` mierzy się realną czcionką.
-- `luna-demo`: `HeaderBar` jako widget (tytuł + `[—][□][✕]` po prawej + treść: `◧`, `+`,
-  „Opcje ▾”, `☰`); karty i wiersze ustawień rysowane widgetami (`Card`, `ActionRow`);
-  **popover `☰`**, chowany i rozciągany (drag) panel boczny (`NavList`),
-  chowany **pasek dolny**, wybór motywu/widoku (`ViewSwitcher`), `Switch`, `Slider`, `DropDown`,
-  **zakładki** (`TabBar` + `TabView`) oraz **dolny panel** (`BottomSheet` z karuzelą `Pager`,
-  otwierany z menu `☰` → „O aplikacji”), a także kartę **Pliki** (`PathBar` + `SearchEntry` +
-  `ItemView` — przełącznik **Widok: Lista | Siatka** zmienia tryb widoku elementów; wyszukiwanie
-  **filtruje** elementy, a brak wyników pokazuje `StatusPage` „Brak wyników” z akcją „Wyczyść”).
-  Zmiana **koloru akcentu** wyświetla `Toast` z akcją **„Cofnij”**.
-- Rozmiary i paddingi kontrolek są **tokenami** (`Theme::metrics`), więc geometria jest tak samo
-  „stylowalna” jak kolory — nie ma już stałych typów w widgetach (`HeaderBar::HEIGHT`,
+  [`Constraints`](min/max) and [`Layout`](`desired_size`/`fit`). Leaves absorb extra space
+  (`Expanded`/`Spacer`), `Label` measures with the actual font.
+- `luna-demo`: `HeaderBar` as a widget (title + `[—][□][✕]` on the right + content: `◧`, `+`,
+  "Options ▾", `☰`); settings cards and rows drawn with widgets (`Card`, `ActionRow`);
+  **`☰` popover**, collapsible and resizable (drag) sidebar (`NavList`),
+  collapsible **bottom bar**, theme/view selection (`ViewSwitcher`), `Switch`, `Slider`, `DropDown`,
+  **tabs** (`TabBar` + `TabView`) and a **bottom panel** (`BottomSheet` with `Pager` carousel,
+  opened from the `☰` menu → "About the app"), as well as a **Files** card (`PathBar` + `SearchEntry` +
+  `ItemView` — the **View: List | Grid** switcher changes the item view mode; search
+  **filters** items, and no results shows a `StatusPage` "No results" with a "Clear" action).
+  Changing the **accent color** shows a `Toast` with an **"Undo"** action.
+- Control sizes and paddings are **tokens** (`Theme::metrics`), so geometry is as
+  "stylable" as colors — there are no longer constant types in widgets (`HeaderBar::HEIGHT`,
   `Switch::WIDTH`, `Button::HEIGHT`…).
 
-## Układ (measure/allocate)
+## Layout (measure/allocate)
 
-Prostokąty można liczyć ręcznie, ale `libluna-widgets::layout`
-daje **retencyjne drzewo**: aplikacja składa [`Node`], silnik robi **pomiar** (`measure`, względem
-`Constraints` min/max) i **rozmieszczenie** (`allocate`) — dwuprzebiegowo, jak w klasycznych
-toolkitach. Kontenery: `VBox`/`HBox` (odstęp `gap`), `Padding`, `Expanded`/`Spacer` (pochłaniają
-nadmiar wzdłuż osi), `Center` (naturalny rozmiar wyśrodkowany). Liściami są `Fixed`, `Label`
-(mierzy się czcionką) i `Spacer`; `Node::visit` pozwala obejść drzewo z prostokątami, a
-`Layout::fit` zwraca prostokąty liści w kolejności DFS. **Demo Ustawień** używa już tego silnika
-(karty i ich wiersze w `ui::layout`).
+Rectangles can be computed manually, but `libluna-widgets::layout`
+provides a **retained tree**: the application composes a [`Node`], the engine performs **measurement** (`measure`, against
+`Constraints` min/max) and **placement** (`allocate`) — two-pass, like in classic
+toolkits. Containers: `VBox`/`HBox` (`gap` spacing), `Padding`, `Expanded`/`Spacer` (absorb
+extra space along the axis), `Center` (natural size centered). Leaves are `Fixed`, `Label`
+(measured with the font) and `Spacer`; `Node::visit` lets you walk the tree with rectangles, and
+`Layout::fit` returns leaf rectangles in DFS order. The **Settings Demo** already uses this engine
+(cards and their rows in `ui::layout`).
 
-Minimalny przykład (`apps/luna-demo/src/bin/layout.rs`) buduje kartę ustawień **wyłącznie**
-z drzewa i renderuje ją headless:
+A minimal example (`apps/luna-demo/src/bin/layout.rs`) builds a settings card **only**
+from the tree and renders it headless:
 
 ```sh
 cargo run --manifest-path apps/luna-demo/Cargo.toml --bin layout     # → docs/images/layout.png
 ```
 
-## Zrzuty ekranu
+## Screenshots
 
-Jasny i ciemny motyw (Luna) oraz wersja niemiecka z fioletowym akcentem i francuska
-z pliku doładowanego w runtime:
+Light and dark theme (Luna) and a German version with a purple accent and a French version
+from a runtime-loaded file:
 
-![Ustawienia — jasny](docs/images/settings-light.png)
-![Ustawienia — ciemny](docs/images/settings-dark.png)
-![Ustawienia — ciemny, DE, fioletowy](docs/images/settings-de-dark.png)
-![Ustawienia — francuski z pliku](docs/images/settings-fr.png)
+![Settings — light](docs/images/settings-light.png)
+![Settings — dark](docs/images/settings-dark.png)
+![Settings — dark, DE, purple](docs/images/settings-de-dark.png)
+![Settings — French from a file](docs/images/settings-fr.png)
 
-Style instalowane z plików (`examples/luna/themes/nord.theme`, `paper.theme`) — kolor **i geometria**:
+Styles installed from files (`examples/luna/themes/nord.theme`, `paper.theme`) — color **and geometry**:
 
-![Ustawienia — styl Nord](docs/images/settings-nord.png)
-![Ustawienia — styl Paper](docs/images/settings-paper.png)
+![Settings — Nord style](docs/images/settings-nord.png)
+![Settings — Paper style](docs/images/settings-paper.png)
 
-Podgląd kilku motywów (headless, `cargo run --manifest-path apps/luna-demo/Cargo.toml --bin styles`) — ten sam realny
-interfejs w każdym stylu:
+Preview of several themes (headless, `cargo run --manifest-path apps/luna-demo/Cargo.toml --bin styles`) — the same real
+interface in each style:
 
-![Podgląd stylów](docs/images/styles.png)
+![Style preview](docs/images/styles.png)
 
-Nowe widgety — `Banner`, `Spinner`, `Tooltip` (`cargo run --manifest-path apps/luna-demo/Cargo.toml --bin widgets`):
+New widgets — `Banner`, `Spinner`, `Tooltip` (`cargo run --manifest-path apps/luna-demo/Cargo.toml --bin widgets`):
 
 ![Banner, Spinner, Tooltip](docs/images/widgets.png)
 
-Galeria deweloperska — **wszystkie widgety** libLuny w formie dokumentacji. Lista z
-wyszukiwarką po lewej, po prawej działający przykład (kliknięcia i klawiatura),
-zawsze widoczny kod użycia z przyciskiem „Kopiuj kod” oraz nota „Jak użyć”
-(`cargo run --manifest-path apps/luna-demo/Cargo.toml --bin gallery` albo pozycja
-„Widgety” w demo; wybrany widget: `-- Slider /tmp/slider.png`):
+Developer gallery — **all** libLuna widgets in documentation form. A list with
+search on the left, a working example on the right (clicks and keyboard),
+always-visible usage code with a "Copy code" button and a "How to use" note
+(`cargo run --manifest-path apps/luna-demo/Cargo.toml --bin gallery` or the "Widgets" item
+in the demo; selected widget: `-- Slider /tmp/slider.png`):
 
-![Galeria widgetów](docs/images/gallery.png)
+![Widget gallery](docs/images/gallery.png)
 
-Ekran logowania Luna (`luna-greeter`) — frontend greetd na tapecie: górny pasek
-(data, zasilanie, ustawienia, sieć), wąska karta z awatarem, polem hasła i stopką
-(`Opcje systemu` · `Sesja` · `Wyłącz`) oraz osobny ekran akcji systemowych
-(wyłączenie, restart, tryb awaryjny, konsola). Obsługuje PAM przez daemon i wybór
-sesji/kompozytora (Wayland/X11). Tapetę, motyw i zegar zmienia się w
-**Ustawienia → Ekran logowania** (`/etc/luna/greeter.conf`; szczegóły:
+Luna login screen (`luna-greeter`) — greetd frontend on a wallpaper: top bar
+(date, power, settings, network), a narrow card with avatar, password field and footer
+(`System options` · `Session` · `Shut down`) and a separate system actions screen
+(shutdown, restart, recovery mode, console). Supports PAM via a daemon and session/compositor selection
+(Wayland/X11). Wallpaper, theme and clock are changed in
+**Settings → Login screen** (`/etc/luna/greeter.conf`; details:
 [`docs/greeter.md`](docs/greeter.md)):
 
 ![Luna Greeter](docs/images/greeter.png)
 
-Terminal Luny (`luna-terminal`) — emulator VT100/xterm na libLunie, bez GTK/VTE:
-`posix_openpt` + `fork`/`exec`, scrollback, 16/256/truecolor, kursory aplikacji,
-tryb alternatywny (`vim`, `less`, `htop`), zakładki, zaznaczanie i schowek
-(`Ctrl+Shift+C`/`V`) oraz Ustawienia kolorystyki i pisma (`Ctrl+,`).
-Szczegóły: [`docs/terminal.md`](docs/terminal.md).
+Luna terminal (`luna-terminal`) — VT100/xterm emulator on libLuna, without GTK/VTE:
+`posix_openpt` + `fork`/`exec`, scrollback, 16/256/truecolor, application cursors,
+alternate mode (`vim`, `less`, `htop`), tabs, selection and clipboard
+(`Ctrl+Shift+C`/`V`) and color and font settings (`Ctrl+,`).
+Details: [`docs/terminal.md`](docs/terminal.md).
 
 ![Luna Terminal](docs/images/luna-terminal.png)
 
-Kalkulator (`luna-calculator`) — tryb standardowy i naukowy w jednym oknie:
-cztery działania, procenty, nawiasy, trygonometria, logarytmy, potęgi, silnia,
-`π`/`e`, `DEG`/`RAD` i notacja naukowa. Menu w pasku tytułu daje
-**Historię**, **Ustawienia** (jednostka kąta i tryb startowy) oraz
-**O kalkulatorze**; historia i podgląd wyniku działają lokalnie, bez sieci.
-Szczegóły: [`docs/calculator.md`](docs/calculator.md).
+Calculator (`luna-calculator`) — standard and scientific mode in one window:
+four operations, percentages, parentheses, trigonometry, logarithms, powers, factorial,
+`π`/`e`, `DEG`/`RAD` and scientific notation. The menu in the title bar offers
+**History**, **Settings** (angle unit and startup mode) and
+**About Calculator**; history and result preview work locally, without network.
+Details: [`docs/calculator.md`](docs/calculator.md).
 
 ![Luna Calculator — standard](docs/images/calculator-standard.png)
 
-![Luna Calculator — historia](docs/images/calculator-history.png)
+![Luna Calculator — history](docs/images/calculator-history.png)
 
-![Luna Calculator — naukowy](docs/images/calculator-scientific.png)
+![Luna Calculator — scientific](docs/images/calculator-scientific.png)
 
 ![Luna Calculator — menu](docs/images/calculator-menu.png)
 
-![Luna Calculator — ustawienia](docs/images/calculator-settings.png)
+![Luna Calculator — settings](docs/images/calculator-settings.png)
 
-![Luna Calculator — o aplikacji](docs/images/calculator-about.png)
+![Luna Calculator — about](docs/images/calculator-about.png)
 
-Edytor tekstu i kodu (`luna-editor`) — lekki edytor na `CodeView` z libLuny:
-zakładki w headerbarze, numery linii, podświetlanie składni (Rust, TOML, JSON,
+Text and code editor (`luna-editor`) — a lightweight editor on libLuna's `CodeView`:
+tabs in the header bar, line numbers, syntax highlighting (Rust, TOML, JSON,
 Markdown, Shell, C/C++, Python, HTML/XML, CSS, JavaScript/TypeScript, PHP, YAML),
-zaznaczanie i schowek, undo/redo, wyszukiwanie (`Ctrl+F`), „Idź do linii” (`Ctrl+G`),
-wbudowany manager plików oraz panel projektu z podglądem plików (`Ctrl+B`), menu
-kontekstowym i tworzeniem/zmianą nazwy/usuwaniem plików. Ustawienia (`Ctrl+,`)
-zapisują szerokość tabulatora, auto-wcięcie i opcje drzewa w
-`~/.config/luna/editor.conf`. Zachowuje końce linii (LF/CRLF) i zapisuje atomowo.
-Otwieranie działa też z Plików („Otwórz za pomocą”) oraz z linii poleceń:
-`luna-editor plik.rs`. Szczegóły: [`docs/editor.md`](docs/editor.md).
+selection and clipboard, undo/redo, search (`Ctrl+F`), "Go to line" (`Ctrl+G`),
+built-in file manager and project panel with file preview (`Ctrl+B`), context menu
+and creating/renaming/deleting files. Settings (`Ctrl+,`)
+save tab width, auto-indent and tree options in
+`~/.config/luna/editor.conf`. Preserves line endings (LF/CRLF) and saves atomically.
+Opening also works from Files ("Open with") and from the command line:
+`luna-editor plik.rs`. Details: [`docs/editor.md`](docs/editor.md).
 
 ![Luna Editor](docs/images/luna-editor.png)
 
-![Luna Editor — motyw ciemny](docs/images/luna-editor-dark.png)
+![Luna Editor — dark theme](docs/images/luna-editor-dark.png)
 
-![Luna Editor — panel projektu z podglądem](docs/images/luna-editor-workspace.png)
+![Luna Editor — project panel with preview](docs/images/luna-editor-workspace.png)
 
-Przeglądarka multimediów (`luna-media`) — galeria obrazów, RAW-ów, filmów i PDF-ów,
-podgląd z zoomem, pokaz slajdów, odtwarzacz wideo z dźwiękiem oraz czytnik PDF
-ze zmianą stron i zaznaczaniem tekstu. Obrazy PNG/JPEG/SVG dekodujemy natywnie,
-RAW-y przez osadzony podgląd JPEG lub pełną demozajkę `dcraw_emu`, pozostałe
-formaty i filmy — przez `ffmpeg`; strony PDF renderuje poppler, a dźwięk idzie do
+Media viewer (`luna-media`) — gallery of images, RAWs, videos and PDFs,
+preview with zoom, slideshow, video player with sound and PDF reader
+with page navigation and text selection. PNG/JPEG/SVG images are decoded natively,
+RAWs via an embedded JPEG preview or full `dcraw_emu` demosaic, other
+formats and videos via `ffmpeg`; PDF pages are rendered by poppler, and audio goes to
 PipeWire/PulseAudio (`pw-play`/`paplay`).
-Szczegóły: [`docs/media.md`](docs/media.md).
+Details: [`docs/media.md`](docs/media.md).
 
 ![Luna Media](docs/images/luna-media.png)
 
-![Luna Media — odtwarzacz](docs/images/luna-media-video.png)
+![Luna Media — player](docs/images/luna-media-video.png)
 
-Przebieg interakcji (headless `simulate`) — m.in. menu `☰`, dolny panel, powiadomienie (`Toast`)
-karta 12 i ekran stanu („Brak wyników”) klatka 14:
+Interaction sequence (headless `simulate`) — including the `☰` menu, bottom panel, notification (`Toast`)
+card 12 and status screen ("No results") frame 14:
 
-![Interakcje demo](docs/images/demo-montage.png)
+![Demo interactions](docs/images/demo-montage.png)
 
-Karta ustawień złożona z drzewa układu (`measure`/`allocate`):
+A settings card composed from the layout tree (`measure`/`allocate`):
 
-![Układ z drzewa](docs/images/layout.png)
+![Layout from tree](docs/images/layout.png)
 
-## Motywacja i kontekst
+## Motivation and context
 
-Środowisko **Luna** (kompozytor **Selene**) ma docelowo zastąpić GTK4/libadwaita w aplikacjach
-i ujednolicić warstwę UI w czystym Rust. Bazą jest tu **libLuna**; dotychczasowy świat KartONDE
-(powłoka `karton-shell`, aplikacje `karton-settings`/`karton-files`) migruje na libLunę.
+The **Luna** environment (compositor **Selene**) is meant to eventually replace GTK4/libadwaita in applications
+and unify the UI layer in pure Rust. The foundation here is **libLuna**; the former KartONDE world
+(shell `karton-shell`, apps `karton-settings`/`karton-files`) is migrating to libLuna.
 
-## Licencja
+## License
 
-**libLuna** jest dostępna na licencji **Mozilla Public License 2.0** (`MPL-2.0`).
-Pozostałe komponenty projektu (Luna, Selene i aplikacje) są objęte licencją
-**GNU General Public License v3.0 lub nowszą** (`GPL-3.0-or-later`), chyba że
-dany pakiet stanowi inaczej. Pełny tekst MPL-2.0: [`LICENSE`](LICENSE);
-każdy komponent ma też własny plik `LICENSE`
-(np. [`libluna/LICENSE`](libluna/LICENSE), [`apps/luna-files/LICENSE`](apps/luna-files/LICENSE)).
+**libLuna** is available under the **Mozilla Public License 2.0** (`MPL-2.0`).
+Other project components (Luna, Selene and applications) are covered by the
+**GNU General Public License v3.0 or later** (`GPL-3.0-or-later`), unless
+a given package states otherwise. Full MPL-2.0 text: [`LICENSE`](LICENSE);
+each component also has its own `LICENSE` file
+(e.g. [`libluna/LICENSE`](libluna/LICENSE), [`apps/luna-files/LICENSE`](apps/luna-files/LICENSE)).
 
-Demo i dokumentacja widgetów libLuny (`apps/luna-demo`) oraz strona projektu są
-objęte MPL-2.0 razem z biblioteką. Pełny tekst GPLv3:
+libLuna's demo and widget documentation (`apps/luna-demo`) and the project website are
+covered by MPL-2.0 along with the library. Full GPLv3 text:
 <https://www.gnu.org/licenses/gpl-3.0.html>.
 
 © 2026 Mijagi Kutasamoto / Luna Project.

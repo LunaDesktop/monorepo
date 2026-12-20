@@ -1,29 +1,29 @@
 # Luna Media (`luna-media`)
 
-Przeglądarka obrazów, RAW-ów, filmów, plików dźwiękowych i PDF-ów środowiska Luna
-na libLunie — galeria z miniaturami, podgląd z zoomem i pokazem slajdów,
-odtwarzacz wideo z dźwiękiem, odtwarzacz muzyki oraz czytnik PDF ze zmianą stron
-i zaznaczaniem tekstu.
+A viewer for images, RAWs, videos, audio files and PDFs for the Luna environment
+on libLuna — a gallery with thumbnails, a preview with zoom and slideshow,
+a video player with audio, a music player and a PDF reader with page navigation
+and text selection.
 
 ```sh
-cargo run                       # galeria katalogu Obrazy (albo ostatniego)
-cargo run -- ~/Wideo/film.mp4   # otwiera film w podglądzie
-cargo run -- ~/Obrazy           # otwiera galerię katalogu
+cargo run                       # gallery of the Pictures directory (or the last one)
+cargo run -- ~/Wideo/film.mp4   # opens the video in the preview
+cargo run -- ~/Obrazy           # opens the directory gallery
 ```
 
-| Obsługa | Sposób |
+| Support | Method |
 |---|---|
-| PNG, JPEG, SVG | natywnie |
+| PNG, JPEG, SVG | native |
 | GIF, WebP, BMP, TIFF, AVIF… | `ffmpeg` |
-| RAW (CR2, CR3, NEF, ARW, DNG, ORF, RW2, RAF, PEF…) | osadzony podgląd JPEG + pełna demozajka `dcraw_emu` |
+| RAW (CR2, CR3, NEF, ARW, DNG, ORF, RW2, RAF, PEF…) | embedded JPEG preview + full `dcraw_emu` demosaicing |
 | PDF | `pdfinfo` + `pdftocairo` / `pdftotext` (poppler) |
-| filmy (MP4, MKV, WebM…) | `ffmpeg` + `ffprobe` |
-| dźwięk (MP3, FLAC, OGG/Opus, WAV, M4A/AAC…) | `ffmpeg` + `pw-play` / `paplay` |
+| videos (MP4, MKV, WebM…) | `ffmpeg` + `ffprobe` |
+| audio (MP3, FLAC, OGG/Opus, WAV, M4A/AAC…) | `ffmpeg` + `pw-play` / `paplay` |
 
-Pełny opis funkcji, skrótów, architektury i ograniczeń:
+Full description of features, shortcuts, architecture and limitations:
 [`docs/media.md`](../../docs/media.md).
 
-Podgląd bez okna:
+Headless preview:
 
 ```sh
 cargo run --bin preview
@@ -31,7 +31,15 @@ cargo run --bin preview
 #   luna-media-video.png, luna-media-pdf.png
 ```
 
-## Licencja
+## Screenshots
 
-GNU GPL v3.0 lub nowsza (`GPL-3.0-or-later`) — pełny tekst w [`LICENSE`](LICENSE).
+![Luna Media gallery](../../docs/images/luna-media.png)
+
+![Video player](../../docs/images/luna-media-video.png)
+
+![PDF reader](../../docs/images/luna-media-pdf.png)
+
+## License
+
+GNU GPL v3.0 or later (`GPL-3.0-or-later`) — full text in [`LICENSE`](LICENSE).
 © 2026 Luna Project.

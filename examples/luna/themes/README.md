@@ -1,29 +1,29 @@
-# Przykładowe motywy Luny
+# Luna sample themes
 
-Pliki `.theme` można skopiować do:
+The `.theme` files can be copied to:
 
 ```
-~/.config/luna/themes/          # najwyższy priorytet (użytkownik)
-~/.local/share/luna/themes/     # użytkownik
+~/.config/luna/themes/          # highest priority (user)
+~/.local/share/luna/themes/     # user
 /usr/share/luna/themes/         # system
 ```
 
-a następnie wybrać w **Ustawienia → Wygląd → Styl**. Katalog można też
-wskazać zmienną `LUNA_THEMES_DIR` (lista katalogów rozdzielona `:`).
+and then selected in **Settings → Appearance → Style**. The directory can also be
+specified with the `LUNA_THEMES_DIR` variable (a colon-separated list of directories).
 
-## Pliki
+## Files
 
-| Plik | Co pokazuje |
+| File | What it shows |
 | --- | --- |
-| `nord.theme` | klasyczny zapis `klucz = wartość`, ciemna paleta |
-| `paper.theme` | jasna paleta + zmiana geometrii (promienie, wysokość kontrolek) |
-| `redluna.theme` | czytelny zapis `::Name`, sekcja `panel:` |
-| `full-example.theme` | **wszystkie** obsługiwane klucze (paleta, składnia, odstępy, promienie, typografia, metryki, panel) |
+| `nord.theme` | classic `key = value` syntax, dark palette |
+| `paper.theme` | light palette + geometry changes (radii, control height) |
+| `redluna.theme` | readable `::Name` syntax, `panel:` section |
+| `full-example.theme` | **all** supported keys (palette, syntax, spacing, radii, typography, metrics, panel) |
 
-## Najprostszy motyw
+## Simplest theme
 
 ```ini
-::Name - Mój motyw
+::Name - My theme
 appearance = dark
 accent = teal
 
@@ -34,33 +34,33 @@ panel:
 -transparent: 40%
 ```
 
-- `color-bar` — kolor paska (i nagłówków okien, jeśli nie ustawiono `colors.headerbar_bg`),
-- `round` — zaokrąglone rogi paska,
-- `float` — pływający pasek (nie zajmuje całej krawędzi),
-- `transparent` — procent przezroczystości, `opacity` — procent krycia,
-- kolory: `#rrggbb`, `#rrggbbaa` lub nazwy (`red`, `teal`, `black`…).
+- `color-bar` — bar color (and window headers, if `colors.headerbar_bg` is not set),
+- `round` — rounded bar corners,
+- `float` — floating bar (does not span the whole edge),
+- `transparent` — transparency percentage, `opacity` — opacity percentage,
+- colors: `#rrggbb`, `#rrggbbaa` or names (`red`, `teal`, `black`…).
 
-Położenie panelu (góra/dół/lewo/prawo) i tryb tray’a (ikony / ikona+nazwa)
-ustawia się w **Ustawieniach → Wygląd → Panel**, nie w motywie.
+Panel position (top/bottom/left/right) and tray mode (icons / icon+name)
+are set in **Settings → Appearance → Panel**, not in the theme.
 
-## Dekoracje okien
+## Window decorations
 
-Motyw może wybrać wygląd przycisków okna:
+A theme can choose the appearance of window buttons:
 
 ```ini
-decorations = colorful   # luna (domyślne, monochromatyczne) | colorful (kolorowe)
+decorations = colorful   # luna (default, monochrome) | colorful (colored)
 ```
 
-W **Ustawienia → Wygląd → Dekoracje okien** wybierasz z listy z podglądem:
+In **Settings → Appearance → Window decorations** you choose from a list with a preview:
 
-- **Dekoracje domyślne** — zawsze monochromatyczne ikony Luny,
-- **Dekoracje motywu** — to, co deklaruje aktywny motyw (`decorations`),
-- **Kolorowe przyciski** — wymuszone kolorowe, niezależnie od motywu.
+- **Default decorations** — always monochrome Luna icons,
+- **Theme decorations** — what the active theme declares (`decorations`),
+- **Colored buttons** — forced colored, regardless of the theme.
 
-Ten sam wybór dotyczy okien rysowanych przez aplikacje (CSD) i ramek
-kompozytora (SSD), więc pasek tytułu jest zawsze spójny z treścią.
+The same choice applies to windows drawn by applications (CSD) and compositor frames (SSD),
+so the title bar is always consistent with the content.
 
-## Motywy 2.0 (grafiki dla przycisków itd.)
+## Themes 2.0 (button graphics etc.)
 
-Plan rozszerzenia silnika o assety (PNG/SVG, 9-slice, stany kontrolek) jest
-opisany w [`THEMING-TODO.md`](../../../THEMING-TODO.md).
+The plan to extend the engine with assets (PNG/SVG, 9-slice, control states) is
+described in [`THEMING-TODO.md`](../../../THEMING-TODO.md).
