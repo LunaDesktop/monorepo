@@ -536,7 +536,7 @@ fn download_one(url: &str, dest: &Path) -> Result<(), String> {
         return check_size(dest, MAX_ARCHIVE_BYTES);
     }
     let mut attempts = Vec::new();
-    if let Some(curl) = libluna_core::trusted::trusted_program("curl") {
+    if let Some(curl) = libluna_services::trusted::trusted_program("curl") {
         if let Ok(status) = Command::new(curl)
             .args([
                 "-fsSL",
@@ -562,7 +562,7 @@ fn download_one(url: &str, dest: &Path) -> Result<(), String> {
             attempts.push(format!("curl ({status})"));
         }
     }
-    if let Some(wget) = libluna_core::trusted::trusted_program("wget") {
+    if let Some(wget) = libluna_services::trusted::trusted_program("wget") {
         if let Ok(status) = Command::new(wget)
             .args([
                 "-q",

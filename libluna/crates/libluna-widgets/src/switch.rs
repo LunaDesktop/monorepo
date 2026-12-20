@@ -1,16 +1,23 @@
-//! `Switch` — przełącznik (włącz/wyłącz).
+//! `Switch` — toggle switch (on/off).
 
 use libluna_core::{Color, Point, Rect, Theme};
 
 use crate::ctx::PaintCtx;
 use crate::focus::paint_focus_ring;
 
-/// Przełącznik. Widget immediate: trzyma stan „wł.” i podświetlenie.
-#[derive(Debug, Clone, Copy, Default)]
+/// Toggle switch. Immediate widget: holds the “on” state and highlight.
+#[derive(Debug, Clone, Copy)]
 pub struct Switch {
     on: bool,
     hovered: bool,
     focused: bool,
+    enabled: bool,
+}
+
+impl Default for Switch {
+    fn default() -> Self {
+        Self::new(false)
+    }
 }
 
 impl Switch {
@@ -19,7 +26,21 @@ impl Switch {
             on,
             hovered: false,
             focused: false,
+            enabled: true,
         }
+    }
+
+    pub fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
+
+    pub fn set_enabled(&mut self, enabled: bool) {
+        self.enabled = enabled;
+    }
+
+    pub fn is_enabled(&self) -> bool {
+        self.enabled
     }
 
     pub fn is_on(&self) -> bool {
@@ -34,7 +55,7 @@ impl Switch {
         self.hovered = hovered;
     }
 
-    /// Pierścień fokusu (nawigacja `Tab`).
+    /// Focus ring (`Tab` navigation).
     pub fn set_focused(&mut self, focused: bool) {
         self.focused = focused;
     }
@@ -51,24 +72,34 @@ impl Switch {
         rect.contains(p)
     }
 
-    /// Zwraca `true`, jeśli klik trafił w przełącznik (zmianę stanu robi aplikacja).
+    /// Returns `true` if the click hit the switch (the application performs the state change).
     pub fn click_at(&self, rect: Rect, p: Point) -> bool {
-        rect.contains(p)
+        self.enabled && rect.contains(p)
     }
 
     pub fn paint(&self, ctx: &mut PaintCtx, rect: Rect) {
         let theme = *ctx.theme;
         let colors = theme.colors;
-        let bg = if self.on {
-            colors.accent
-        } else if self.hovered {
+        let hovered = self.enabled && self.hovered;
+        let bg = if !self.enabled {
+            if self.on {
+                colors.accent.scale_alpha(0.35)
+            } else {
+                colors.shade.scale_alpha(0.5)
+            }
+        } else if self.on {
+            if hovered {
+                colors.accent.lerp(Color::BLACK, 0.08)
+            } else {
+                colors.accent
+            }
+        } else if hovered {
             colors.shade.scale_alpha(1.8)
         } else {
             colors.shade
         };
         ctx.scene.fill_rounded_rect(rect, rect.height() / 2.0, bg);
 
-        // Promień i wcięcie jako proporcje wysokości, więc geometria skaluje się z metrykami.
         let knob_r = rect.height() * 0.375;
         let inset = rect.height() * 0.125;
         let cy = rect.center().y;
@@ -77,10 +108,15 @@ impl Switch {
         } else {
             rect.x() + inset + knob_r
         };
+        let knob = Rect::from_xywh(knob_x - knob_r, cy - knob_r, knob_r * 2.0, knob_r * 2.0);
         ctx.scene.fill_rounded_rect(
-            Rect::from_xywh(knob_x - knob_r, cy - knob_r, knob_r * 2.0, knob_r * 2.0),
+            knob,
             knob_r,
-            Color::WHITE,
+            if self.enabled {
+                Color::WHITE
+            } else {
+                Color::WHITE.scale_alpha(0.75)
+            },
         );
 
         if self.focused {
@@ -102,6 +138,15 @@ mod tests {
         assert!(s.click_at(rect, Point::new(10.0, 10.0)));
         assert!(!s.click_at(rect, Point::new(100.0, 10.0)));
         assert!(s.is_on());
+    }
+
+    #[test]
+    fn disabled_switch_ignores_hits() {
+        let s = Switch::new(true).enabled(false);
+        let theme = Theme::light();
+        let (w, h) = s.size(&theme);
+        assert!(!s.click_at(Rect::from_xywh(0.0, 0.0, w, h), Point::new(4.0, 4.0)));
+        assert!(Switch::default().is_enabled());
     }
 
     #[test]

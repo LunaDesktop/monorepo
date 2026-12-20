@@ -1,19 +1,19 @@
-//! Benchmark rasteryzacji — baseline dla decyzji o backendzie GPU.
+//! Rasterization benchmark — baseline for GPU backend decisions.
 //!
-//! Uruchomienie (release jest obowiązkowy, inaczej liczby nie mają sensu):
+//! Run (release is mandatory, otherwise the numbers make no sense):
 //!
 //! ```sh
 //! cargo run --release --manifest-path libluna/Cargo.toml \
 //!     -p libluna-render --example render_bench
 //! ```
 //!
-//! Opcje:
-//! - `--json` — wynik w JSON (do CI/porównań),
-//! - `--iters N` — liczba klatek na pomiar (domyślnie 30),
-//! - `--width W --height H` — zamiast standardowego zestawu rozdzielczości.
+//! Options:
+//! - `--json` — result in JSON (for CI/comparisons),
+//! - `--iters N` — number of frames per measurement (default 30),
+//! - `--width W --height H` — instead of the standard set of resolutions.
 //!
-//! Mierzymy **samą rasteryzację** (`Renderer::draw`), bez `wl_shm` i kompozytora.
-//! Czasy obejmują wypełnienie tła, kształty, clip, tekst i obrazy.
+//! We measure **rasterization alone** (`Renderer::draw`), without `wl_shm` and the compositor.
+//! Times include background fill, shapes, clip, text and images.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -180,7 +180,7 @@ fn measure(
     }
 }
 
-/// Deterministyczny „losowy” rozkład — bez zależności od `rand`.
+/// Deterministic "random" distribution — with no dependency on `rand`.
 struct Lcg(u64);
 
 impl Lcg {

@@ -1,14 +1,14 @@
-//! `RadioGroup` — lista opcji z pojedynczym wyborem (radiobuttony).
+//! `RadioGroup` — list of options with single selection (radio buttons).
 //!
-//! Widget immediate: trzyma opcje i indeks wybranej. Aplikacja woła [`RadioGroup::paint`]
-//! oraz [`RadioGroup::index_at`] / [`RadioGroup::click_at`].
+//! Immediate widget: holds the options and the selected index. The application calls [`RadioGroup::paint`]
+//! as well as [`RadioGroup::index_at`] / [`RadioGroup::click_at`].
 
 use libluna_core::style::weight;
 use libluna_core::{Point, Rect, Theme};
 
 use crate::ctx::PaintCtx;
 
-/// Grupa opcji (jeden wybór).
+/// Option group (single selection).
 #[derive(Debug, Clone, Default)]
 pub struct RadioGroup {
     options: Vec<String>,
@@ -55,12 +55,12 @@ impl RadioGroup {
         self.hovered = hovered;
     }
 
-    /// Wysokość całej grupy.
+    /// Height of the whole group.
     pub fn height(&self, theme: &Theme) -> f64 {
         self.options.len() as f64 * theme.metrics.radio.row_h
     }
 
-    /// Prostokąt wiersza opcji `i`.
+    /// Rectangle of option row `i`.
     pub fn row_rect(&self, rect: Rect, i: usize, theme: &Theme) -> Rect {
         Rect::from_xywh(
             rect.x(),
@@ -70,12 +70,12 @@ impl RadioGroup {
         )
     }
 
-    /// Indeks opcji pod punktem `p`.
+    /// Index of the option at point `p`.
     pub fn index_at(&self, rect: Rect, p: Point, theme: &Theme) -> Option<usize> {
         (0..self.options.len()).find(|i| self.row_rect(rect, *i, theme).contains(p))
     }
 
-    /// Wybiera opcję pod punktem `p`. Zwraca `true` przy trafieniu.
+    /// Selects the option at point `p`. Returns `true` on hit.
     pub fn click_at(&mut self, rect: Rect, p: Point, theme: &Theme) -> bool {
         match self.index_at(rect, p, theme) {
             Some(i) => {

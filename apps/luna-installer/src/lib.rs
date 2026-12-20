@@ -28,31 +28,35 @@ pub use plan::{
     RootMode, SwapChoice,
 };
 
+use std::cell::RefCell;
 use std::error::Error;
+use std::rc::Rc;
 use std::time::Duration;
 
 use libluna_core::ThemeSettings;
-use libluna_i18n::{set_locale, tr_args};
+use libluna_i18n::LunaI18n;
 use libluna_platform::{run, AppConfig, Frame};
 
 /// Tytuł instalatora z nazwą systemu operacyjnego.
-pub fn app_title() -> String {
-    let system = libluna_core::os_name();
-    tr_args("Install {system}", &[("system", &system)])
+pub fn app_title(i18n: &LunaI18n) -> String {
+    let system = libluna_services::os::name();
+    i18n.tr_args("Install {system}", &[("system", &system)])
 }
 
 /// Uruchamia okno instalatora (binarka `luna-installer`).
 pub fn run_installer() -> Result<(), Box<dyn Error>> {
-    set_locale(libluna_i18n::preferred_locale());
-    libluna_i18n::load_catalogs_from_dirs();
+    let i18n = Rc::new(RefCell::new(crate::i18n::from_config()));
+    let title = app_title(&i18n.borrow());
+    let poll_i18n = Rc::clone(&i18n);
 
     let settings = ThemeSettings::load();
     let system_dark = libluna_core::system_dark();
 
-    let mut app = App::new();
-    let mut ui_language = libluna_i18n::locale().language().to_owned();
+    let mut app = App::with_i18n(i18n);
+    let mut ui_language = app.language_code();
 
-    let config = AppConfig::new(app_title())
+    let config = AppConfig::new(title)
+        .poll(move || poll_i18n.borrow_mut().poll_config())
         .app_id("eu.luna.Installer")
         .initial_size(980, 720)
         .settings(settings)
@@ -60,10 +64,10 @@ pub fn run_installer() -> Result<(), Box<dyn Error>> {
         .escape_to_exit(false);
 
     run(config, move |frame: &mut Frame| {
-        let language = libluna_i18n::locale().language().to_owned();
+        let language = app.language_code();
         if language != ui_language {
             ui_language = language;
-            frame.set_title(app_title());
+            frame.set_title(app_title(&app.i18n().borrow()));
         }
 
         app.poll_job();
@@ -79,3 +83,5 @@ pub fn run_installer() -> Result<(), Box<dyn Error>> {
         }
     })
 }
+
+pub mod i18n;

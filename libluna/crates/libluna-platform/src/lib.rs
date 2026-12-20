@@ -1,18 +1,18 @@
 //! # libluna-platform
 //!
-//! Warstwa platformy libLuny — odpowiednik GDK w GTK.
+//! libLuna's platform layer — the counterpart of GDK in GTK.
 //!
-//! Odpowiada za połączenie z kompozytorem Wayland (Selene), tworzenie okien przez
-//! `xdg-shell` z dekoracjami po stronie klienta (CSD), bufory `wl_shm`, obsługę
-//! wejścia (`seat`, `xkbcommon`) oraz pętlę zdarzeń.
+//! Responsible for connecting to the Wayland compositor (Selene), creating windows via
+//! `xdg-shell` with client-side decorations (CSD), `wl_shm` buffers, handling
+//! input (`seat`, `xkbcommon`), and the event loop.
 //!
-//! Punkt wejścia to [`run`] z [`AppConfig`]: otwiera okno i wywołuje domknięcie
-//! rysujące przy każdym odświeżeniu. Gdy [`AppConfig::layer`] jest ustawione, zamiast
-//! okna powstaje **powierzchnia warstwowa** (`wlr-layer-shell`) — tak działa panel Luny.
+//! The entry point is [`run`] with [`AppConfig`]: it opens a window and calls the
+//! drawing closure on every refresh. When [`AppConfig::layer`] is set, instead of a
+//! window, a **layer surface** (`wlr-layer-shell`) is created — that is how Luna's panel works.
 
 pub mod window;
 
 pub use window::{run, AppConfig, Frame, InputRegion, LayerConfig, WakeHandle};
 
-/// Warstwy powierzchni (`wlr-layer-shell`) — reeksport dla wygody odbiorców.
+/// Surface layers (`wlr-layer-shell`) — re-exported for consumer convenience.
 pub use smithay_client_toolkit::shell::wlr_layer::{Anchor, Layer};

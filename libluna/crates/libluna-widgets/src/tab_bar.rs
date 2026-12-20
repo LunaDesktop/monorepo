@@ -1,33 +1,35 @@
-//! `TabBar` — pasek zakładek (np. w HeaderBarze).
+//! `TabBar` — tab bar (e.g., in a HeaderBar).
 //!
-//! Widget immediate: trzyma zakładki, bieżący wybór i podświetlenie. Aplikacja wywołuje
-//! [`TabBar::paint`] oraz [`TabBar::index_at`] / [`TabBar::click_at`]. Szerokości zakładek
-//! wynikają z tokenów motywu ([`Metrics::tabs`](luna_core::TabsMetrics)) — w trybie
-//! `expand` są równe, a bez niego dopasowane do etykiety.
+//! Immediate widget: holds tabs, current selection and highlight. The application calls
+//! [`TabBar::paint`] and [`TabBar::index_at`] / [`TabBar::click_at`]. Tab widths
+//! come from theme tokens ([`Metrics::tabs`](luna_core::TabsMetrics)) — in `expand` mode
+//! they are equal, otherwise matched to the label.
 
 use libluna_core::style::weight;
 use libluna_core::{Point, Rect, Theme};
+use libluna_render::TextLayout;
+#[cfg(test)]
 use libluna_render::TextEngine;
 
 use crate::ctx::PaintCtx;
 use crate::icon;
 
-/// Szerokość przycisku przewijania (chevron) na krawędzi paska.
+/// Width of the scroll button (chevron) at the edge of the bar.
 const SCROLL_W: f64 = 22.0;
 
-/// Kierunek przewijania paska zakładek.
+/// Scroll direction of the tab bar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScrollDir {
     Left,
     Right,
 }
 
-/// Pojedyncza zakładka.
+/// Single tab.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Tab {
-    /// Etykieta (już przetłumaczona) — albo klucz, zależnie od aplikacji.
+    /// Label (already translated) — or a key, depending on the application.
     pub title: String,
-    /// Czy pokazywać przycisk zamknięcia.
+    /// Whether to show the close button.
     pub closable: bool,
 }
 
@@ -45,19 +47,21 @@ impl Tab {
     }
 }
 
-/// Pasek zakładek.
+/// Tab bar.
 #[derive(Debug, Clone, Default)]
 pub struct TabBar {
     tabs: Vec<Tab>,
     selected: usize,
     hovered: Option<usize>,
     expand: bool,
-    /// Przesunięcie poziome (gdy zakładki się nie mieszczą).
+    /// Flat style: no rounded pill background, selected tab gets a flat fill + accent underline.
+    flat: bool,
+    /// Horizontal offset (when the tabs do not fit).
     scroll: f64,
 }
 
 impl TabBar {
-    /// Tworzy pasek z listą etykiet (pierwsza zaznaczona, bez przycisków zamknięcia).
+    /// Creates a bar from a list of labels (first selected, no close buttons).
     pub fn new<I, S>(titles: I) -> Self
     where
         I: IntoIterator<Item = S>,
@@ -68,24 +72,32 @@ impl TabBar {
             selected: 0,
             hovered: None,
             expand: true,
+            flat: false,
             scroll: 0.0,
         }
     }
 
-    /// Tworzy pasek z gotowych zakładek.
+    /// Creates a bar from ready-made tabs.
     pub fn with_tabs(tabs: Vec<Tab>) -> Self {
         Self {
             tabs,
             selected: 0,
             hovered: None,
             expand: true,
+            flat: false,
             scroll: 0.0,
         }
     }
 
-    /// Czy zakładki rozciągają się równo na całą szerokość (domyślnie tak).
+    /// Whether the tabs stretch equally across the full width (yes by default).
     pub fn expand(mut self, expand: bool) -> Self {
         self.expand = expand;
+        self
+    }
+
+    /// Flat tab strip: no pill background; the active tab is a flat fill with an accent underline.
+    pub fn flat(mut self, flat: bool) -> Self {
+        self.flat = flat;
         self
     }
 
@@ -109,7 +121,7 @@ impl TabBar {
         self.tabs.get(self.selected).map(|t| t.title.as_str())
     }
 
-    /// Ustawia wybór (poza zakresem jest przycinany).
+    /// Sets the selection (out-of-range values are clamped).
     pub fn set_selected(&mut self, index: usize) {
         if !self.tabs.is_empty() {
             self.selected = index.min(self.tabs.len() - 1);
@@ -120,13 +132,13 @@ impl TabBar {
         self.hovered = hovered;
     }
 
-    /// Wysokość paska (z tokenów motywu).
+    /// Bar height (from theme tokens).
     pub fn height(&self, theme: &Theme) -> f64 {
         theme.metrics.tabs.height
     }
 
-    /// Szerokości zakładek (bez odstępów) dla zadanego prostokąta.
-    fn widths(&self, rect: Rect, text: &TextEngine, theme: &Theme) -> Vec<f64> {
+    /// Tab widths (without gaps) for the given rectangle.
+    fn widths(&self, rect: Rect, text: &dyn TextLayout, theme: &Theme) -> Vec<f64> {
         let m = theme.metrics.tabs;
         let n = self.tabs.len();
         if n == 0 {
@@ -153,8 +165,8 @@ impl TabBar {
         }
     }
 
-    /// Łączna szerokość zawartości (zakładki + odstępy).
-    pub fn content_width(&self, rect: Rect, text: &TextEngine, theme: &Theme) -> f64 {
+    /// Total content width (tabs + gaps).
+    pub fn content_width(&self, rect: Rect, text: &dyn TextLayout, theme: &Theme) -> f64 {
         let m = theme.metrics.tabs;
         let n = self.tabs.len();
         if n == 0 {
@@ -163,8 +175,8 @@ impl TabBar {
         self.widths(rect, text, theme).iter().sum::<f64>() + m.gap * (n as f64 - 1.0)
     }
 
-    /// Maksymalne przewinięcie (0, gdy wszystko się mieści).
-    pub fn max_scroll(&self, rect: Rect, text: &TextEngine, theme: &Theme) -> f64 {
+    /// Maximum scroll (0 when everything fits).
+    pub fn max_scroll(&self, rect: Rect, text: &dyn TextLayout, theme: &Theme) -> f64 {
         let content = self.content_width(rect, text, theme);
         // Gdy się nie mieści, po bokach są przyciski przewijania — one zawężają widok.
         let inset = if content > rect.width() {
@@ -176,8 +188,8 @@ impl TabBar {
         (content - visible).max(0.0)
     }
 
-    /// Czy zakładki nie mieszczą się w pasku (trzeba przewijać).
-    pub fn is_overflowing(&self, rect: Rect, text: &TextEngine, theme: &Theme) -> bool {
+    /// Whether the tabs do not fit in the bar (scrolling is needed).
+    pub fn is_overflowing(&self, rect: Rect, text: &dyn TextLayout, theme: &Theme) -> bool {
         self.max_scroll(rect, text, theme) > 0.5
     }
 
@@ -185,13 +197,13 @@ impl TabBar {
         self.scroll
     }
 
-    /// Ustawia przewinięcie (przycięte do zakresu).
-    pub fn set_scroll(&mut self, scroll: f64, rect: Rect, text: &TextEngine, theme: &Theme) {
+    /// Sets the scroll (clamped to the range).
+    pub fn set_scroll(&mut self, scroll: f64, rect: Rect, text: &dyn TextLayout, theme: &Theme) {
         self.scroll = scroll.clamp(0.0, self.max_scroll(rect, text, theme));
     }
 
-    /// Przewija o `dx`; zwraca `true`, jeśli zawartość da się przewinąć.
-    pub fn on_scroll(&mut self, dx: f64, rect: Rect, text: &TextEngine, theme: &Theme) -> bool {
+    /// Scrolls by `dx`; returns `true` if the content can be scrolled.
+    pub fn on_scroll(&mut self, dx: f64, rect: Rect, text: &dyn TextLayout, theme: &Theme) -> bool {
         if !self.is_overflowing(rect, text, theme) {
             return false;
         }
@@ -199,8 +211,8 @@ impl TabBar {
         true
     }
 
-    /// Przewija tak, aby zakładka `index` była w pełni widoczna.
-    pub fn scroll_into_view(&mut self, index: usize, rect: Rect, text: &TextEngine, theme: &Theme) {
+    /// Scrolls so that tab `index` is fully visible.
+    pub fn scroll_into_view(&mut self, index: usize, rect: Rect, text: &dyn TextLayout, theme: &Theme) {
         let segs = self.segments(rect, text, theme);
         let Some(seg) = segs.get(index).copied() else {
             return;
@@ -219,7 +231,7 @@ impl TabBar {
         }
     }
 
-    /// Prostokąt przycisku przewijania przy danej krawędzi.
+    /// Scroll button rectangle at the given edge.
     fn scroll_button(&self, rect: Rect, dir: ScrollDir) -> Rect {
         let x = match dir {
             ScrollDir::Left => rect.x(),
@@ -228,11 +240,11 @@ impl TabBar {
         Rect::from_xywh(x, rect.y(), SCROLL_W, rect.height())
     }
 
-    /// Czy punkt trafia w przycisk przewijania (tylko gdy jest co przewijać w tę stronę).
+    /// Whether the point hits the scroll button (only when there is something to scroll in that direction).
     pub fn scroll_dir_at(
         &self,
         rect: Rect,
-        text: &TextEngine,
+        text: &dyn TextLayout,
         theme: &Theme,
         p: Point,
     ) -> Option<ScrollDir> {
@@ -250,8 +262,8 @@ impl TabBar {
         }
     }
 
-    /// Prostokąty kolejnych zakładek (z uwzględnieniem przewijania).
-    pub fn segments(&self, rect: Rect, text: &TextEngine, theme: &Theme) -> Vec<Rect> {
+    /// Rectangles of consecutive tabs (accounting for scrolling).
+    pub fn segments(&self, rect: Rect, text: &dyn TextLayout, theme: &Theme) -> Vec<Rect> {
         let m = theme.metrics.tabs;
         let n = self.tabs.len();
         if n == 0 || rect.width() <= 0.0 {
@@ -276,11 +288,11 @@ impl TabBar {
         out
     }
 
-    /// Indeks zakładki pod punktem `p` (lub `None`).
+    /// Index of the tab at point `p` (or `None`).
     pub fn index_at(
         &self,
         rect: Rect,
-        text: &TextEngine,
+        text: &dyn TextLayout,
         theme: &Theme,
         p: Point,
     ) -> Option<usize> {
@@ -289,11 +301,11 @@ impl TabBar {
             .position(|r| r.contains(p))
     }
 
-    /// Indeks zakładki, której przycisk zamknięcia trafiono (tylko zakładki `closable`).
+    /// Index of the tab whose close button was hit (only `closable` tabs).
     pub fn close_at(
         &self,
         rect: Rect,
-        text: &TextEngine,
+        text: &dyn TextLayout,
         theme: &Theme,
         p: Point,
     ) -> Option<usize> {
@@ -311,8 +323,8 @@ impl TabBar {
         None
     }
 
-    /// Obsługuje klik: ustawia wybór. Zwraca `true`, jeśli wybór się zmienił.
-    pub fn click_at(&mut self, rect: Rect, text: &TextEngine, theme: &Theme, p: Point) -> bool {
+    /// Handles a click: sets the selection. Returns `true` if the selection changed.
+    pub fn click_at(&mut self, rect: Rect, text: &dyn TextLayout, theme: &Theme, p: Point) -> bool {
         match self.index_at(rect, text, theme, p) {
             Some(i) if i != self.selected => {
                 self.selected = i;
@@ -323,7 +335,7 @@ impl TabBar {
         }
     }
 
-    /// Rysuje pasek zakładek w prostokącie `rect` (z przycinaniem i przewijaniem).
+    /// Draws the tab bar in rectangle `rect` (with clipping and scrolling).
     pub fn paint(&self, ctx: &mut PaintCtx, rect: Rect) {
         let theme = *ctx.theme;
         let colors = theme.colors;
@@ -340,10 +352,26 @@ impl TabBar {
             let hovered = self.hovered == Some(i) && !selected;
 
             if selected {
-                ctx.scene
-                    .fill_rounded_rect(*seg, radius, colors.shade.scale_alpha(1.8));
+                if self.flat {
+                    ctx.scene.fill_rect(*seg, colors.view_bg);
+                    let line_w = (seg.width() - 16.0).max(0.0);
+                    if line_w > 0.0 {
+                        ctx.scene.fill_rounded_rect(
+                            Rect::from_xywh(seg.x() + 8.0, seg.bottom() - 2.0, line_w, 2.0),
+                            1.0,
+                            colors.accent,
+                        );
+                    }
+                } else {
+                    ctx.scene
+                        .fill_rounded_rect(*seg, radius, colors.shade.scale_alpha(1.8));
+                }
             } else if hovered {
-                ctx.scene.fill_rounded_rect(*seg, radius, colors.shade);
+                if self.flat {
+                    ctx.scene.fill_rect(*seg, colors.shade);
+                } else {
+                    ctx.scene.fill_rounded_rect(*seg, radius, colors.shade);
+                }
             }
 
             let fg = if selected {
@@ -413,13 +441,13 @@ impl TabBar {
     }
 }
 
-/// Środek przycisku zamknięcia w zakładce (wspólny dla rysowania i trafień).
+/// Center of the close button in a tab (shared for drawing and hit tests).
 fn close_center(seg: Rect, close: f64, pad_x: f64) -> Point {
     Point::new(seg.right() - pad_x / 2.0 - close / 2.0, seg.center().y)
 }
 
-/// Skraca etykietę do `max_width`, dodając wielokropek.
-fn elide_label(text: &TextEngine, value: &str, max_width: f64, size: f64, weight: u16) -> String {
+/// Truncates the label to `max_width`, adding an ellipsis.
+fn elide_label(text: &dyn TextLayout, value: &str, max_width: f64, size: f64, weight: u16) -> String {
     if max_width <= 0.0 {
         return String::new();
     }

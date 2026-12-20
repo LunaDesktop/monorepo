@@ -1,23 +1,24 @@
-//! `ViewSwitcher` — segmentowy przełącznik (np. `Lista | Siatka`, `Jasny | Ciemny | Auto`).
+//! `ViewSwitcher` — segmented view switcher (e.g. `List | Grid`, `Light | Dark | Auto`).
 //!
-//! Widget immediate: trzyma etykiety i bieżący wybór. Aplikacja wywołuje [`ViewSwitcher::paint`]
-//! oraz [`ViewSwitcher::click_at`] / [`ViewSwitcher::index_at`].
+//! Immediate widget: holds the labels and current selection. The application calls [`ViewSwitcher::paint`]
+//! as well as [`ViewSwitcher::click_at`] / [`ViewSwitcher::index_at`].
 
 use libluna_core::style::weight;
 use libluna_core::{Insets, Point, Rect};
 
 use crate::ctx::PaintCtx;
 
-/// Segmentowy przełącznik widoku.
+/// Segmented view switcher.
 #[derive(Debug, Clone)]
 pub struct ViewSwitcher {
     labels: Vec<String>,
     selected: usize,
     hovered: Option<usize>,
+    enabled: bool,
 }
 
 impl ViewSwitcher {
-    /// Tworzy przełącznik z listą etykiet (pierwsza zaznaczona).
+    /// Creates a switcher with a list of labels (the first is selected).
     pub fn new<I, S>(labels: I) -> Self
     where
         I: IntoIterator<Item = S>,
@@ -27,6 +28,20 @@ impl ViewSwitcher {
             labels: labels.into_iter().map(Into::into).collect(),
             selected: 0,
             hovered: None,
+            enabled: true,
+        }
+    }
+
+    /// Whether the switcher responds to input and draws the active selection.
+    pub fn enabled(&self) -> bool {
+        self.enabled
+    }
+
+    /// Enables/disables the whole switcher (e.g. a mode locked by the theme).
+    pub fn set_enabled(&mut self, enabled: bool) {
+        self.enabled = enabled;
+        if !enabled {
+            self.hovered = None;
         }
     }
 
@@ -46,19 +61,19 @@ impl ViewSwitcher {
         self.labels.get(self.selected).map(String::as_str)
     }
 
-    /// Ustawia wybór (poza zakresem jest przycinany).
+    /// Sets the selection (out-of-range values are clamped).
     pub fn set_selected(&mut self, index: usize) {
         if !self.labels.is_empty() {
             self.selected = index.min(self.labels.len() - 1);
         }
     }
 
-    /// Ustawia podświetlenie (np. z pozycji wskaźnika).
+    /// Sets the highlight (e.g. from pointer position).
     pub fn set_hovered(&mut self, hovered: Option<usize>) {
-        self.hovered = hovered;
+        self.hovered = if self.enabled { hovered } else { None };
     }
 
-    /// Prostokąty kolejnych segmentów (równy podział szerokości `rect`).
+    /// Rectangles of consecutive segments (equal division of width `rect`).
     pub fn segments(&self, rect: Rect) -> Vec<Rect> {
         let n = self.labels.len();
         if n == 0 || rect.width() <= 0.0 {
@@ -70,9 +85,9 @@ impl ViewSwitcher {
             .collect()
     }
 
-    /// Indeks segmentu pod punktem `p` (lub `None`).
+    /// Index of the segment at point `p` (or `None`).
     pub fn index_at(&self, rect: Rect, p: Point) -> Option<usize> {
-        if !rect.contains(p) {
+        if !self.enabled || !rect.contains(p) {
             return None;
         }
         let n = self.labels.len();
@@ -83,7 +98,7 @@ impl ViewSwitcher {
         Some(((rel * n as f64) as usize).min(n - 1))
     }
 
-    /// Obsługuje klik: ustawia wybór. Zwraca `true`, jeśli wybór się zmienił.
+    /// Handles a click: sets the selection. Returns `true` if the selection changed.
     pub fn click_at(&mut self, rect: Rect, p: Point) -> bool {
         match self.index_at(rect, p) {
             Some(i) if i != self.selected => {
@@ -94,28 +109,39 @@ impl ViewSwitcher {
         }
     }
 
-    /// Rysuje przełącznik w prostokącie `rect`.
+    /// Draws the switcher in rectangle `rect`.
     pub fn paint(&self, ctx: &mut PaintCtx, rect: Rect) {
         let theme = ctx.theme;
         let radius = theme.radius;
         let colors = theme.colors;
         let size = theme.typography.body.size;
 
-        // Tło-segment „szyny”.
+        // Tło-segment „szyny”. Wyłączony przełącznik jest wyraźnie przygaszony.
         let track = rect.inflate(Insets::splat(theme.metrics.segmented.track_pad));
+        let track_color = if self.enabled {
+            colors.shade
+        } else {
+            colors.shade.scale_alpha(0.55)
+        };
         ctx.scene
-            .fill_rounded_rect(track, radius.medium, colors.shade);
+            .fill_rounded_rect(track, radius.medium, track_color);
 
         for (i, seg) in self.segments(rect).iter().enumerate() {
             let selected = i == self.selected;
             if selected {
-                ctx.scene
-                    .fill_rounded_rect(*seg, radius.small, colors.accent);
-            } else if self.hovered == Some(i) {
+                let fill = if self.enabled {
+                    colors.accent
+                } else {
+                    colors.shade.scale_alpha(1.5)
+                };
+                ctx.scene.fill_rounded_rect(*seg, radius.small, fill);
+            } else if self.enabled && self.hovered == Some(i) {
                 ctx.scene
                     .fill_rounded_rect(*seg, radius.small, colors.shade);
             }
-            let fg = if selected {
+            let fg = if !self.enabled {
+                colors.dim_text.scale_alpha(0.75)
+            } else if selected {
                 colors.accent_fg
             } else {
                 colors.text
@@ -168,5 +194,16 @@ mod tests {
         assert_eq!(vs.selected_label(), Some("B"));
         // Klik w już wybrany segment nic nie zmienia.
         assert!(!vs.click_at(rect(), Point::new(90.0, 16.0)));
+    }
+
+    #[test]
+    fn disabled_switcher_ignores_pointer() {
+        let mut vs = ViewSwitcher::new(["A", "B", "C"]);
+        vs.set_enabled(false);
+        assert_eq!(vs.index_at(rect(), Point::new(90.0, 16.0)), None);
+        assert!(!vs.click_at(rect(), Point::new(90.0, 16.0)));
+        assert_eq!(vs.selected(), 0);
+        vs.set_hovered(Some(1));
+        assert_eq!(vs.hovered, None);
     }
 }

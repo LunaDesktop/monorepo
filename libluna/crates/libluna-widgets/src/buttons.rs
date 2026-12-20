@@ -1,11 +1,11 @@
-//! Przyciski GTK4: `ToggleButton`, `LinkButton`, `ColorButton`.
+//! GTK4 buttons: `ToggleButton`, `LinkButton`, `ColorButton`.
 
 use libluna_core::style::weight;
 use libluna_core::{Color, Point, Rect, Theme};
 
 use crate::ctx::PaintCtx;
 
-/// Przycisk przełączany (pozostaje „wciśnięty”).
+/// Toggle button (stays “pressed”).
 #[derive(Debug, Clone, Default)]
 pub struct ToggleButton {
     label: String,
@@ -39,7 +39,7 @@ impl ToggleButton {
         self.hovered = hovered;
     }
 
-    /// Przełącza stan; zwraca nowy stan.
+/// Toggles the state; returns the new state.
     pub fn click_at(&mut self, rect: Rect, p: Point) -> bool {
         if rect.contains(p) {
             self.active = !self.active;
@@ -78,7 +78,7 @@ impl ToggleButton {
     }
 }
 
-/// Przycisk z odnośnikiem (kolor akcentu + podkreślenie).
+/// Link button (accent color + underline).
 #[derive(Debug, Clone, Default)]
 pub struct LinkButton {
     label: String,
@@ -118,7 +118,7 @@ impl LinkButton {
     }
 }
 
-/// Przycisk koloru (próbka koloru); otwiera wybór koloru po stronie aplikacji.
+/// Color button (color swatch); opens color selection on the application side.
 #[derive(Debug, Clone, Copy)]
 pub struct ColorButton {
     color: Color,

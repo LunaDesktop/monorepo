@@ -12,8 +12,9 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use libluna_i18n::tr;
+use libluna_i18n::LunaI18n;
 
+use crate::places::{self, FormatFs};
 use crate::trash;
 
 /// Zadanie do wykonania w tle.
@@ -63,6 +64,12 @@ pub enum Job {
         archive: PathBuf,
         dest: PathBuf,
     },
+    /// Formatuje wymienny nośnik (FAT32/exFAT/ext4/NTFS) przez polkit.
+    FormatDevice {
+        dev: String,
+        fs: FormatFs,
+        label: String,
+    },
 }
 
 /// Decyzja przy konflikcie nazw (dialog w UI).
@@ -104,16 +111,22 @@ pub enum OpsEvent {
 
 /// Uchwyt do kolejki operacji (wątek roboczy żyje do końca procesu).
 pub struct Ops {
-    tx: Sender<Job>,
+    tx: Sender<(Job, LunaI18n)>,
     rx: Receiver<OpsEvent>,
     decisions: Sender<Decision>,
     cancel: Arc<AtomicBool>,
     busy: bool,
+    i18n: LunaI18n,
 }
 
 impl Ops {
     pub fn new() -> Self {
-        let (job_tx, job_rx) = mpsc::channel::<Job>();
+        Self::with_i18n(crate::i18n::new("en"))
+    }
+
+    /// Kolejka operacji z tłumaczeniami aplikacji.
+    pub fn with_i18n(i18n: LunaI18n) -> Self {
+        let (job_tx, job_rx) = mpsc::channel::<(Job, LunaI18n)>();
         let (ev_tx, ev_rx) = mpsc::channel::<OpsEvent>();
         let (decision_tx, decision_rx) = mpsc::channel::<Decision>();
         let cancel = Arc::new(AtomicBool::new(false));
@@ -121,9 +134,9 @@ impl Ops {
         std::thread::Builder::new()
             .name("luna-files-ops".into())
             .spawn(move || {
-                while let Ok(job) = job_rx.recv() {
+                while let Ok((job, i18n)) = job_rx.recv() {
                     flag.store(false, Ordering::SeqCst);
-                    run(job, &ev_tx, &flag, &decision_rx);
+                    run(job, &ev_tx, &flag, &decision_rx, &i18n);
                 }
             })
             .expect("wątek operacji");
@@ -133,7 +146,13 @@ impl Ops {
             decisions: decision_tx,
             cancel,
             busy: false,
+            i18n,
         }
+    }
+
+    /// Aktualizuje język kolejnych zadań po zmianie w Ustawieniach.
+    pub fn set_i18n(&mut self, i18n: LunaI18n) {
+        self.i18n = i18n;
     }
 
     /// Dodaje zadanie; `false`, gdy poprzednie jeszcze trwa.
@@ -141,7 +160,7 @@ impl Ops {
         if self.busy {
             return false;
         }
-        if self.tx.send(job).is_ok() {
+        if self.tx.send((job, self.i18n.clone())).is_ok() {
             self.busy = true;
             true
         } else {
@@ -209,21 +228,30 @@ impl Ctx<'_> {
     }
 }
 
-fn run(job: Job, tx: &Sender<OpsEvent>, cancel: &AtomicBool, decisions: &Receiver<Decision>) {
-    let label = tr(match &job {
-        Job::Copy { .. } => "Copying",
-        Job::Move { .. } => "Moving",
-        Job::Trash { .. } => "Moving to Trash",
-        Job::Delete { .. } => "Deleting",
-        Job::Rename { .. } => "Renaming",
-        Job::RenameMany { .. } => "Renaming",
-        Job::NewFolder { .. } => "Creating folder",
-        Job::Mkdir { .. } => "Creating folder",
-        Job::Restore { .. } => "Restoring",
-        Job::Purge { .. } => "Deleting",
-        Job::Compress { .. } => "Creating archive",
-        Job::Extract { .. } => "Extracting",
-    });
+fn run(
+    job: Job,
+    tx: &Sender<OpsEvent>,
+    cancel: &AtomicBool,
+    decisions: &Receiver<Decision>,
+    i18n: &LunaI18n,
+) {
+    let label = i18n
+        .tr(match &job {
+            Job::Copy { .. } => "Copying",
+            Job::Move { .. } => "Moving",
+            Job::Trash { .. } => "Moving to Trash",
+            Job::Delete { .. } => "Deleting",
+            Job::Rename { .. } => "Renaming",
+            Job::RenameMany { .. } => "Renaming",
+            Job::NewFolder { .. } => "Creating folder",
+            Job::Mkdir { .. } => "Creating folder",
+            Job::Restore { .. } => "Restoring",
+            Job::Purge { .. } => "Deleting",
+            Job::Compress { .. } => "Creating archive",
+            Job::Extract { .. } => "Extracting",
+            Job::FormatDevice { .. } => "Formatting",
+        })
+        .to_owned();
     let _ = tx.send(OpsEvent::Started {
         label: label.clone(),
     });
@@ -246,7 +274,7 @@ fn run(job: Job, tx: &Sender<OpsEvent>, cancel: &AtomicBool, decisions: &Receive
             let mut policy = Policy::Ask;
             for src in &srcs {
                 if ctx.cancelled() {
-                    failed.push(tr("Cancelled"));
+                    failed.push(i18n.tr("Cancelled").to_owned());
                     break;
                 }
                 let Some(name) = src.file_name() else {
@@ -267,7 +295,7 @@ fn run(job: Job, tx: &Sender<OpsEvent>, cancel: &AtomicBool, decisions: &Receive
             let mut policy = Policy::Ask;
             for src in &srcs {
                 if cancel.load(Ordering::SeqCst) {
-                    failed.push(tr("Cancelled"));
+                    failed.push(i18n.tr("Cancelled").to_owned());
                     break;
                 }
                 let Some(name) = src.file_name() else {
@@ -306,7 +334,7 @@ fn run(job: Job, tx: &Sender<OpsEvent>, cancel: &AtomicBool, decisions: &Receive
         }
         Job::Rename { from, to } => {
             if to.exists() {
-                failed.push(tr("A file with that name already exists"));
+                failed.push(i18n.tr("A file with that name already exists").to_owned());
             } else {
                 match fs::rename(&from, &to) {
                     Ok(()) => ok = 1,
@@ -325,14 +353,14 @@ fn run(job: Job, tx: &Sender<OpsEvent>, cancel: &AtomicBool, decisions: &Receive
             };
             for (index, (from, to)) in pairs.iter().enumerate() {
                 if ctx.cancelled() {
-                    failed.push(tr("Cancelled"));
+                    failed.push(i18n.tr("Cancelled").to_owned());
                     break;
                 }
                 if to.exists() {
                     failed.push(format!(
                         "{}: {}",
                         to.display(),
-                        tr("A file with that name already exists")
+                        i18n.tr("A file with that name already exists")
                     ));
                 } else {
                     match fs::rename(from, to) {
@@ -345,7 +373,7 @@ fn run(job: Job, tx: &Sender<OpsEvent>, cancel: &AtomicBool, decisions: &Receive
             }
         }
         Job::NewFolder { parent } => {
-            let dest = unique_dest(&parent, std::ffi::OsStr::new(&tr("New Folder")));
+            let dest = unique_dest(&parent, std::ffi::OsStr::new(i18n.tr("New Folder")));
             match fs::create_dir(&dest) {
                 Ok(()) => {
                     ok = 1;
@@ -381,7 +409,7 @@ fn run(job: Job, tx: &Sender<OpsEvent>, cancel: &AtomicBool, decisions: &Receive
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_default(),
             });
-            match crate::archive::compress(&items, &dest, cancel) {
+            match crate::archive::compress_with_i18n(&items, &dest, cancel, i18n) {
                 Ok(()) => {
                     ok = 1;
                     created = Some(dest);
@@ -398,12 +426,23 @@ fn run(job: Job, tx: &Sender<OpsEvent>, cancel: &AtomicBool, decisions: &Receive
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_default(),
             });
-            match crate::archive::extract(&archive, &dest, cancel) {
+            match crate::archive::extract_with_i18n(&archive, &dest, cancel, i18n) {
                 Ok(()) => {
                     ok = 1;
                     created = Some(dest);
                 }
                 Err(e) => failed.push(format!("{}: {e}", archive.display())),
+            }
+        }
+        Job::FormatDevice { dev, fs, label } => {
+            let _ = tx.send(OpsEvent::Progress {
+                done: 0,
+                total: 0,
+                current: format!("{dev} ({})", fs.name()),
+            });
+            match places::format_device_with_i18n(&dev, fs, &label, i18n) {
+                Ok(()) => ok = 1,
+                Err(e) => failed.push(format!("{dev}: {e}")),
             }
         }
     }

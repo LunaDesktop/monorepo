@@ -1,26 +1,27 @@
-//! `StatusPage` — ekran stanu (pusty/powitalny): ikona, tytuł, opis i opcjonalna akcja.
+//! `StatusPage` — status screen (empty/welcome): icon, title, description and optional action.
 //!
-//! Widget immediate: układa wyśrodkowany blok w zadanym obszarze. Aplikacja woła
-//! [`StatusPage::paint`] oraz [`StatusPage::action_at`] (klik w przycisk akcji).
+//! Immediate widget: it lays out a centered block in the given area. The application calls
+//! [`StatusPage::paint`] and [`StatusPage::action_at`] (click on the action button).
 
 use libluna_core::style::weight;
 use libluna_core::{Point, Rect, Theme};
 
 use crate::ctx::PaintCtx;
+use crate::display::ellipsize_weighted;
 use crate::icon;
 
-/// Ikona ekranu stanu (rysowana wektorowo).
+/// Status screen icon (drawn vectorially).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StatusIcon {
-    /// Katalog (np. „pusty folder”).
+    /// Directory (e.g. “empty folder”).
     Folder,
-    /// Plik.
+    /// File.
     File,
-    /// Wyszukiwanie (np. „brak wyników”).
+    /// Search (e.g. “no results”).
     Search,
 }
 
-/// Prostokąty elementów ekranu stanu.
+/// Rectangles of the status screen elements.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct StatusRects {
     pub icon: Option<Rect>,
@@ -29,7 +30,7 @@ pub struct StatusRects {
     pub action: Option<Rect>,
 }
 
-/// Ekran stanu.
+/// Status screen.
 #[derive(Debug, Clone, Default)]
 pub struct StatusPage {
     icon: Option<StatusIcon>,
@@ -71,7 +72,7 @@ impl StatusPage {
         self.action.is_some()
     }
 
-    /// Wyśrodkowany układ elementów w obszarze `area`.
+    /// Centered layout of elements in the `area`.
     pub fn rects(&self, area: Rect, theme: &Theme) -> StatusRects {
         let m = theme.metrics.status;
         let title_lh = theme.typography.heading.line_height;
@@ -121,14 +122,14 @@ impl StatusPage {
         }
     }
 
-    /// Czy punkt trafia w przycisk akcji.
+    /// Whether the point hits the action button.
     pub fn action_at(&self, area: Rect, theme: &Theme, p: Point) -> bool {
         self.rects(area, theme)
             .action
             .is_some_and(|r| r.contains(p))
     }
 
-    /// Rysuje ekran stanu w obszarze `area`.
+    /// Draws the status screen in the `area`.
     pub fn paint(&self, ctx: &mut PaintCtx, area: Rect) {
         let theme = *ctx.theme;
         let colors = theme.colors;
@@ -145,21 +146,37 @@ impl StatusPage {
             }
         }
 
+        let heading = theme.typography.heading.size;
+        let title = ellipsize_weighted(
+            &self.title,
+            r.title.width().max(0.0),
+            heading,
+            weight::BOLD,
+            ctx.text,
+        );
         ctx.label_center(
             r.title.center().x,
             r.title.center().y,
-            &self.title,
-            theme.typography.heading.size,
+            &title,
+            heading,
             weight::BOLD,
             colors.text,
         );
 
         if let (Some(description), Some(rect)) = (&self.description, r.description) {
+            let body = theme.typography.body.size;
+            let description = ellipsize_weighted(
+                description,
+                rect.width().max(0.0),
+                body,
+                weight::NORMAL,
+                ctx.text,
+            );
             ctx.label_center(
                 rect.center().x,
                 rect.center().y,
-                description,
-                theme.typography.body.size,
+                &description,
+                body,
                 weight::NORMAL,
                 colors.dim_text,
             );
@@ -168,11 +185,19 @@ impl StatusPage {
         if let (Some(label), Some(rect)) = (&self.action, r.action) {
             let radius = theme.radius.small;
             ctx.scene.fill_rounded_rect(rect, radius, colors.accent);
+            let body = theme.typography.body.size;
+            let label = ellipsize_weighted(
+                label,
+                (rect.width() - 2.0 * theme.spacing.md).max(0.0),
+                body,
+                weight::MEDIUM,
+                ctx.text,
+            );
             ctx.label_center(
                 rect.center().x,
                 rect.center().y,
-                label,
-                theme.typography.body.size,
+                &label,
+                body,
                 weight::MEDIUM,
                 colors.accent_fg,
             );

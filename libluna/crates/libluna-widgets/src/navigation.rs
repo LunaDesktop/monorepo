@@ -1,14 +1,14 @@
-//! `NavigationView` / `NavigationSplitView` / `OverlaySplitView` / `Sidebar` — nawigacja.
+//! `NavigationView` / `NavigationSplitView` / `OverlaySplitView` / `Sidebar` — navigation.
 //!
-//! Pomocniki układu i „chrome” nawigacji (jak `AdwNavigationView` i widoki dzielone):
-//! wyznaczają prostokąty paneli i rysują pasek z przyciskiem „wstecz”.
+//! Layout and “chrome” helpers for navigation (like `AdwNavigationView` and split views):
+//! they determine panel rectangles and draw the bar with a “back” button.
 
 use libluna_core::{Insets, Point, Rect, Theme};
 
 use crate::ctx::PaintCtx;
 use crate::icon;
 
-/// Pasek nawigacji: „wstecz” + obszar tytułu + treść strony.
+/// Navigation bar: “back” + title area + page content.
 #[derive(Debug, Clone, Default)]
 pub struct NavigationView {
     depth: usize,
@@ -19,7 +19,7 @@ impl NavigationView {
         Self::default()
     }
 
-    /// Głębokość stosu (0 = strona główna).
+/// Stack depth (0 = main page).
     pub fn depth(&self) -> usize {
         self.depth
     }
@@ -32,7 +32,7 @@ impl NavigationView {
         self.depth += 1;
     }
 
-    /// Zdejmuje stronę; zwraca `true`, jeśli coś zdjęto.
+/// Pops a page; returns `true` if something was popped.
     pub fn pop(&mut self) -> bool {
         if self.depth > 0 {
             self.depth -= 1;
@@ -46,12 +46,12 @@ impl NavigationView {
         theme.metrics.headerbar.height
     }
 
-    /// Pasek nawigacji (nad treścią strony).
+/// Navigation bar (above the page content).
     pub fn bar_rect(&self, rect: Rect, theme: &Theme) -> Rect {
         Rect::from_xywh(rect.x(), rect.y(), rect.width(), Self::bar_height(theme))
     }
 
-    /// Prostokąt treści strony (poniżej paska).
+/// Page content rectangle (below the bar).
     pub fn content_rect(&self, rect: Rect, theme: &Theme) -> Rect {
         let h = Self::bar_height(theme);
         Rect::from_xywh(
@@ -62,7 +62,7 @@ impl NavigationView {
         )
     }
 
-    /// Prostokąt przycisku „wstecz” (gdy jest co zdjąć).
+/// “Back” button rectangle (when there is something to pop).
     pub fn back_rect(&self, rect: Rect, theme: &Theme) -> Option<Rect> {
         if !self.can_pop() {
             return None;
@@ -81,7 +81,7 @@ impl NavigationView {
         self.back_rect(rect, theme).is_some_and(|r| r.contains(p))
     }
 
-    /// Rysuje pasek nawigacji (tło + „wstecz”). Tytuł rysuje aplikacja (np. `WindowTitle`).
+/// Draws the navigation bar (background + “back”). The application draws the title (e.g. `WindowTitle`).
     pub fn paint(&self, ctx: &mut PaintCtx, rect: Rect) {
         let theme = *ctx.theme;
         let bar = self.bar_rect(rect, &theme);
@@ -96,7 +96,7 @@ impl NavigationView {
     }
 }
 
-/// Widok dzielony: panel boczny + treść (panel można schować).
+/// Split view: sidebar panel + content (the panel can be hidden).
 #[derive(Debug, Clone)]
 pub struct NavigationSplitView {
     show_sidebar: bool,
@@ -134,13 +134,13 @@ impl NavigationSplitView {
         self.show_sidebar = !self.show_sidebar;
     }
 
-    /// Prostokąt panelu bocznego (gdy widoczny).
+/// Sidebar panel rectangle (when visible).
     pub fn sidebar_rect(&self, rect: Rect) -> Option<Rect> {
         self.show_sidebar
             .then(|| Rect::from_xywh(rect.x(), rect.y(), self.sidebar_width, rect.height()))
     }
 
-    /// Prostokąt treści (obok panelu, albo cały gdy schowany).
+/// Content rectangle (next to the panel, or full width when hidden).
     pub fn content_rect(&self, rect: Rect) -> Rect {
         let x = if self.show_sidebar {
             self.sidebar_width
@@ -156,7 +156,7 @@ impl NavigationSplitView {
     }
 }
 
-/// Widok dzielony z panelem **nakładanym** (na wąskich oknach).
+/// Split view with an **overlaid** panel (on narrow windows).
 #[derive(Debug, Clone, Default)]
 pub struct OverlaySplitView {
     open: bool,
@@ -188,12 +188,12 @@ impl OverlaySplitView {
         self.open = !self.open;
     }
 
-    /// Prostokąt panelu (przyklejony do lewej).
+/// Panel rectangle (docked to the left).
     pub fn sidebar_rect(&self, rect: Rect) -> Rect {
         Rect::from_xywh(rect.x(), rect.y(), self.sidebar_width, rect.height())
     }
 
-    /// Czy punkt trafia w tło poza panelem (klik zamykający; tylko gdy otwarty).
+/// Whether the point hits the background outside the panel (closing click; only when open).
     pub fn scrim_at(&self, rect: Rect, p: Point) -> bool {
         self.open && !self.sidebar_rect(rect).contains(p)
     }
@@ -210,7 +210,7 @@ impl OverlaySplitView {
     }
 }
 
-/// Panel boczny: tło + krawędź, obszar zawartości na listę ([`NavList`](crate::NavList)).
+/// Sidebar: background + edge, content area for a list ([`NavList`](crate::NavList)).
 #[derive(Debug, Clone, Default)]
 pub struct Sidebar;
 
@@ -219,12 +219,12 @@ impl Sidebar {
         Self
     }
 
-    /// Prostokąt zawartości (bez wewnętrznych wcięć).
+/// Content rectangle (without internal padding).
     pub fn content_rect(&self, rect: Rect, theme: &Theme) -> Rect {
         rect.deflate(Insets::symmetric(theme.spacing.sm, 0.0))
     }
 
-    /// Rysuje tło panelu i krawędź po prawej.
+/// Draws the panel background and the right edge.
     pub fn paint(&self, ctx: &mut PaintCtx, rect: Rect) {
         let theme = *ctx.theme;
         ctx.scene.fill_rect(rect, theme.colors.sidebar_bg);

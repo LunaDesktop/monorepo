@@ -1,16 +1,18 @@
-//! `ShortcutLabel` — skrót klawiszowy jako klawisze (`Ctrl` `+` `N`).
+//! `ShortcutLabel` — keyboard shortcut as keys (`Ctrl` `+` `N`).
 //!
-//! Widget immediate: [`ShortcutLabel::key_rects`] liczy prostokąty klawiszy, a
-//! [`ShortcutLabel::paint`] rysuje je z separatorem `+`. `width`/`height` pozwalają wyrównać
-//! skrót do prawej (np. w [`Menu`](crate::Menu) albo [`ActionRow`](crate::ActionRow)).
+//! Immediate widget: [`ShortcutLabel::key_rects`] computes key rectangles, and
+//! [`ShortcutLabel::paint`] draws them with a `+` separator. `width`/`height` let you align
+//! the shortcut to the right (e.g. in [`Menu`](crate::Menu) or [`ActionRow`](crate::ActionRow)).
 
 use libluna_core::style::weight;
 use libluna_core::{Rect, Theme};
+use libluna_render::TextLayout;
+#[cfg(test)]
 use libluna_render::TextEngine;
 
 use crate::ctx::PaintCtx;
 
-/// Etykieta skrótu klawiszowego.
+/// Keyboard shortcut label.
 #[derive(Debug, Clone, Default)]
 pub struct ShortcutLabel {
     keys: Vec<String>,
@@ -31,7 +33,7 @@ impl ShortcutLabel {
         &self.keys
     }
 
-    /// Skrót jako tekst (np. `Ctrl+N`).
+/// Shortcut as text (e.g. `Ctrl+N`).
     pub fn string(&self) -> String {
         self.keys.join("+")
     }
@@ -44,7 +46,7 @@ impl ShortcutLabel {
         theme.typography.caption.size
     }
 
-    fn key_width(&self, key: &str, theme: &Theme, text: &TextEngine) -> f64 {
+    fn key_width(&self, key: &str, theme: &Theme, text: &dyn TextLayout) -> f64 {
         let m = theme.metrics.shortcut;
         2.0 * m.pad_x
             + text
@@ -52,7 +54,7 @@ impl ShortcutLabel {
                 .width
     }
 
-    fn plus_width(theme: &Theme, text: &TextEngine) -> f64 {
+    fn plus_width(theme: &Theme, text: &dyn TextLayout) -> f64 {
         text.measure("+", Self::caption(theme), weight::NORMAL)
             .width
     }
@@ -62,7 +64,7 @@ impl ShortcutLabel {
         2.0 * m.pad_y + theme.typography.caption.line_height
     }
 
-    pub fn width(&self, theme: &Theme, text: &TextEngine) -> f64 {
+    pub fn width(&self, theme: &Theme, text: &dyn TextLayout) -> f64 {
         let m = theme.metrics.shortcut;
         if self.keys.is_empty() {
             return 0.0;
@@ -76,8 +78,8 @@ impl ShortcutLabel {
         keys + joints
     }
 
-    /// Prostokąty klawiszy, wyrównane do lewej, wyśrodkowane pionowo w `rect`.
-    pub fn key_rects(&self, rect: Rect, theme: &Theme, text: &TextEngine) -> Vec<Rect> {
+/// Key rectangles, left-aligned, vertically centered in `rect`.
+    pub fn key_rects(&self, rect: Rect, theme: &Theme, text: &dyn TextLayout) -> Vec<Rect> {
         let m = theme.metrics.shortcut;
         let h = self.height(theme);
         let y = rect.y() + (rect.height() - h) / 2.0;

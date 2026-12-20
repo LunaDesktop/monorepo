@@ -8,8 +8,8 @@
 #   bin/luna-store (sklep: pacman/pag/apt/dnf/emerge/Flatpak + aktualizacje)
 #   bin/luna-welcome (powitanie, nowości, skrót do instalatora na live ISO)
 #   bin/luna-installer (kreator instalacji systemu Luna z obrazu live)
-#   bin/luna-iso (kreator własnej dystrybucji / live ISO z luna-installer)
-#   libexec/luna/luna-iso-backend (backend budowy ISO, pkexec)
+#   bin/luna-iso (kreator własnej dystrybucji / live ISO z luna-installer;
+#                silnik budowy wbudowany w binarkę, tryb headless przez pkexec)
 #   libexec/luna/luna-install-backend (referencyjny backend instalacji, pkexec)
 #   bin/luna-eq, lib/luna/libluna-eq.so (korektor graficzny: CLI + wtyczka LADSPA)
 #   bin/luna-accounts (pomocnik roota: dodawanie kont i zmiana haseł przez sudo)
@@ -247,7 +247,6 @@ files() {
     }
     emit "selene"   "$lib/selene"          "$dest/bin/selene"          "755"
     emit "selene"   "$root/de/session/selene.desktop" "$dest/share/wayland-sessions/selene.desktop" "644"
-    emit "selene"   "$root/de/session/selene-gpu.desktop" "$dest/share/wayland-sessions/selene-gpu.desktop" "644"
     emit "luna"     "$lib/luna-shell"      "$dest/bin/luna-shell"      "755"
     emit "luna"     "$lib/luna-desktop"    "$dest/bin/luna-desktop"    "755"
     emit "luna"     "$lib/luna-keyring"    "$dest/bin/luna-keyring"    "755"
@@ -341,11 +340,11 @@ files() {
         emit "installer" "$root/de/session/eu.luna.Installer.desktop" "$dest/share/applications/eu.luna.Installer.desktop" "644"
         emit "installer" "$root/apps/luna-installer/data/luna-install-backend" "$dest/libexec/luna/luna-install-backend" "755"
     fi
-    # Kreator własnej dystrybucji (live ISO) + backend (pkexec).
+    # Kreator własnej dystrybucji (live ISO); silnik budowy jest wbudowany
+    # w binarkę luna-iso i uruchamiany przez pkexec (--build-plan).
     if [ "$all" = "all" ] || [ -f "$lib/luna-iso" ]; then
         emit "iso" "$lib/luna-iso" "$dest/bin/luna-iso" "755"
         emit "iso" "$root/de/session/eu.luna.Iso.desktop" "$dest/share/applications/eu.luna.Iso.desktop" "644"
-        emit "iso" "$root/apps/luna-iso/data/luna-iso-backend" "$dest/libexec/luna/luna-iso-backend" "755"
     fi
     emit "base"     "$root/de/session/luna-session" "$dest/bin/luna-session" "755"
     # Target sesji systemd: wciąga `graphical-session.target` zależnością
@@ -353,8 +352,7 @@ files() {
     # `Requisite=graphical-session.target`, więc bez tego targetu nie startują
     # przez D-Bus, a Flatpaki czekają na portal do timeoutu.
     emit "base"     "$root/de/session/luna-session.target" "$systemd_user_dir/luna-session.target" "644"
-    # Sesja z GPU (eksperymentalna, LUNA_GPU=1) — wybór „Luna (eksperymentalna GPU)” w menedżerze logowania.
-    emit "base"     "$root/de/session/luna-session-gpu" "$dest/bin/luna-session-gpu" "755"
+
     # Backend portali XDG dla Luny — bez tego `xdg-desktop-portal` nie wybiera backendu
     # (aplikacje flatpak/żądania portalu kończą się timeoutem).
     emit "base"     "$root/de/session/luna-portals.conf" "$dest/share/xdg-desktop-portal/luna-portals.conf" "644"
@@ -381,11 +379,20 @@ files() {
     emit "base"     "$root/assets/branding/luna.svg" "$dest/share/icons/hicolor/scalable/apps/luna.svg" "644"
     emit "base"     "$root/LICENSE" "$dest/share/licenses/luna/LICENSE" "644"
     local f
-    for f in "$root"/libluna/crates/libluna-i18n/i18n/*.lang; do
+    for f in "$root"/luna-i18n/i18n/*.lang; do
         emit "base" "$f" "$dest/share/luna/i18n/$(basename "$f")" "644"
     done
     for f in "$root"/examples/luna/themes/*.theme; do
         emit "base" "$f" "$dest/share/luna/themes/$(basename "$f")" "644"
+    done
+    for d in "$root"/examples/luna/themes/*/; do
+        [ -d "$d" ] || continue
+        theme="$(basename "$d")"
+        while IFS= read -r f; do
+            [ -n "$f" ] || continue
+            rel="${f#"$d"}"
+            emit "base" "$f" "$dest/share/luna/themes/$theme/$rel" "644"
+        done < <(find "$d" -type f | sort)
     done
 }
 
@@ -598,6 +605,7 @@ sources_for() {
     selene) printf '%s\n' "$root/selene" "$root/libluna" ;;
     luna-greeter | luna-greeter-config) printf '%s\n' "$root/luna-greeter" "$root/libluna" ;;
     luna-settings) printf '%s\n' "$root/apps/luna-settings" "$root/luna" "$root/libluna" ;;
+
     xdg-desktop-portal-luna) printf '%s\n' "$root/apps/xdg-desktop-portal-luna" "$root/libluna" ;;
     luna-package) printf '%s\n' "$root/apps/luna-package" ;;
     luna-package-gui) printf '%s\n' "$root/apps/luna-package-gui" "$root/libluna" ;;
@@ -652,11 +660,15 @@ while IFS='|' read -r comp src dst mode; do
     fi
 done < <(files)
 
-# Migracja wpisów sesji: w 0.0.20 GPU było domyślne i istniała sesja „Luna (bez
-# GPU)”. Wracamy do CPU domyślnie + „Luna (eksperymentalna GPU)”, więc sprzątamy
-# pliki tamtego wariantu — wskazywałyby na nieistniejący launcher.
+# Migracja wpisów sesji: usuwamy dawne warianty „Luna (bez GPU)” i
+# „Luna (eksperymentalna GPU)” — zostaje jedna sesja „Luna” (GPU + fallback CPU).
 if [ -z "$only" ] || [ "$only" = "selene" ] || [ "$only" = "base" ]; then
-    for legacy in "$dest/share/wayland-sessions/selene-cpu.desktop" "$dest/bin/luna-session-cpu"; do
+    for legacy in \
+        "$dest/share/wayland-sessions/selene-cpu.desktop" \
+        "$dest/share/wayland-sessions/selene-gpu.desktop" \
+        "$dest/bin/luna-session-cpu" \
+        "$dest/bin/luna-session-gpu"
+    do
         if [ -e "$legacy" ]; then
             do_cmd rm -f "$legacy"
             say "  usunięto wpis poprzedniej sesji: $legacy"
@@ -828,7 +840,7 @@ if [ "$destdir" = "" ] && [ "$(id -u)" -eq 0 ]; then
     fi
 fi
 
-managed_bins="selene luna-shell luna-desktop luna-lock luna-keyring luna-polkit luna-eq luna-accounts luna-security luna-greeter luna-greeter-config luna-demo luna-settings luna-files luna-media luna-clock luna-calculator luna-tasks luna-store luna-welcome luna-installer luna-iso luna-editor luna-email luna-terminal luna-session luna-session-gpu"
+managed_bins="selene luna-shell luna-desktop luna-lock luna-keyring luna-polkit luna-eq luna-accounts luna-security luna-greeter luna-greeter-config luna-demo luna-settings luna-files luna-media luna-clock luna-calculator luna-tasks luna-store luna-welcome luna-installer luna-iso luna-editor luna-email luna-terminal luna-session"
 
 # ── Inne kopie naszych binarek w PATH ────────────────────────────────────────
 # Typowa pułapka: w /usr/bin leży stary `selene` z poprzedniej instalacji,

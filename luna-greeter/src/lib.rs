@@ -16,3 +16,5 @@ pub mod greetd;
 pub mod sessions;
 pub mod state;
 pub mod users;
+
+pub mod i18n;

@@ -1,46 +1,47 @@
 //! # libluna
 //!
-//! **Fasada** całego toolkitu — jedno wejście dla aplikacji. Zamiast dodawać cztery
-//! zależności i pamiętać o ścieżkach re-eksportów, wystarczy:
+//! **Facade** for the whole toolkit — a single entry point for applications. Instead of adding four
+//! dependencies and keeping track of re-export paths, you only need:
 //!
 //! ```toml
 //! [dependencies]
-//! libluna = { path = "../libluna/crates/libluna" }   # albo { git = "…" }
+//! libluna = { path = "../libluna/crates/libluna" }   # or { git = "…" }
 //! ```
 //!
-//! i w kodzie:
+//! and in code:
 //!
 //! ```
 //! use libluna::prelude::*;
 //! ```
 //!
-//! ## Warstwy (dostępne też pod pełnymi nazwami)
-//! - [`core`] — geometria, kolor, zdarzenia, tokeny motywu, ustawienia wyglądu.
-//! - [`render`] — graf sceny i backend rysowania (CPU).
-//! - [`platform`] — okna Wayland, wejście, pętla zdarzeń.
-//! - [`i18n`] — wielojęzyczność oraz makro [`t!`](crate::t).
+//! ## Layers (also available under full names)
+//! - [`core`] — geometry, color, events, theme tokens, appearance settings.
+//! - [`render`] — scene graph and drawing backend (CPU).
+//! - [`platform`] — Wayland windows, input, event loop.
+//! - [`widgets`] — reusable immediate-mode widgets.
 //!
-//! ## Najszybszy start
-//! Zobacz [`prelude`] oraz przykład `examples/minimal.rs`
-//! (`cargo run -p libluna --example minimal`).
+//! Translations are intentionally **not** part of the toolkit: an application owns
+//! its translation stack (`libluna-i18n` engine or `luna-i18n` runtime) and passes
+//! already-translated strings into widgets and the scene.
+//!
+//! ## Quick start
+//! See [`prelude`] and the examples:
+//! - `examples/minimal.rs` — window, scene and input (`cargo run -p libluna --example minimal`),
+//! - `examples/widgets.rs` — themed [`widgets::Button`] with [`widgets::PaintCtx`]
+//!   (`cargo run -p libluna --example widgets`).
 
 pub use libluna_core as core;
-pub use libluna_i18n as i18n;
 pub use libluna_platform as platform;
 pub use libluna_render as render;
 pub use libluna_widgets as widgets;
 
-/// Makro tłumaczeń z `libluna-i18n` (np. `t!("Application")`).
-pub use libluna_i18n::t;
-
-/// Najczęściej używane typy — wystarczy `use libluna::prelude::*;`.
+/// Most commonly used types — just `use libluna::prelude::*;`.
 pub mod prelude {
     pub use crate::core::event::{ButtonState, Event, KeyEvent, Modifiers, PointerButton};
     pub use crate::core::{
         Accent, Color, Insets, Point, Rect, Size, Theme, ThemePreference, ThemeSettings,
     };
-    pub use crate::i18n::{set_locale, tr, Locale};
     pub use crate::platform::{run, AppConfig, Frame};
-    pub use crate::render::{Scene, SoftwareRenderer, TextEngine, TextRun};
+    pub use crate::render::{Scene, SoftwareRenderer, TextEngine, TextLayout, TextRun};
     pub use crate::widgets::{NavEntry, NavList, PaintCtx, ViewSwitcher};
 }

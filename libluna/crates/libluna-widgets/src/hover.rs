@@ -1,16 +1,16 @@
-//! Śledzenie kursora i spójne podświetlanie elementów pod wskaźnikiem.
+//! Cursor tracking and consistent highlighting of elements under the pointer.
 //!
-//! Panel i launcher rysują się „ręcznie”, więc nie mają drzewa widgetów, które
-//! samo pamiętałoby hover. Ten typ daje jedno miejsce prawdy: aplikacja podaje mu
-//! zdarzenia (`handle_event`), a rysowanie pyta `is_hovered`/`index`.
+//! The panel and launcher are drawn "manually", so they have no widget tree that
+//! would remember hover itself. This type provides a single source of truth: the application feeds it
+//! events (`handle_event`), and drawing queries `is_hovered`/`index`.
 //!
-//! Dla widgetów ze stanem (`set_hovered`) jest [`Hoverable`] i [`Hover::apply`].
+//! For stateful widgets (`set_hovered`) there is [`Hoverable`] and [`Hover::apply`].
 
 use libluna_core::{Color, Event, Point, Rect, Theme};
 
 use crate::ctx::PaintCtx;
 
-/// Pozycja kursora na powierzchni (albo brak, gdy wskaźnik ją opuścił).
+/// Cursor position on the surface (or none when the pointer left it).
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Hover {
     position: Option<Point>,
@@ -33,10 +33,10 @@ impl Hover {
         self.position
     }
 
-    /// Aktualizuje pozycję na podstawie zdarzenia wejścia.
+    /// Updates the position based on an input event.
     ///
-    /// Zwraca `true`, gdy pozycja faktycznie się zmieniła (przydatne do decyzji
-    /// o przerysowaniu). `PointerLeave` czyści hover.
+    /// Returns `true` when the position actually changed (useful for deciding
+    /// whether to redraw). `PointerLeave` clears hover.
     pub fn handle_event(&mut self, event: &Event) -> bool {
         match event {
             Event::PointerMotion { position, .. } => {
@@ -60,8 +60,8 @@ impl Hover {
         self.position.is_some_and(|p| rect.contains(p))
     }
 
-    /// Trafienie z marginesem — dla małych elementów (kropki, przełączniki),
-    /// które mają powiększony obszar klikalny.
+    /// Hit test with margin — for small elements (dots, switches)
+    /// that have an enlarged clickable area.
     pub fn is_hovered_within(&self, rect: Rect, margin: f64) -> bool {
         let Some(p) = self.position else {
             return false;
@@ -72,14 +72,14 @@ impl Hover {
             && p.y <= rect.bottom() + margin
     }
 
-    /// Indeks pierwszego prostokąta pod kursorem (np. kafelka albo wiersza menu).
+    /// Index of the first rect under the cursor (e.g. tile or menu row).
     pub fn index(&self, rects: &[Rect]) -> Option<usize> {
         let p = self.position?;
         rects.iter().position(|r| r.contains(p))
     }
 
-    /// Rysuje standardowe podświetlenie, jeśli `rect` jest pod kursorem.
-    /// Zwraca `true`, gdy coś narysowano.
+    /// Draws the standard highlight if `rect` is under the cursor.
+    /// Returns `true` when something was drawn.
     pub fn paint(&self, ctx: &mut PaintCtx, rect: Rect, radius: f64) -> bool {
         if !self.is_hovered(rect) {
             return false;
@@ -89,18 +89,18 @@ impl Hover {
         true
     }
 
-    /// Ustawia stan hover na widgecie implementującym [`Hoverable`].
+    /// Sets the hover state on a widget implementing [`Hoverable`].
     pub fn apply<W: Hoverable>(&self, rect: Rect, widget: &mut W) {
         widget.set_hovered(self.is_hovered(rect));
     }
 }
 
-/// Standardowy kolor podświetlenia — ten sam, którego używają widgety libLuny.
+/// Standard highlight color — the same one used by libLuna widgets.
 pub fn hover_fill(theme: &Theme) -> Color {
     theme.colors.shade.scale_alpha(1.8)
 }
 
-/// Widget, który potrafi pokazać stan „pod kursorem”.
+/// A widget that can show the "under cursor" state.
 pub trait Hoverable {
     fn set_hovered(&mut self, hovered: bool);
 }

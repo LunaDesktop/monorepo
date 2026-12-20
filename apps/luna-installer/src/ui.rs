@@ -7,8 +7,8 @@ use libluna_core::style::weight;
 use libluna_core::{
     ButtonState, Color, Event, Insets, KeyEvent, Point, PointerButton, Rect, Size, Theme,
 };
-use libluna_i18n::{tr, tr_args};
-use libluna_render::{Scene, TextEngine};
+use libluna_i18n::LunaI18n;
+use libluna_render::{Scene, TextLayout};
 use libluna_widgets::{
     paint_icon, Assistant, Banner, BannerKind, Button, ButtonVariant, ControlsSide, Entry,
     HeaderBar, IconName, PaintCtx, Popover, PopoverPlacement, ProgressBar, ScrollDrag, Spinner,
@@ -164,49 +164,67 @@ impl Stack {
     }
 }
 
-fn assistant_labels(step: Step) -> (String, String) {
+fn assistant_labels(step: Step, i18n: &LunaI18n) -> (String, String) {
     let cancel = if step == Step::Welcome {
-        tr("Cancel")
+        i18n.tr("Cancel").to_owned()
     } else {
-        tr("Back")
+        i18n.tr("Back").to_owned()
     };
     let next = if step == Step::Summary {
-        tr("Install")
+        i18n.tr("Install").to_owned()
     } else {
-        tr("Continue")
+        i18n.tr("Continue").to_owned()
     };
     (cancel, next)
 }
 
-fn step_description(step: Step) -> String {
+fn step_description(step: Step, i18n: &LunaI18n) -> String {
     match step {
         Step::Welcome => String::new(),
-        Step::Language => tr("Choose the language of the installed system and your keyboard layout."),
-        Step::Region => tr("Set the timezone. It is detected automatically and can be changed."),
-        Step::Network => tr("An internet connection is optional, but required for system updates during installation."),
-        Step::Requirements => tr("The installer checks the live image, firmware, memory, power and required tools."),
+        Step::Language => i18n
+            .tr("Choose the language of the installed system and your keyboard layout.")
+            .to_owned(),
+        Step::Region => i18n
+            .tr("Set the timezone. It is detected automatically and can be changed.")
+            .to_owned(),
+        Step::Network => i18n
+            .tr("An internet connection is optional, but required for system updates during installation.")
+            .to_owned(),
+        Step::Requirements => i18n
+            .tr("The installer checks the live image, firmware, memory, power and required tools.")
+            .to_owned(),
         Step::Disk => {
-            let system = libluna_core::os_name();
-            tr_args(
+            let system = libluna_services::os::name();
+            i18n.tr_args(
                 "Choose a disk, then how {system} should use it. Nothing is written until you confirm the summary.",
                 &[("system", &system)],
             )
         }
-        Step::Account => tr("Create the account you will use to log in. It can administer the computer."),
-        Step::Summary => tr("Review every choice before the installer starts."),
-        Step::Progress => tr("Do not turn off the computer. This can take several minutes."),
+        Step::Account => i18n
+            .tr("Create the account you will use to log in. It can administer the computer.")
+            .to_owned(),
+        Step::Summary => i18n
+            .tr("Review every choice before the installer starts.")
+            .to_owned(),
+        Step::Progress => i18n
+            .tr("Do not turn off the computer. This can take several minutes.")
+            .to_owned(),
         Step::Done => String::new(),
     }
 }
 
 fn wizard_assistant(app: &App) -> Assistant {
-    let mut assistant = Assistant::new(Step::WIZARD.iter().map(|step| step.title()));
+    let titles: Vec<String> = {
+        let i18n = app.i18n().borrow();
+        Step::WIZARD.iter().map(|step| step.title(&i18n)).collect()
+    };
+    let mut assistant = Assistant::new(titles);
     assistant.set_current(app.step.index());
     assistant
 }
 
 /// Oblicza układ.
-pub fn layout(app: &App, size: Size, theme: &Theme, text: &TextEngine) -> Layout {
+pub fn layout(app: &App, size: Size, theme: &Theme, text: &dyn TextLayout) -> Layout {
     let header = Rect::from_xywh(
         0.0,
         0.0,
@@ -237,7 +255,7 @@ pub fn layout(app: &App, size: Size, theme: &Theme, text: &TextEngine) -> Layout
             content.width(),
             (content.height() - 52.0).max(0.0),
         );
-        let (cancel_label, next_label) = assistant_labels(app.step);
+        let (cancel_label, next_label) = assistant_labels(app.step, &app.i18n().borrow());
         let [cancel, next] = assistant.buttons(area, text, theme, &cancel_label, &next_label);
         layout.cancel = Some(cancel);
         layout.next = Some(next);
@@ -333,12 +351,12 @@ fn layout_picker(app: &App, area: Rect) -> Option<PickerLayout> {
     })
 }
 
-fn layout_welcome(_app: &App, stack: &mut Stack, layout: &mut Layout) {
-    let system = libluna_core::os_name();
+fn layout_welcome(app: &App, stack: &mut Stack, layout: &mut Layout) {
+    let system = libluna_services::os::name();
     stack.space(76.0);
     stack.note(
         layout,
-        tr_args(
+        app.tr_args(
             "This guided installer copies the running {system} system to a disk.",
             &[("system", &system)],
         ),
@@ -346,29 +364,31 @@ fn layout_welcome(_app: &App, stack: &mut Stack, layout: &mut Layout) {
     stack.space(8.0);
     stack.note(
         layout,
-        tr("You can go back at every step. The disk is erased only after you confirm the summary."),
+        app.tr(
+            "You can go back at every step. The disk is erased only after you confirm the summary.",
+        ),
     );
     stack.space(8.0);
     stack.note(
         layout,
-        tr("On a live image your current session is not changed."),
+        app.tr("On a live image your current session is not changed."),
     );
 }
 
-fn layout_language(_app: &App, stack: &mut Stack, layout: &mut Layout) {
-    stack.label(layout, tr("Language of the installed system"));
+fn layout_language(app: &App, stack: &mut Stack, layout: &mut Layout) {
+    stack.label(layout, app.tr("Language of the installed system"));
     stack.select_row(layout, Hit::OpenPicker(PickerKind::Language));
     stack.space(8.0);
-    stack.label(layout, tr("Keyboard layout"));
+    stack.label(layout, app.tr("Keyboard layout"));
     stack.select_row(layout, Hit::OpenPicker(PickerKind::Layout));
-    stack.label(layout, tr("Layout variant"));
+    stack.label(layout, app.tr("Layout variant"));
     stack.select_row(layout, Hit::OpenPicker(PickerKind::Variant));
-    stack.label(layout, tr("Keyboard model"));
+    stack.label(layout, app.tr("Keyboard model"));
     stack.select_row(layout, Hit::OpenPicker(PickerKind::Model));
 }
 
-fn layout_region(_app: &App, stack: &mut Stack, layout: &mut Layout) {
-    stack.label(layout, tr("Timezone"));
+fn layout_region(app: &App, stack: &mut Stack, layout: &mut Layout) {
+    stack.label(layout, app.tr("Timezone"));
     stack.select_row(layout, Hit::OpenPicker(PickerKind::Timezone));
 }
 
@@ -377,7 +397,7 @@ fn layout_network(app: &App, stack: &mut Stack, layout: &mut Layout) {
     let rect = stack.row_width(layout, Hit::RetryNetwork, 160.0);
     layout.retry_network = Some(rect);
     if app.network.wifi.is_empty() {
-        stack.note(layout, tr("No Wi-Fi networks found."));
+        stack.note(layout, app.tr("No Wi-Fi networks found."));
     } else {
         for (index, _) in app.network.wifi.iter().enumerate() {
             stack.row(layout, Hit::Wifi(index));
@@ -407,21 +427,22 @@ fn layout_requirements(app: &App, stack: &mut Stack, layout: &mut Layout) {
 }
 
 fn layout_disk(app: &App, stack: &mut Stack, layout: &mut Layout) {
-    stack.label(layout, tr("Disk"));
+    let i18n = app.i18n().borrow();
+    stack.label(layout, i18n.tr("Disk"));
     stack.select_row(layout, Hit::OpenPicker(PickerKind::Disk));
     stack.space(8.0);
-    let system = libluna_core::os_name();
+    let system = libluna_services::os::name();
     stack.label(
         layout,
-        tr_args("How should {system} use this disk?", &[("system", &system)]),
+        i18n.tr_args("How should {system} use this disk?", &[("system", &system)]),
     );
     stack.select_row(layout, Hit::OpenPicker(PickerKind::Mode));
-    stack.note(layout, app.options.mode.description());
+    stack.note(layout, app.options.mode.description(&i18n));
     if app.options.mode == PartitionMode::FreeSpace {
         if let Some(disk) = app.selected_disk() {
             stack.note(
                 layout,
-                tr_args(
+                i18n.tr_args(
                     "Unallocated space: {free}",
                     &[("free", &format_size(disk.free_bytes))],
                 ),
@@ -431,22 +452,22 @@ fn layout_disk(app: &App, stack: &mut Stack, layout: &mut Layout) {
 
     if app.options.mode == PartitionMode::Manual {
         stack.space(6.0);
-        stack.label(layout, tr("Root partition"));
+        stack.label(layout, i18n.tr("Root partition"));
         stack.select_row(layout, Hit::OpenPicker(PickerKind::RootPartition));
         if app.options.uefi {
-            stack.label(layout, tr("EFI system partition"));
+            stack.label(layout, i18n.tr("EFI system partition"));
             stack.select_row(layout, Hit::OpenPicker(PickerKind::EfiPartition));
         }
-        stack.label(layout, tr("Swap partition (optional)"));
+        stack.label(layout, i18n.tr("Swap partition (optional)"));
         stack.select_row(layout, Hit::OpenPicker(PickerKind::SwapPartition));
     }
 
     stack.space(6.0);
-    stack.label(layout, tr("Filesystem"));
+    stack.label(layout, i18n.tr("Filesystem"));
     stack.select_row(layout, Hit::OpenPicker(PickerKind::Filesystem));
-    stack.label(layout, tr("Swap file"));
+    stack.label(layout, i18n.tr("Swap file"));
     stack.select_row(layout, Hit::OpenPicker(PickerKind::SwapSize));
-    stack.label(layout, tr("Boot loader"));
+    stack.label(layout, i18n.tr("Boot loader"));
     stack.select_row(layout, Hit::OpenPicker(PickerKind::Bootloader));
     stack.space(8.0);
     stack.row(layout, Hit::EncryptionToggle);
@@ -458,21 +479,24 @@ fn layout_disk(app: &App, stack: &mut Stack, layout: &mut Layout) {
     stack.note(
         layout,
         if app.network.internet {
-            tr("Updates are downloaded during installation (the network is connected).")
+            i18n.tr("Updates are downloaded during installation (the network is connected).")
+                .to_owned()
         } else {
-            tr("Updates require an internet connection.")
+            i18n.tr("Updates require an internet connection.")
+                .to_owned()
         },
     );
 }
 
 fn layout_account(app: &App, stack: &mut Stack, layout: &mut Layout) {
+    let i18n = app.i18n().borrow();
     stack.space(14.0);
     for field in App::ACCOUNT_FIELDS {
         stack.entry(layout, field);
     }
     stack.space(4.0);
     stack.row(layout, Hit::AutologinToggle);
-    stack.label(layout, tr("Root account"));
+    stack.label(layout, i18n.tr("Root account"));
     stack.select_row(layout, Hit::OpenPicker(PickerKind::RootMode));
     if app.root_mode == RootMode::Custom {
         stack.space(24.0);
@@ -481,7 +505,7 @@ fn layout_account(app: &App, stack: &mut Stack, layout: &mut Layout) {
     }
     stack.note(
         layout,
-        tr_args(
+        i18n.tr_args(
             "Language: {locale} · Timezone: {timezone}",
             &[("locale", &app.locale), ("timezone", &app.timezone)],
         ),
@@ -489,7 +513,12 @@ fn layout_account(app: &App, stack: &mut Stack, layout: &mut Layout) {
 }
 
 fn layout_summary(app: &App, stack: &mut Stack, layout: &mut Layout) {
-    let rows = app.plan().map(|plan| plan.summary()).unwrap_or_default();
+    let rows = {
+        let i18n = app.i18n().borrow();
+        app.plan()
+            .map(|plan| plan.summary(&i18n))
+            .unwrap_or_default()
+    };
     for (label, value) in rows {
         let rect = stack.rect(34.0);
         layout.summary_rows.push((label, value, rect));
@@ -502,13 +531,13 @@ fn layout_summary(app: &App, stack: &mut Stack, layout: &mut Layout) {
     if app.options.encrypt {
         stack.note(
             layout,
-            tr("There is no recovery key: losing the passphrase means losing the data."),
+            app.tr("There is no recovery key: losing the passphrase means losing the data."),
         );
     }
     if app.options.update_system {
         stack.note(
             layout,
-            tr("The system will be updated during installation."),
+            app.tr("The system will be updated during installation."),
         );
     }
 }
@@ -555,15 +584,15 @@ fn layout_done(app: &App, stack: &mut Stack, layout: &mut Layout) {
 }
 
 /// Rysuje okno.
-pub fn paint(app: &App, scene: &mut Scene, size: Size, theme: &Theme, text: &TextEngine) {
+pub fn paint(app: &App, scene: &mut Scene, size: Size, theme: &Theme, text: &dyn TextLayout) {
     let lay = layout(app, size, theme, text);
     let mut ctx = PaintCtx::new(scene, theme, text);
     ctx.scene
         .fill_rect(Rect::from_size(size), theme.colors.window_bg);
 
-    let system = libluna_core::os_name();
+    let system = libluna_services::os::name();
     let header = HeaderBar::new()
-        .title(tr_args("Install {system}", &[("system", &system)]))
+        .title(app.tr_args("Install {system}", &[("system", &system)]))
         .controls(ControlsSide::Right);
     let hover_control = app
         .pointer
@@ -572,7 +601,7 @@ pub fn paint(app: &App, scene: &mut Scene, size: Size, theme: &Theme, text: &Tex
 
     if app.step.is_wizard() {
         let assistant = wizard_assistant(app);
-        let (cancel_label, next_label) = assistant_labels(app.step);
+        let (cancel_label, next_label) = assistant_labels(app.step, &app.i18n().borrow());
         assistant.paint(&mut ctx, lay.area, &cancel_label, &next_label);
     }
 
@@ -600,7 +629,7 @@ pub fn paint(app: &App, scene: &mut Scene, size: Size, theme: &Theme, text: &Tex
     scroll.paint_scrollbar(&mut ctx, lay.viewport);
 
     if let Some(message) = &app.banner {
-        paint_banner(&mut ctx, message, lay.area);
+        paint_banner(&mut ctx, message, lay.area, &app.i18n().borrow());
     }
     if lay.picker.is_some() {
         paint_picker(app, &mut ctx, &lay);
@@ -619,11 +648,12 @@ fn paint_picker(app: &App, ctx: &mut PaintCtx, lay: &Layout) {
     ctx.scene
         .fill_rect(lay.area, Color::rgba(0.0, 0.0, 0.0, 0.35));
     Popover::new(PopoverPlacement::Below).paint(ctx, picker_layout.panel);
+    let picker_title = picker.kind.title(&app.i18n().borrow());
     ctx.scene.fill_rect(picker_layout.title, colors.window_bg);
     ctx.label_left(
         picker_layout.title.x(),
         picker_layout.title.center().y,
-        &picker.kind.title(),
+        &picker_title,
         theme.typography.body.size,
         weight::BOLD,
         colors.text,
@@ -647,7 +677,7 @@ fn paint_picker(app: &App, ctx: &mut PaintCtx, lay: &Layout) {
         ctx.label_center(
             picker_layout.list.center().x,
             picker_layout.list.y() + 24.0,
-            &tr("No results"),
+            &app.tr("No results"),
             theme.typography.body.size,
             weight::NORMAL,
             colors.dim_text,
@@ -713,7 +743,7 @@ fn paint_step_title(app: &App, ctx: &mut PaintCtx, lay: &Layout) {
     if !app.step.is_wizard() {
         return;
     }
-    let description = step_description(app.step);
+    let description = step_description(app.step, &app.i18n().borrow());
     if description.is_empty() {
         return;
     }
@@ -751,7 +781,7 @@ fn paint_labels(ctx: &mut PaintCtx, lay: &Layout) {
     }
 }
 
-fn paint_welcome(_app: &App, ctx: &mut PaintCtx, lay: &Layout) {
+fn paint_welcome(app: &App, ctx: &mut PaintCtx, lay: &Layout) {
     let theme = *ctx.theme;
     let colors = theme.colors;
     let area = lay.viewport;
@@ -764,11 +794,11 @@ fn paint_welcome(_app: &App, ctx: &mut PaintCtx, lay: &Layout) {
         icon.deflate(Insets::splat(13.0)),
         colors.accent,
     );
-    let system = libluna_core::os_name();
+    let system = libluna_services::os::name();
     ctx.label_left(
         icon.right() + theme.spacing.md,
         icon.center().y - 8.0,
-        &tr_args("Install {system}", &[("system", &system)]),
+        &app.tr_args("Install {system}", &[("system", &system)]),
         theme.typography.title.size,
         weight::BOLD,
         colors.text,
@@ -776,7 +806,7 @@ fn paint_welcome(_app: &App, ctx: &mut PaintCtx, lay: &Layout) {
     ctx.label_left(
         icon.right() + theme.spacing.md,
         icon.center().y + 20.0,
-        &tr_args("A guided installation of {system}", &[("system", &system)]),
+        &app.tr_args("A guided installation of {system}", &[("system", &system)]),
         theme.typography.body.size,
         weight::NORMAL,
         colors.dim_text,
@@ -816,7 +846,7 @@ fn paint_language(app: &App, ctx: &mut PaintCtx, lay: &Layout) {
             .iter()
             .find(|variant| variant.code == app.keyboard.variant)
             .map(|variant| format!("{} — {}", variant.code, variant.name))
-            .unwrap_or_else(|| tr("No variant"));
+            .unwrap_or_else(|| app.tr("No variant"));
         paint_select_row(
             ctx,
             rect,
@@ -855,6 +885,7 @@ fn paint_region(app: &App, ctx: &mut PaintCtx, lay: &Layout) {
 fn paint_network(app: &App, ctx: &mut PaintCtx, lay: &Layout) {
     let theme = *ctx.theme;
     let colors = theme.colors;
+    let i18n = app.i18n().borrow();
     let status = Rect::from_xywh(
         lay.viewport.x(),
         lay.viewport.y(),
@@ -875,7 +906,7 @@ fn paint_network(app: &App, ctx: &mut PaintCtx, lay: &Layout) {
     ctx.label_left(
         status.x() + theme.spacing.md,
         status.center().y - 8.0,
-        &app.network.status(),
+        &app.network.status(&i18n),
         theme.typography.body.size,
         weight::MEDIUM,
         color,
@@ -884,14 +915,14 @@ fn paint_network(app: &App, ctx: &mut PaintCtx, lay: &Layout) {
         ctx.label_left(
             status.x() + theme.spacing.md,
             status.center().y + 12.0,
-            &tr_args("Interface: {name}", &[("name", interface)]),
+            &i18n.tr_args("Interface: {name}", &[("name", interface)]),
             theme.typography.caption.size,
             weight::NORMAL,
             colors.dim_text,
         );
     }
     if let Some(rect) = lay.row(Hit::RetryNetwork) {
-        let mut button = Button::new(tr("Rescan networks")).variant(ButtonVariant::Flat);
+        let mut button = Button::new(i18n.tr("Rescan networks")).variant(ButtonVariant::Flat);
         button.set_hovered(app.hover == Some(Hit::RetryNetwork));
         button.paint(ctx, rect);
     }
@@ -900,7 +931,7 @@ fn paint_network(app: &App, ctx: &mut PaintCtx, lay: &Layout) {
             paint_choice_row(
                 ctx,
                 rect,
-                &wifi.label(),
+                &wifi.label(&i18n),
                 app.selected_wifi == Some(index),
                 app.hover == Some(Hit::Wifi(index)),
                 true,
@@ -909,7 +940,7 @@ fn paint_network(app: &App, ctx: &mut PaintCtx, lay: &Layout) {
     }
     paint_entry(app, ctx, lay, Field::WifiPassword);
     if let Some(rect) = lay.row(Hit::ConnectWifi) {
-        let mut button = Button::new(tr("Connect")).variant(ButtonVariant::Suggested);
+        let mut button = Button::new(i18n.tr("Connect")).variant(ButtonVariant::Suggested);
         button.set_hovered(app.hover == Some(Hit::ConnectWifi));
         button.paint(ctx, rect);
     }
@@ -918,8 +949,9 @@ fn paint_network(app: &App, ctx: &mut PaintCtx, lay: &Layout) {
 fn paint_requirements(app: &App, ctx: &mut PaintCtx, lay: &Layout) {
     let theme = *ctx.theme;
     let colors = theme.colors;
+    let i18n = app.i18n().borrow();
     if let Some(rect) = lay.row(Hit::RefreshChecks) {
-        let mut button = Button::new(tr("Check again")).variant(ButtonVariant::Flat);
+        let mut button = Button::new(i18n.tr("Check again")).variant(ButtonVariant::Flat);
         button.set_hovered(app.hover == Some(Hit::RefreshChecks));
         button.paint(ctx, rect);
     }
@@ -957,7 +989,7 @@ fn paint_requirements(app: &App, ctx: &mut PaintCtx, lay: &Layout) {
         ctx.label_right(
             rect.right() - theme.spacing.md,
             rect.y() + 12.0,
-            &check.level.label(),
+            &check.level.label(&i18n),
             theme.typography.caption.size,
             weight::BOLD,
             color,
@@ -966,11 +998,12 @@ fn paint_requirements(app: &App, ctx: &mut PaintCtx, lay: &Layout) {
 }
 
 fn paint_disk(app: &App, ctx: &mut PaintCtx, lay: &Layout) {
+    let i18n = app.i18n().borrow();
     if let Some(rect) = lay.row(Hit::OpenPicker(PickerKind::Disk)) {
         let value = app
             .selected_disk()
             .map(|disk| {
-                let mut label = format!("{}  ·  {}", disk.path, disk.detail());
+                let mut label = format!("{}  ·  {}", disk.path, disk.detail(&i18n));
                 if disk.free_bytes > 0 {
                     label.push_str(&format!("  ·  {} free", format_size(disk.free_bytes)));
                 }
@@ -988,7 +1021,7 @@ fn paint_disk(app: &App, ctx: &mut PaintCtx, lay: &Layout) {
         paint_select_row(
             ctx,
             rect,
-            &app.options.mode.label(),
+            &app.options.mode.label(&i18n),
             app.hover == Some(Hit::OpenPicker(PickerKind::Mode)),
         );
     }
@@ -1032,7 +1065,7 @@ fn paint_disk(app: &App, ctx: &mut PaintCtx, lay: &Layout) {
         paint_select_row(
             ctx,
             rect,
-            &app.options.swap.label(),
+            &app.options.swap.label(&i18n),
             app.hover == Some(Hit::OpenPicker(PickerKind::SwapSize)),
         );
     }
@@ -1040,7 +1073,7 @@ fn paint_disk(app: &App, ctx: &mut PaintCtx, lay: &Layout) {
         paint_select_row(
             ctx,
             rect,
-            &app.options.bootloader.label(),
+            &app.options.bootloader.label(&i18n),
             app.hover == Some(Hit::OpenPicker(PickerKind::Bootloader)),
         );
     }
@@ -1048,7 +1081,7 @@ fn paint_disk(app: &App, ctx: &mut PaintCtx, lay: &Layout) {
         paint_check_row(
             ctx,
             rect,
-            &tr("Encrypt the system with LUKS2"),
+            i18n.tr("Encrypt the system with LUKS2"),
             app.options.encrypt,
             app.hover == Some(Hit::EncryptionToggle),
         );
@@ -1059,7 +1092,7 @@ fn paint_disk(app: &App, ctx: &mut PaintCtx, lay: &Layout) {
         paint_check_row(
             ctx,
             rect,
-            &tr("Update the system during installation"),
+            i18n.tr("Update the system during installation"),
             app.options.update_system,
             app.hover == Some(Hit::UpdateToggle),
         );
@@ -1104,6 +1137,7 @@ fn paint_select_row(ctx: &mut PaintCtx, rect: Rect, value: &str, hovered: bool) 
 }
 
 fn paint_account(app: &App, ctx: &mut PaintCtx, lay: &Layout) {
+    let i18n = app.i18n().borrow();
     for field in App::ACCOUNT_FIELDS {
         paint_entry(app, ctx, lay, field);
     }
@@ -1111,7 +1145,7 @@ fn paint_account(app: &App, ctx: &mut PaintCtx, lay: &Layout) {
         paint_check_row(
             ctx,
             rect,
-            &tr("Log in automatically"),
+            i18n.tr("Log in automatically"),
             app.autologin,
             app.hover == Some(Hit::AutologinToggle),
         );
@@ -1120,7 +1154,7 @@ fn paint_account(app: &App, ctx: &mut PaintCtx, lay: &Layout) {
         paint_select_row(
             ctx,
             rect,
-            &app.root_mode.label(),
+            &app.root_mode.label(&i18n),
             app.hover == Some(Hit::OpenPicker(PickerKind::RootMode)),
         );
     }
@@ -1191,11 +1225,11 @@ fn paint_progress(app: &App, ctx: &mut PaintCtx, lay: &Layout) {
             side,
         ),
     );
-    let system = libluna_core::os_name();
+    let system = libluna_services::os::name();
     ctx.label_center(
         lay.viewport.center().x,
         lay.viewport.y() + 6.0 + side + 26.0,
-        &tr_args("Installing {system}", &[("system", &system)]),
+        &app.tr_args("Installing {system}", &[("system", &system)]),
         theme.typography.heading.size,
         weight::BOLD,
         colors.text,
@@ -1258,11 +1292,11 @@ fn paint_done(app: &App, ctx: &mut PaintCtx, lay: &Layout) {
     ctx.scene
         .fill_rounded_rect(circle, 32.0, color.scale_alpha(0.14));
     paint_icon(ctx, icon, circle.deflate(Insets::splat(18.0)), color);
-    let system = libluna_core::os_name();
+    let system = libluna_services::os::name();
     let title = if success {
-        tr_args("{system} is installed", &[("system", &system)])
+        app.tr_args("{system} is installed", &[("system", &system)])
     } else {
-        tr("Installation failed")
+        app.tr("Installation failed")
     };
     ctx.label_center(
         area.center().x,
@@ -1273,9 +1307,9 @@ fn paint_done(app: &App, ctx: &mut PaintCtx, lay: &Layout) {
         colors.text,
     );
     let description = match &app.finished {
-        Some(Ok(())) => tr("Remove the installation medium, then restart the computer."),
+        Some(Ok(())) => app.tr("Remove the installation medium, then restart the computer."),
         Some(Err(error)) => error.clone(),
-        None => tr("The installer has stopped."),
+        None => app.tr("The installer has stopped."),
     };
     ctx.label_center(
         area.center().x,
@@ -1289,16 +1323,16 @@ fn paint_done(app: &App, ctx: &mut PaintCtx, lay: &Layout) {
 
 fn paint_fixed_controls(app: &App, ctx: &mut PaintCtx, lay: &Layout) {
     if let Some(rect) = lay.save_log {
-        let mut button = Button::new(tr("Save log")).variant(ButtonVariant::Flat);
+        let mut button = Button::new(app.tr("Save log")).variant(ButtonVariant::Flat);
         button.set_hovered(app.hover == Some(Hit::SaveLog));
         button.paint(ctx, rect);
     }
     if app.step == Step::Progress {
         if let Some(rect) = lay.log_toggle {
             let mut button = Button::new(if app.show_log {
-                tr("Hide details")
+                app.tr("Hide details")
             } else {
-                tr("Show details")
+                app.tr("Show details")
             })
             .variant(ButtonVariant::Flat);
             button.set_hovered(app.hover == Some(Hit::ToggleLog));
@@ -1306,10 +1340,14 @@ fn paint_fixed_controls(app: &App, ctx: &mut PaintCtx, lay: &Layout) {
         }
     }
     for (hit, label, variant) in [
-        (Hit::Restart, tr("Restart now"), ButtonVariant::Suggested),
-        (Hit::PowerOff, tr("Power off"), ButtonVariant::Flat),
-        (Hit::Retry, tr("Try again"), ButtonVariant::Suggested),
-        (Hit::Close, tr("Close"), ButtonVariant::Flat),
+        (
+            Hit::Restart,
+            app.tr("Restart now"),
+            ButtonVariant::Suggested,
+        ),
+        (Hit::PowerOff, app.tr("Power off"), ButtonVariant::Flat),
+        (Hit::Retry, app.tr("Try again"), ButtonVariant::Suggested),
+        (Hit::Close, app.tr("Close"), ButtonVariant::Flat),
     ] {
         if let Some(rect) = lay.row(hit) {
             let mut button = Button::new(label).variant(variant);
@@ -1333,10 +1371,11 @@ fn paint_entry(app: &App, ctx: &mut PaintCtx, lay: &Layout, field: Field) {
     };
     let theme = *ctx.theme;
     if !matches!(field, Field::LayoutSearch | Field::TimezoneSearch) {
+        let label = field_label(field, &app.i18n().borrow());
         ctx.label_left(
             rect.x(),
             rect.y() - 10.0,
-            &field_label(field),
+            &label,
             theme.typography.caption.size,
             weight::MEDIUM,
             theme.colors.dim_text,
@@ -1358,22 +1397,22 @@ fn paint_entry(app: &App, ctx: &mut PaintCtx, lay: &Layout, field: Field) {
     }
 }
 
-fn field_label(field: Field) -> String {
+fn field_label(field: Field, i18n: &LunaI18n) -> String {
     match field {
-        Field::FullName => tr("Full name"),
-        Field::Username => tr("Username"),
-        Field::Hostname => tr("Computer name"),
-        Field::Password => tr("Password"),
-        Field::ConfirmPassword => tr("Confirm password"),
-        Field::RootPassword => tr("Root password"),
-        Field::RootConfirm => tr("Confirm root password"),
-        Field::LuksPassword => tr("Encryption passphrase"),
-        Field::LuksConfirm => tr("Confirm passphrase"),
-        Field::LayoutSearch => tr("Search keyboard layouts"),
-        Field::TimezoneSearch => tr("Search timezones"),
-        Field::WifiPassword => tr("Wi-Fi password"),
-        Field::Disk => tr("Disk"),
-        Field::Confirmation => tr("Confirmation"),
+        Field::FullName => i18n.tr("Full name").to_owned(),
+        Field::Username => i18n.tr("Username").to_owned(),
+        Field::Hostname => i18n.tr("Computer name").to_owned(),
+        Field::Password => i18n.tr("Password").to_owned(),
+        Field::ConfirmPassword => i18n.tr("Confirm password").to_owned(),
+        Field::RootPassword => i18n.tr("Root password").to_owned(),
+        Field::RootConfirm => i18n.tr("Confirm root password").to_owned(),
+        Field::LuksPassword => i18n.tr("Encryption passphrase").to_owned(),
+        Field::LuksConfirm => i18n.tr("Confirm passphrase").to_owned(),
+        Field::LayoutSearch => i18n.tr("Search keyboard layouts").to_owned(),
+        Field::TimezoneSearch => i18n.tr("Search timezones").to_owned(),
+        Field::WifiPassword => i18n.tr("Wi-Fi password").to_owned(),
+        Field::Disk => i18n.tr("Disk").to_owned(),
+        Field::Confirmation => i18n.tr("Confirmation").to_owned(),
     }
 }
 
@@ -1495,10 +1534,10 @@ fn paint_check_row(ctx: &mut PaintCtx, rect: Rect, label: &str, checked: bool, h
     );
 }
 
-fn paint_banner(ctx: &mut PaintCtx, message: &str, area: Rect) {
+fn paint_banner(ctx: &mut PaintCtx, message: &str, area: Rect, i18n: &LunaI18n) {
     let width = (area.width().min(780.0) - 2.0 * PAD).max(160.0);
     let banner = Rect::from_xywh(area.center().x - width / 2.0, area.y() + 10.0, width, 58.0);
-    Banner::new(tr("Notice"))
+    Banner::new(i18n.tr("Notice"))
         .kind(BannerKind::Error)
         .description(message)
         .paint(ctx, banner);
@@ -1519,7 +1558,7 @@ pub fn handle_events(
     events: &[Event],
     size: Size,
     theme: &Theme,
-    text: &TextEngine,
+    text: &dyn TextLayout,
 ) {
     let lay = layout(app, size, theme, text);
     app.scroll.configure(lay.viewport, lay.content_height);
@@ -1686,7 +1725,7 @@ fn handle_click(app: &mut App, lay: &Layout, theme: &Theme, point: Point) {
         Hit::Retry => app.retry(),
         Hit::ToggleLog => app.show_log = !app.show_log,
         Hit::RetryNetwork => {
-            crate::network::enable_wifi();
+            crate::network::enable_wifi(&app.i18n().borrow());
             app.refresh_network();
         }
         Hit::ConnectWifi => app.connect_selected_wifi(),
@@ -1848,6 +1887,7 @@ mod tests {
     use crate::live::LiveEnvironment;
     use crate::network::NetworkState;
     use crate::translations::LanguageOption;
+    use libluna_render::TextEngine;
     use std::path::PathBuf;
 
     fn app(step: Step) -> App {

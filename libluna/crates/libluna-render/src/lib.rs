@@ -1,22 +1,23 @@
 //! # libluna-render
 //!
-//! Warstwa rysowania libLuny — odpowiednik Gsk w GTK.
+//! The libLuna drawing layer — the equivalent of Gsk in GTK.
 //!
-//! Składa się z dwóch niezależnych kawałków:
+//! It consists of two independent pieces:
 //!
-//! - [`scene`] — **graf sceny** ([`Scene`]): lista prymitywów (prostokąty, zaokrąglone
-//!   prostokąty, obramowania, clip, tekst). Platforma i widgety budują scenę, nie
-//!   dotykając pikseli.
-//! - [`SoftwareRenderer`] — backend **CPU** (tiny-skia + fontdue), który rasteryzuje
-//!   scenę do bufora RGBA8888 gotowego do wysłania przez `wl_shm`.
-//! - [`svg`] — rasteryzacja ikon SVG (`resvg`) do [`ImageData`] oraz eksport
-//!   sceny do SVG ([`scene_to_svg`]).
+//! - [`scene`] — **scene graph** ([`Scene`]): list of primitives (rectangles, rounded
+//!   rectangles, borders, clip, text). The platform and widgets build the scene without
+//!   touching pixels.
+//! - [`SoftwareRenderer`] — **CPU** backend (tiny-skia + fontdue) that rasterizes
+//!   the scene into an RGBA8888 buffer ready to be sent via `wl_shm`.
+//! - [`svg`] — rasterization of SVG icons (`resvg`) to [`ImageData`] and export
+//!   of the scene to SVG ([`scene_to_svg`]).
 //!
-//! Rozdzielenie sceny od backendu pozwala później dodać backend GPU bez zmian
-//! w widgetach.
+//! Separating the scene from the backend allows adding a GPU backend later without changes
+//! in widgets.
 
 pub mod damage;
 pub mod gbm;
+mod glyph;
 pub mod gpu;
 pub mod imageops;
 mod path_cache;
@@ -29,6 +30,7 @@ pub mod text;
 pub mod wallpaper;
 
 pub use damage::{diff_bounds, diff_bounds_in, DamageRect};
+pub use luna_text::{TextLayout, TextSize};
 pub use renderer::Renderer;
 pub use scene::{DmabufImage, DmabufPlane, DrawCommand, ImageData, Scene, TextRun};
 pub use shaped::ShapedText;

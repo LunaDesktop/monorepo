@@ -2,12 +2,14 @@
 //!
 //! Warstwa niezależna od UI — da się ją testować bez okna i bez Waylanda.
 
+use std::cell::RefCell;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::time::UNIX_EPOCH;
 
-use libluna_i18n::tr;
+use libluna_i18n::LunaI18n;
 use libluna_widgets::{Item, ItemKind};
 
 /// Klucz sortowania listy.
@@ -20,13 +22,22 @@ pub enum SortKey {
 }
 
 impl SortKey {
-    pub fn label(self) -> String {
-        tr(match self {
+    fn label_key(self) -> &'static str {
+        match self {
             SortKey::Name => "Name",
             SortKey::Size => "Size",
             SortKey::Modified => "Modified",
             SortKey::Kind => "Type",
-        })
+        }
+    }
+
+    pub fn label(self) -> String {
+        self.label_key().to_owned()
+    }
+
+    /// Tłumaczy etykietę w instancji i18n aplikacji.
+    pub fn label_in(self, i18n: &LunaI18n) -> String {
+        i18n.tr(self.label_key()).to_owned()
     }
 
     pub fn next(self) -> Self {
@@ -54,8 +65,8 @@ pub enum Kind {
 }
 
 impl Kind {
-    pub fn label(self) -> String {
-        tr(match self {
+    fn label_key(self) -> &'static str {
+        match self {
             Kind::Folder => "Folder",
             Kind::Image => "Image",
             Kind::Audio => "Audio",
@@ -65,7 +76,16 @@ impl Kind {
             Kind::Code => "Code",
             Kind::Text => "Text file",
             Kind::Other => "File",
-        })
+        }
+    }
+
+    pub fn label(self) -> String {
+        self.label_key().to_owned()
+    }
+
+    /// Tłumaczy etykietę w instancji i18n aplikacji.
+    pub fn label_in(self, i18n: &LunaI18n) -> String {
+        i18n.tr(self.label_key()).to_owned()
     }
 
     pub fn widget_kind(self) -> ItemKind {
@@ -132,9 +152,25 @@ impl Entry {
         }
     }
 
+    /// Szczegół z tłumaczeniem rodzaju wpisu.
+    pub fn detail_with(&self, i18n: &LunaI18n) -> String {
+        if self.is_dir {
+            Kind::Folder.label_in(i18n)
+        } else {
+            human_size(self.size)
+        }
+    }
+
     pub fn item(&self) -> Item {
         Item::new(self.name.clone())
             .detail(self.detail())
+            .kind(self.kind.widget_kind())
+    }
+
+    /// Element widoku z tłumaczeniem rodzaju wpisu.
+    pub fn item_with(&self, i18n: &LunaI18n) -> Item {
+        Item::new(self.name.clone())
+            .detail(self.detail_with(i18n))
             .kind(self.kind.widget_kind())
     }
 }
@@ -148,11 +184,17 @@ pub struct DirView {
     ascending: bool,
     show_hidden: bool,
     filter: String,
+    i18n: Rc<RefCell<LunaI18n>>,
 }
 
 impl DirView {
     /// Wczytuje katalog (bez podążania za `..`).
     pub fn load(path: impl Into<PathBuf>) -> io::Result<Self> {
+        Self::load_with(path, Rc::new(RefCell::new(crate::i18n::new("en"))))
+    }
+
+    /// Wczytuje katalog z instancją tłumaczeń aplikacji.
+    pub fn load_with(path: impl Into<PathBuf>, i18n: Rc<RefCell<LunaI18n>>) -> io::Result<Self> {
         let path = path.into();
         let entries = read_entries(&path)?;
         let mut view = Self {
@@ -162,6 +204,7 @@ impl DirView {
             ascending: true,
             show_hidden: false,
             filter: String::new(),
+            i18n,
         };
         view.resort();
         Ok(view)
@@ -234,9 +277,10 @@ impl DirView {
 
     /// Lista do `ItemView` (kolejność = `visible()`).
     pub fn items(&self) -> Vec<Item> {
+        let i18n = self.i18n.borrow();
         self.visible()
             .into_iter()
-            .map(|i| self.entries[i].item())
+            .map(|i| self.entries[i].item_with(&i18n))
             .collect()
     }
 
@@ -256,6 +300,8 @@ impl DirView {
     fn resort(&mut self) {
         let key = self.sort;
         let asc = self.ascending;
+        let i18n = Rc::clone(&self.i18n);
+        let i18n = i18n.borrow();
         self.entries.sort_by(|a, b| {
             // Katalogi zawsze przed plikami (też przy sortowaniu malejąco).
             b.is_dir.cmp(&a.is_dir).then_with(|| {
@@ -265,8 +311,8 @@ impl DirView {
                     SortKey::Modified => a.modified.unwrap_or(0).cmp(&b.modified.unwrap_or(0)),
                     SortKey::Kind => a
                         .kind
-                        .label()
-                        .cmp(&b.kind.label())
+                        .label_in(&i18n)
+                        .cmp(&b.kind.label_in(&i18n))
                         .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())),
                 };
                 if asc {
@@ -423,6 +469,7 @@ mod tests {
             ascending: true,
             show_hidden: false,
             filter: String::new(),
+            i18n: Rc::new(RefCell::new(crate::i18n::new("en"))),
         }
     }
 

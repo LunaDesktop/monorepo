@@ -1,56 +1,65 @@
-//! `Entry` — pole tekstowe (jednowierszowe) z kursorem, opcjonalną ikoną wiodącą i czyszczeniem.
+//! `Entry` — single-line text field with cursor, optional leading icon and clearing.
 //!
-//! Widget immediate: trzyma treść i pozycję kursora (indeks bajtowy, zawsze na granicy znaku).
-//! Aplikacja dostarcza zdarzenia klawiatury jako wywołania metod ([`Entry::insert_str`],
-//! [`Entry::backspace`], [`Entry::move_left`]…) i sama decyduje o fokusie ([`Entry::set_focused`]).
+//! Immediate widget: holds the content and cursor position (byte index, always on a character boundary).
+//! The application provides keyboard events as method calls ([`Entry::insert_str`],
+//! [`Entry::backspace`], [`Entry::move_left`]…) and decides focus itself ([`Entry::set_focused`]).
 //!
-//! [`SearchEntry`](crate::SearchEntry) to cienka nakładka: `Entry` z ikoną lupy i czyszczeniem.
+//! [`SearchEntry`](crate::SearchEntry) is a thin wrapper: `Entry` with a magnifier icon and clearing.
 
 use libluna_core::style::weight;
 use libluna_core::{Point, Rect, Theme};
+use libluna_render::TextLayout;
+#[cfg(test)]
 use libluna_render::TextEngine;
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::ctx::PaintCtx;
+use crate::display::ellipsize_weighted;
 use crate::icon;
 use crate::word::{self, WordMode};
 
-/// Ikona wiodąca pola (przed tekstem).
+/// Leading icon of the field (before the text).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EntryIcon {
-    /// Lupka (pola wyszukiwania).
+    /// Magnifier (search fields).
     Search,
-    /// Kłódka (pole hasła).
+    /// Padlock (password field).
     Lock,
 }
 
-/// Pole tekstowe.
+/// Text field.
 #[derive(Debug, Clone, Default)]
 pub struct Entry {
     text: String,
-    /// Pozycja kursora jako indeks bajtowy (zawsze na granicy grafu).
+    /// Cursor position as a byte index (always on a grapheme boundary).
     cursor: usize,
     placeholder: String,
     leading: Option<EntryIcon>,
     clearable: bool,
     focused: bool,
     hover_clear: bool,
-    /// Znak maskujący (np. `•`); `None` gdy tekst widoczny.
+    /// Masking character (e.g. `•`); `None` when text is visible.
     mask: Option<char>,
-    /// Podgląd hasła („oko”): pokazuje jawny tekst mimo maski.
+    /// Password peek ("eye"): shows plain text despite the mask.
     peek: bool,
-    /// Miejsce zarezerwowane po prawej (np. na ikonę „oka”).
+    /// Space reserved on the right (e.g. for the "eye" icon).
     trailing: f64,
-    /// Kotwica zaznaczenia (bajt); `None` = brak zaznaczenia.
+    /// Selection anchor (byte); `None` = no selection.
     anchor: Option<usize>,
-    /// Miganie kursora włączone przez aplikację (np. pole czatu).
+    /// Cursor blinking enabled by the application (e.g. chat field).
     blink: bool,
-    /// Kursor ukryty w bieżącej fazie migania.
+    /// Cursor hidden in the current blink phase.
     hide_caret: bool,
-    /// Punkt wciśnięcia, które może zamienić się w przeciąganie okna.
+    /// Press point that may turn into a window drag.
     ///
     /// Origin of a press that may turn into a window drag (header entries).
     drag_origin: Option<Point>,
+    /// Validation error state (error-colored border).
+    invalid: bool,
+    /// Optional helper/validation message drawn below the field.
+    message: Option<String>,
+    /// Whether the message is an error (error color) rather than neutral help.
+    message_is_error: bool,
 }
 
 impl Entry {
@@ -61,19 +70,19 @@ impl Entry {
         }
     }
 
-    /// Dodaje ikonę wiodącą (np. lupkę).
+    /// Adds a leading icon (e.g. a magnifier).
     pub fn leading(mut self, icon: EntryIcon) -> Self {
         self.leading = Some(icon);
         self
     }
 
-    /// Włącza przycisk czyszczenia („×”) widoczny, gdy pole niepuste.
+    /// Enables a clear button ("×") visible when the field is non-empty.
     pub fn clearable(mut self, clearable: bool) -> Self {
         self.clearable = clearable;
         self
     }
 
-    /// Maskuje tekst znakiem `mask` (np. `•`) — pola haseł.
+    /// Masks text with the `mask` character (e.g. `•`) — password fields.
     pub fn masked(mut self, mask: char) -> Self {
         self.mask = Some(mask);
         self
@@ -87,7 +96,7 @@ impl Entry {
         self.mask.is_some()
     }
 
-    /// Pokazuje jawny tekst mimo maski (podgląd hasła).
+    /// Shows plain text despite the mask (password peek).
     pub fn set_peek(&mut self, peek: bool) {
         self.peek = peek;
     }
@@ -96,7 +105,7 @@ impl Entry {
         self.peek
     }
 
-    /// Rezerwuje miejsce po prawej stronie (np. na ikonę „oka”).
+    /// Reserves space on the right (e.g. for the "eye" icon).
     pub fn set_trailing_space(&mut self, space: f64) {
         self.trailing = space.max(0.0);
     }
@@ -131,8 +140,8 @@ impl Entry {
         self.focused = focused;
     }
 
-    /// Włącza miganie kursora. Aplikacja przełącza fazę przez
-    /// [`Entry::set_caret_visible`] — widget nie zna zegara.
+    /// Enables cursor blinking. The application toggles the phase via
+    /// [`Entry::set_caret_visible`] — the widget has no clock.
     pub fn set_blinking(&mut self, on: bool) {
         self.blink = on;
     }
@@ -141,12 +150,12 @@ impl Entry {
         self.blink
     }
 
-    /// Ustawia widoczność kursora w bieżącej fazie (ignorowane bez migania).
+    /// Sets cursor visibility in the current phase (ignored without blinking).
     pub fn set_caret_visible(&mut self, visible: bool) {
         self.hide_caret = !visible;
     }
 
-    /// Czy kursor ma być widoczny w tej klatce.
+    /// Whether the cursor should be visible in this frame.
     pub fn caret_visible(&self) -> bool {
         !self.blink || !self.hide_caret
     }
@@ -159,15 +168,15 @@ impl Entry {
         self.hover_clear = hovered;
     }
 
-    /// Zapamiętuje wciśnięcie w polu, które może zamienić się w ruch okna.
+    /// Records a press in the field that may turn into a window drag.
     ///
-    /// Sam klik nadal ustawia kursor; dopiero ruch powyżej progu
-    /// (patrz [`Entry::take_window_drag`]) przesuwa okno.
+    /// The click itself still places the cursor; only movement past the threshold
+    /// (see [`Entry::take_window_drag`]) moves the window.
     pub fn begin_drag(&mut self, origin: Point) {
         self.drag_origin = Some(origin);
     }
 
-    /// Zwraca `true`, gdy gest należy potraktować jako przeciąganie okna.
+    /// Returns `true` when the gesture should be treated as a window drag.
     ///
     /// Consumes the candidate so a single press moves the window only once.
     pub fn take_window_drag(&mut self, position: Point, threshold: f64) -> bool {
@@ -182,7 +191,7 @@ impl Entry {
         }
     }
 
-    /// Anuluje kandydata na przeciąganie (zwolnienie przycisku, klik poza polem).
+    /// Cancels the drag candidate (button release, click outside the field).
     pub fn cancel_drag(&mut self) {
         self.drag_origin = None;
     }
@@ -193,7 +202,7 @@ impl Entry {
         self.anchor = None;
     }
 
-    /// Zakres zaznaczenia `(start, end)` w bajtach (albo `None`).
+    /// Selection range `(start, end)` in bytes (or `None`).
     pub fn selection(&self) -> Option<(usize, usize)> {
         let a = self.anchor?;
         if a == self.cursor {
@@ -207,18 +216,18 @@ impl Entry {
         self.selection().is_some()
     }
 
-    /// Zaznaczony tekst (albo `None`).
+    /// Selected text (or `None`).
     pub fn selected_text(&self) -> Option<&str> {
         self.selection().map(|(a, b)| &self.text[a..b])
     }
 
-    /// Ustawia zaznaczenie `start..end` (przycinane do granic znaku); kursor na `end`.
+    /// Sets the selection `start..end` (clamped to character boundaries); cursor at `end`.
     pub fn set_selection(&mut self, start: usize, end: usize) {
         self.anchor = Some(clamp_boundary(&self.text, start));
         self.cursor = clamp_boundary(&self.text, end);
     }
 
-    /// Zaznacza cały tekst.
+    /// Selects all text.
     pub fn select_all(&mut self) {
         self.anchor = Some(0);
         self.cursor = self.text.len();
@@ -228,19 +237,19 @@ impl Entry {
         self.anchor = None;
     }
 
-    /// Zwraca zaznaczenie do schowka aplikacji.
+    /// Returns the selection to the application clipboard.
     pub fn copy(&self) -> Option<String> {
         self.selected_text().map(str::to_owned)
     }
 
-    /// Wycina zaznaczenie (usuwa je i zwraca).
+    /// Cuts the selection (removes and returns it).
     pub fn cut(&mut self) -> Option<String> {
         let s = self.copy()?;
         self.delete_selection();
         Some(s)
     }
 
-    /// Wkleja tekst (zastępuje zaznaczenie).
+    /// Pastes text (replaces the selection).
     pub fn paste(&mut self, s: &str) {
         self.insert_str(s);
     }
@@ -263,7 +272,7 @@ impl Entry {
         }
     }
 
-    /// Wstawia tekst w miejscu kursora (zastępuje zaznaczenie).
+    /// Inserts text at the cursor (replaces the selection).
     pub fn insert_str(&mut self, s: &str) {
         self.delete_selection();
         self.text.insert_str(self.cursor, s);
@@ -275,7 +284,7 @@ impl Entry {
         self.insert_str(c.encode_utf8(&mut buf));
     }
 
-    /// Usuwa znak przed kursorem (albo zaznaczenie).
+    /// Deletes the character before the cursor (or the selection).
     pub fn backspace(&mut self) {
         if self.has_selection() {
             self.delete_selection();
@@ -288,7 +297,7 @@ impl Entry {
         }
     }
 
-    /// Usuwa znak za kursorem (albo zaznaczenie).
+    /// Deletes the character after the cursor (or the selection).
     pub fn delete_forward(&mut self) {
         if self.has_selection() {
             self.delete_selection();
@@ -308,26 +317,26 @@ impl Entry {
         self.move_right_selecting(false);
     }
 
-    /// Ruch kursora w lewo; z `shift` rozciąga zaznaczenie.
+    /// Moves the cursor left; with `shift` extends the selection.
     pub fn move_left_selecting(&mut self, shift: bool) {
         self.begin_or_clear(shift);
         self.cursor = prev_boundary(&self.text, self.cursor);
     }
 
-    /// Ruch kursora w prawo; z `shift` rozciąga zaznaczenie.
+    /// Moves the cursor right; with `shift` extends the selection.
     pub fn move_right_selecting(&mut self, shift: bool) {
         self.begin_or_clear(shift);
         self.cursor = next_boundary(&self.text, self.cursor);
     }
 
-    /// Ruch o słowo w lewo (Ctrl+←), z `shift` rozciąga zaznaczenie.
+    /// Moves by a word to the left (Ctrl+←); with `shift` extends the selection.
     ///
     /// Word-wise move left (Ctrl+←); `shift` extends the selection.
     pub fn move_word_left(&mut self) {
         self.move_word_left_selecting(false);
     }
 
-    /// Ruch o słowo w prawo (Ctrl+→).
+    /// Moves by a word to the right (Ctrl+→).
     ///
     /// Word-wise move right (Ctrl+→).
     pub fn move_word_right(&mut self) {
@@ -344,7 +353,7 @@ impl Entry {
         self.cursor = word::next_word_boundary(&self.text, self.cursor, WordMode::Prose);
     }
 
-    /// Usuwa słowo przed kursorem (Ctrl+Backspace).
+    /// Deletes the word before the cursor (Ctrl+Backspace).
     ///
     /// Deletes the word before the cursor (Ctrl+Backspace).
     pub fn delete_word_backward(&mut self) {
@@ -359,7 +368,7 @@ impl Entry {
         }
     }
 
-    /// Usuwa słowo za kursorem (Ctrl+Delete).
+    /// Deletes the word after the cursor (Ctrl+Delete).
     ///
     /// Deletes the word after the cursor (Ctrl+Delete).
     pub fn delete_word_forward(&mut self) {
@@ -373,8 +382,8 @@ impl Entry {
         }
     }
 
-    /// Zaznacza słowo pod indeksem bajtowym (dwuklik).
-    /// `false`, gdy indeks trafił w czystą spację.
+    /// Selects the word at the byte index (double click).
+    /// `false` when the index lands on pure whitespace.
     ///
     /// Selects the word at `index` (double click); `false` on pure whitespace.
     pub fn select_word_at(&mut self, index: usize) -> bool {
@@ -410,11 +419,51 @@ impl Entry {
         theme.metrics.entry.height
     }
 
+    /// Marks the field as invalid (error border).
+    pub fn set_invalid(&mut self, invalid: bool) {
+        self.invalid = invalid;
+    }
+
+    pub fn is_invalid(&self) -> bool {
+        self.invalid
+    }
+
+    /// Neutral helper text shown under the field.
+    pub fn set_helper_text(&mut self, message: impl Into<String>) {
+        self.message = Some(message.into());
+        self.message_is_error = false;
+    }
+
+    /// Validation error message shown under the field; marks the field as invalid.
+    pub fn set_error_message(&mut self, message: impl Into<String>) {
+        self.message = Some(message.into());
+        self.message_is_error = true;
+        self.invalid = true;
+    }
+
+    pub fn clear_message(&mut self) {
+        self.message = None;
+        self.message_is_error = false;
+    }
+
+    pub fn message(&self) -> Option<&str> {
+        self.message.as_deref()
+    }
+
+    /// Extra height needed below the field for the message (0 when absent).
+    pub fn message_height(&self, theme: &Theme) -> f64 {
+        if self.message.is_some() {
+            theme.typography.caption.line_height + 4.0
+        } else {
+            0.0
+        }
+    }
+
     pub fn contains(&self, rect: Rect, p: Point) -> bool {
         rect.contains(p)
     }
 
-    /// Prostokąt przycisku czyszczenia („×”).
+    /// Clear button rect ("×").
     pub fn clear_rect(&self, rect: Rect, theme: &Theme) -> Rect {
         let m = theme.metrics.entry;
         Rect::from_xywh(
@@ -425,12 +474,12 @@ impl Entry {
         )
     }
 
-    /// Czy punkt trafia w przycisk czyszczenia (tylko gdy pole czyszczalne i niepuste).
+    /// Whether the point hits the clear button (only when the field is clearable and non-empty).
     pub fn clear_at(&self, rect: Rect, theme: &Theme, p: Point) -> bool {
         self.clearable && !self.text.is_empty() && self.clear_rect(rect, theme).contains(p)
     }
 
-    /// Tekst do wyświetlenia (z uwzględnieniem maski hasła i podglądu).
+    /// Text to display (taking the password mask and peek into account).
     fn display_text(&self) -> String {
         match (self.mask, self.peek) {
             (Some(ch), false) => ch.to_string().repeat(self.text.graphemes(true).count()),
@@ -438,7 +487,7 @@ impl Entry {
         }
     }
 
-    /// Prefiks tekstu (w wersji wyświetlanej) do granicy `index` — z uwzględnieniem maski.
+    /// Text prefix (in the displayed version) up to the `index` boundary — taking the mask into account.
     fn display_prefix_at(&self, index: usize) -> String {
         let upto = &self.text[..index];
         match (self.mask, self.peek) {
@@ -447,12 +496,12 @@ impl Entry {
         }
     }
 
-    /// Prefiks tekstu do kursora w wersji wyświetlanej (do wyliczenia pozycji kursora).
+    /// Text prefix up to the cursor in the displayed version (for computing cursor position).
     fn display_prefix(&self) -> String {
         self.display_prefix_at(self.cursor)
     }
 
-    /// Pozycja (x), od której zaczyna się tekst (za ikoną wiodącą, jeśli jest).
+    /// Position (x) where the text starts (after the leading icon, if any).
     fn text_x(&self, rect: Rect, theme: &Theme) -> f64 {
         let m = theme.metrics.entry;
         match self.leading {
@@ -461,11 +510,11 @@ impl Entry {
         }
     }
 
-    /// Przesunięcie tekstu w lewo, gdy kursor wychodzi za prawe pole.
+    /// Text offset to the left when the cursor goes past the right edge.
     ///
-    /// Pola jednowierszowe nie zawijają, więc bez tego długi temat lub adres
-    /// chował kursor za krawędzią i nie dało się dopisać końcówki.
-    fn scroll_offset(&self, rect: Rect, theme: &Theme, text: &TextEngine) -> f64 {
+    /// Single-line fields do not wrap, so without this a long subject or address
+    /// hid the cursor past the edge and the ending could not be typed.
+    fn scroll_offset(&self, rect: Rect, theme: &Theme, text: &dyn TextLayout) -> f64 {
         if !self.focused {
             return 0.0;
         }
@@ -489,9 +538,9 @@ impl Entry {
         }
     }
 
-    /// Indeks bajtowy najbliższy poziomemu położeniu `width` (w pikselach od
-    /// początku tekstu). Zawsze zwraca granicę znaku.
-    fn index_at_width(&self, theme: &Theme, text: &TextEngine, width: f64) -> usize {
+    /// Byte index closest to the horizontal position `width` (in pixels from
+    /// the start of the text). Always returns a character boundary.
+    fn index_at_width(&self, theme: &Theme, text: &dyn TextLayout, width: f64) -> usize {
         let size = theme.typography.body.size;
         let mut best = 0;
         let mut best_distance = f64::INFINITY;
@@ -512,15 +561,15 @@ impl Entry {
         best
     }
 
-    /// Ustawia kursor na podstawie kliknięcia w pole (z uwzględnieniem
-    /// przewinięcia tekstu). `extend` = Shift rozciąga zaznaczenie.
+    /// Sets the cursor based on a field click (taking text
+    /// scrolling into account). `extend` = Shift extends the selection.
     ///
-    /// Zwraca `true`, gdy punkt trafił w pole.
+    /// Returns `true` when the point hit the field.
     pub fn place_cursor(
         &mut self,
         rect: Rect,
         theme: &Theme,
-        text: &TextEngine,
+        text: &dyn TextLayout,
         p: Point,
         extend: bool,
     ) -> bool {
@@ -547,30 +596,35 @@ impl Entry {
         let colors = theme.colors;
         let radius = theme.radius.medium;
 
-        ctx.scene.fill_rounded_rect(rect, radius, colors.shade);
-        let (border, width) = if self.focused {
+        let (border, width) = if self.invalid {
+            (colors.error, if self.focused { 2.0 } else { 1.5 })
+        } else if self.focused {
             (colors.accent, 2.0)
         } else {
             (colors.border, 1.0)
         };
+        ctx.scene.fill_rounded_rect(rect, radius, colors.shade);
         ctx.scene.stroke_rounded_rect(rect, radius, width, border);
 
         let cy = rect.center().y;
         if let Some(icon_kind) = self.leading {
+            let icon_color = if self.invalid {
+                colors.error
+            } else if self.focused {
+                colors.accent
+            } else {
+                colors.dim_text
+            };
             match icon_kind {
                 EntryIcon::Search => icon::search(
                     ctx,
-                    if self.focused {
-                        colors.accent
-                    } else {
-                        colors.dim_text
-                    },
+                    icon_color,
                     Point::new(rect.x() + m.pad_x + m.icon / 2.0, cy),
                     m.icon,
                 ),
                 EntryIcon::Lock => icon::lock(
                     ctx,
-                    colors.dim_text,
+                    icon_color,
                     Point::new(rect.x() + m.pad_x + m.icon / 2.0, cy),
                     m.icon,
                 ),
@@ -648,13 +702,37 @@ impl Entry {
             }
             icon::close(ctx, colors.dim_text, cb, 4.0);
         }
+
+        if let Some(message) = &self.message {
+            let caption = theme.typography.caption;
+            let color = if self.message_is_error {
+                colors.error
+            } else {
+                colors.dim_text
+            };
+            let label = ellipsize_weighted(
+                message,
+                rect.width(),
+                caption.size,
+                weight::NORMAL,
+                ctx.text,
+            );
+            ctx.label_left(
+                rect.x() + 2.0,
+                rect.bottom() + 2.0 + caption.line_height / 2.0,
+                &label,
+                caption.size,
+                weight::NORMAL,
+                color,
+            );
+        }
     }
 }
 
-/// Wspólny interfejs edycji tekstu dla pól ([`Entry`], [`SearchEntry`](crate::SearchEntry)).
+/// Common text-editing interface for fields ([`Entry`], [`SearchEntry`](crate::SearchEntry)).
 ///
-/// Pozwala aplikacji obsłużyć zdarzenia klawiatury jedną funkcją, niezależnie od tego,
-/// czy pole jest „gołym” `Entry`, czy wyspecjalizowanym wariantem.
+/// Lets the application handle keyboard events with one function, regardless of whether
+/// the field is a "plain" `Entry` or a specialized variant.
 pub trait TextInput {
     fn insert_str(&mut self, s: &str);
     fn insert_char(&mut self, c: char);
@@ -664,21 +742,21 @@ pub trait TextInput {
     fn move_right(&mut self);
     fn home(&mut self);
     fn end(&mut self);
-    /// Ruch w lewo; z `shift` rozciąga zaznaczenie.
+    /// Moves left; with `shift` extends the selection.
     fn move_left_selecting(&mut self, shift: bool);
-    /// Ruch w prawo; z `shift` rozciąga zaznaczenie.
+    /// Moves right; with `shift` extends the selection.
     fn move_right_selecting(&mut self, shift: bool);
     fn home_selecting(&mut self, shift: bool);
     fn end_selecting(&mut self, shift: bool);
-    /// Zaznacza cały tekst.
+    /// Selects all text.
     fn select_all(&mut self);
-    /// Usuwa zaznaczenie (bez zmiany tekstu).
+    /// Clears the selection (without changing the text).
     fn clear_selection(&mut self);
-    /// Zwraca zaznaczony tekst (do systemowego schowka).
+    /// Returns the selected text (for the system clipboard).
     fn copy(&self) -> Option<String>;
-    /// Wycina zaznaczenie (usuwa je i zwraca).
+    /// Cuts the selection (removes and returns it).
     fn cut(&mut self) -> Option<String>;
-    /// Wkleja tekst w miejsce kursora (zastępuje zaznaczenie).
+    /// Pastes text at the cursor (replaces the selection).
     fn paste(&mut self, s: &str);
 }
 
@@ -754,7 +832,7 @@ fn next_boundary(s: &str, i: usize) -> usize {
         .unwrap_or(i)
 }
 
-/// Przybliża indeks do najbliższej granicy grafu (w dół) i do długości napisu.
+/// Moves the index to the nearest grapheme boundary (downward) and to the string length.
 fn clamp_boundary(s: &str, i: usize) -> usize {
     let limit = i.min(s.len());
     let mut last = 0usize;
@@ -978,5 +1056,41 @@ mod tests {
         assert!(e.select_word_at(7));
         assert_eq!(e.selected_text(), Some("beta"));
         assert_eq!(e.cursor(), 10);
+    }
+
+    #[test]
+    fn validation_message_and_state() {
+        let theme = Theme::light();
+        let mut e = Entry::new("Nazwa");
+        assert_eq!(e.message(), None);
+        assert_eq!(e.message_height(&theme), 0.0);
+        assert!(!e.is_invalid());
+        e.set_helper_text("Podpowiedź");
+        assert!(!e.is_invalid());
+        assert_eq!(e.message(), Some("Podpowiedź"));
+        assert!(e.message_height(&theme) > 0.0);
+        e.set_error_message("Nieprawidłowa wartość");
+        assert!(e.is_invalid());
+        assert_eq!(e.message(), Some("Nieprawidłowa wartość"));
+        e.clear_message();
+        assert_eq!(e.message(), None);
+        assert_eq!(e.message_height(&theme), 0.0);
+        e.set_invalid(false);
+        assert!(!e.is_invalid());
+    }
+
+    #[test]
+    fn paint_with_message_does_not_panic() {
+        let theme = Theme::light();
+        let text = TextEngine::none();
+        let mut e = Entry::new("Nazwa")
+            .leading(EntryIcon::Search)
+            .clearable(true);
+        e.set_error_message("Błąd walidacji");
+        e.set_focused(true);
+        let mut scene = libluna_render::Scene::new();
+        let mut ctx = PaintCtx::new(&mut scene, &theme, &text);
+        e.paint(&mut ctx, Rect::from_xywh(0.0, 0.0, 200.0, 34.0));
+        assert!(!scene.is_empty());
     }
 }

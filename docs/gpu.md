@@ -89,7 +89,7 @@ krycie w alfie, kolor z uniformu, cache per znak/rozmiar), a wektory (ikony,
 kursor) idą do małych **warstw CPU** rasteryzowanych przez `SoftwareRenderer`
 i rysowanych jako quad dokładnie w tym miejscu sceny — bez zmiany wyglądu.
 4. Wyjście: `glReadPixels` do bufora `Renderer::data()` (fallback bez GBM).
-5. Włączenie: `LUNA_GPU=1` (każda aplikacja libLuny) lub `SELENE_GPU=1` (kompozytor
+5. Włączenie: `LUNA_GPU=1` (domyślnie w sesji Luna; można wyłączyć `LUNA_GPU=0`) lub `SELENE_GPU=1` (kompozytor
    zagnieżdżony). Brak EGL = log + CPU, sesja żyje.
 6. Kryterium: renderer desktop 12,63 → **1,56 ms**; `luna-panel` z `LUNA_GPU=1`
    daje obrazy zgodne z CPU (różnice tylko antyaliasing zaokrągleń).
@@ -124,8 +124,8 @@ Zakres (zrobione):
 1. Global `zwp_linux_dmabuf_v1` **v4** + `zwp_linux_buffer_params_v1`
    (`create` → `created`, `create_immed`, `add`, `destroy`). Global powstaje
    **tylko** gdy `LUNA_GPU=1` i EGL potrafi zaimportować dmabuf. Domyślna sesja
-   „Luna” zostaje na CPU; GPU włącza osobna sesja „Luna (eksperymentalna GPU)”
-   (`de/session/luna-session-gpu`).
+   „Luna” ma GPU włączone (`LUNA_GPU=1`), z automatycznym fallbackiem CPU;
+   do diagnostyki można uruchomić `LUNA_GPU=0 luna-session`.
 2. `feedback` (v4): `format_table` (memfd, **16 B na wpis**: 4 B formatu,
    4 B rezerwy i 8 B modyfikatora — bez rezerwy Xwayland przerywa `assert`-em,
    a Mesa czyta modyfikatory o 4 B za wcześnie), `main_device` i jeden tranche (`tranche_target_device`,
@@ -185,8 +185,9 @@ Waylandzie bez `LUNA_X11_APPS` — **spełnione dla Zed** (patrz pkt 6).
 ### ETAP 3 — pełny GPU dla `Scene` (ścieżki, tekst, clip)
 
 **Status: ✅ podstawy działają** (obrazy, prostokąty, zaokrąglenia, obwódki,
-okręgi, clip prostokątny/zaokrąglony, **tekst z atlasu glifów**; wektory przez
-warstwy CPU).
+okręgi, clip prostokątny/zaokrąglony, **tekst z atlasu glifów**, **batchowanie
+kolejnych kształtów i glifów**; wektory przez warstwy CPU; backend GPU jest
+preferowany domyślnie w `libluna-platform`, z fallbackiem do CPU).
 
 Pozostało:
 1. **Clip stencil** dla wielu zaokrąglonych clipów jednocześnie (dziś ostatni).
@@ -202,11 +203,23 @@ Wielokąt niejednoznaczny/self-intersecting wraca do warstwy CPU (`tiny-skia`).
 Wymuszenie starej ścieżki: `LUNA_GPU_CPU_PATHS=1`. Testy: `tessellate_*` oraz
 `gpu_draws_filled_polygon` / `gpu_draws_stroke_line`.
 
-Zrobione: **atlas glifów** — `TextEngine::glyph` daje krycie + metryki, `GpuRenderer`
-pakuje glify do jednej tekstury (512², półkowy packer, cache per znak/rozmiar) i
-rysuje każdy glif quadem. `advance` liczymy z dokładnego rozmiaru, więc napisy nie
-rozjeżdżają się względem `measure`. Pomiar: desktop 1,49 ms, z czego render 0,40 ms
-(reszta to readback).
+Zrobione: **atlas glifów i batchowanie tekstu** — `TextEngine::glyph` daje krycie +
+metryki; `GpuRenderer` utrzymuje osobne, wielostronicowe atlasy:
+- glify zwykłe: jednokanałowe **R8** (`GL_R8`/`GL_RED` przy `GL_EXT_texture_rg`,
+  w przeciwnym razie `GL_ALPHA` — zawsze 1 bajt/teksel),
+- glify kolorowe (emoji): **RGBA8** (`raster.rgba` z FreeType, premnożone).
+
+Klucz cache to tożsamość fontu (ścieżka/rozmiar pliku), `glyph_id`, fizyczny rozmiar
+(px×2) i flagi rasteryzacji (bold/italic/kolor/hinting). Strony mają 1 px paddingu,
+są zerowane przy tworzeniu, filtrowane `GL_NEAREST` i zwalniane przy `reload_fonts`
+oraz po pełnym zapełnieniu (z domknięciem bieżącego batcha przed usunięciem tekstur).
+
+Kolejne glify (i kolejne kształty SDF) trafiają do dynamicznego VBO jako quady z
+per-wierzchołkowym kolorem, clipem i UV — cały run tekstu to **jeden draw call**
+(zamiast jednego na glif). `advance` liczymy z dokładnego rozmiaru, więc napisy nie
+rozjeżdżają się względem `measure`. `GpuRenderer::stats()` / `total_stats()` zwracają
+liczniki: draw calls, batche, glify, trafienia/pudła cache, uploady tekstur, czas
+przetwarzania sceny i readbacku; `LUNA_GPU_STATS=1` wypisuje podsumowanie co 60 klatek.
 
 Zrobione: **clip zaokrąglony na GPU**. Uniform `round` pakował `(x, y, szerokość,
 promień)`, a shader czytał z tego `(szerokość, wysokość)` i promień — czyli

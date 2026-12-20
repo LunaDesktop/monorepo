@@ -1,26 +1,26 @@
-//! Benchmark backendu GPU vs CPU dla scen pulpitu.
+//! Benchmark of GPU vs CPU backends for desktop scenes.
 //!
-//! Uruchomienie (release obowiązkowo):
+//! Run (release is mandatory):
 //!
 //! ```sh
 //! cargo run --release --manifest-path libluna/Cargo.toml \
 //!     -p libluna-render --example gpu_probe
 //!
-//! # JSON do CI / porównań
+//! # JSON for CI / comparisons
 //! cargo run --release ... --example gpu_probe -- --json
 //! ```
 //!
-//! Mierzy **ten sam** [`Renderer`] co aplikacje: [`GpuRenderer`] (EGL surfaceless +
-//! readback) i [`SoftwareRenderer`]. Sceny:
+//! Measures the **same** [`Renderer`] as applications: [`GpuRenderer`] (EGL surfaceless +
+//! readback) and [`SoftwareRenderer`]. Scenes:
 //!
-//! - `windows` — 30 buforów okien 640×480 (czyste mieszanie pikseli),
-//! - `desktop` — tło 1920×1080, 6 okien, paski tytułu i kursor (realny miks
-//!   GPU + tekst z atlasu glifów + warstwa CPU na wektor).
+//! - `windows` — 30 window buffers 640×480 (pure pixel blending),
+//! - `desktop` — 1920×1080 background, 6 windows, title bars and cursor (a realistic mix
+//!   of GPU + text from the glyph atlas + CPU layer for vectors).
 //!
-//! Wypisuje też czas samego `glReadPixels` — przy wyjściu bez zero-copy to zwykle
-//! największa część budżetu klatki (patrz `docs/gpu.md`, etap 4).
+//! Also prints the time of `glReadPixels` itself — with output without zero-copy this is usually
+//! the largest part of the frame budget (see `docs/gpu.md`, stage 4).
 //!
-//! Kody wyjścia: `0` = OK, `2` = brak EGL, `3` = brak kontekstu.
+//! Exit codes: `0` = OK, `2` = no EGL, `3` = no context.
 
 use std::sync::Arc;
 
@@ -173,7 +173,7 @@ fn main() {
     );
 }
 
-/// 30 buforów okien — czysta kompozycja obrazów.
+/// 30 window buffers — pure image composition.
 fn scene_windows() -> Scene {
     let mut scene = Scene::new();
     for i in 0..30 {
@@ -191,7 +191,7 @@ fn scene_windows() -> Scene {
     scene
 }
 
-/// Realistyczny pulpit: tło, okna z paskami SSD, kursor.
+/// Realistic desktop: background, windows with SSD title bars, cursor.
 fn scene_desktop() -> Scene {
     let mut scene = Scene::new();
     scene.background(Arc::new(patterned(W, H, 0)));

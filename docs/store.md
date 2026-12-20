@@ -25,6 +25,12 @@ pole wyszukiwania na całą szerokość, przełącznik **siatka/lista**
 oraz menu ☰ (nawigacja, odświeżanie `Ctrl+R`, otwarcie `repositories.conf`,
 informacje o wersji).
 
+Karty i wiersze mają kafelkowe ikony źródła, dwuliniowe opisy oraz pigułki stanu
+(**Dostępny** / **Zainstalowane** / **Aktualizacja**). Nagłówek strony używa dużej
+typografii z kafelkową ikoną, a panel szczegółów porządkuje opis i metadane
+w oddzielnej sekcji. Strona **Status** składa się z grup w stylu ustawień libLuny
+(`PreferencesGroup`): bieżąca operacja, źródła, ostatnie operacje i dziennik.
+
 ## Uruchamianie na konkretnym pakiecie
 
 Menu PPM launchera (**Odinstaluj**) uruchamia Sklep z argumentem pakietu:

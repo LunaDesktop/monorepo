@@ -1,7 +1,7 @@
-//! `Spinner` — wskaźnik zajętości: obracający się łuk (bez animacji własnej — fazę
-//! wyznacza aplikacja przez [`Spinner::set_progress`], np. z licznika klatek/czasu).
+//! `Spinner` — busy indicator: a rotating arc (no animation of its own — the phase
+//! is set by the application via [`Spinner::set_progress`], e.g. from a frame/time counter).
 //!
-//! Widget immediate: [`Spinner::paint`] rysuje ślad i łuk w zadanym prostokącie.
+//! Immediate widget: [`Spinner::paint`] draws the track and arc in the given rect.
 
 use std::f64::consts::TAU;
 
@@ -9,13 +9,13 @@ use libluna_core::{Color, Point, Rect, Theme};
 
 use crate::ctx::PaintCtx;
 
-/// Liczba segmentów aproksymujących łuk.
+/// Number of segments approximating the arc.
 const SEGMENTS: usize = 32;
 
-/// Wskaźnik zajętości.
+/// Busy indicator.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Spinner {
-    /// Faza obrotu w zakresie 0..1.
+    /// Rotation phase in the range 0..1.
     progress: f64,
 }
 
@@ -24,7 +24,7 @@ impl Spinner {
         Self::default()
     }
 
-    /// Ustawia fazę obrotu (zawijana do 0..1).
+    /// Sets the rotation phase (wrapped to 0..1).
     pub fn set_progress(&mut self, progress: f64) {
         self.progress = progress.rem_euclid(1.0);
     }
@@ -33,7 +33,7 @@ impl Spinner {
         self.progress
     }
 
-    /// Domyślny bok wskaźnika (z metryk).
+    /// Default side length of the indicator (from metrics).
     pub fn size(&self, theme: &Theme) -> f64 {
         theme.metrics.spinner.size
     }

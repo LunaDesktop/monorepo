@@ -4,9 +4,11 @@
 //! miejscami XDG i polem nazwy pliku. Dzięki temu „Otwórz” i „Zapisz jako”
 //! nie wymagają przepisywania ścieżki z pamięci.
 
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
-use libluna_i18n::tr;
+use libluna_i18n::LunaI18n;
 use libluna_widgets::Entry;
 
 /// Maksymalna liczba pozycji w jednym katalogu.
@@ -35,6 +37,7 @@ pub enum BrowserOutcome {
 }
 
 pub struct FileBrowser {
+    i18n: Rc<RefCell<LunaI18n>>,
     pub mode: BrowserMode,
     pub dir: PathBuf,
     pub entries: Vec<BrowserEntry>,
@@ -46,6 +49,10 @@ pub struct FileBrowser {
 
 impl FileBrowser {
     pub fn new(mode: BrowserMode, start: PathBuf) -> Self {
+        Self::with_i18n(mode, start, Rc::new(RefCell::new(crate::i18n::new("en"))))
+    }
+
+    pub fn with_i18n(mode: BrowserMode, start: PathBuf, i18n: Rc<RefCell<LunaI18n>>) -> Self {
         let dir = if start.is_dir() {
             start.clone()
         } else if let Some(parent) = start.parent().filter(|parent| parent.is_dir()) {
@@ -53,7 +60,7 @@ impl FileBrowser {
         } else {
             std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"))
         };
-        let mut filename = Entry::new(tr("File name"));
+        let mut filename = Entry::new(i18n.borrow().tr("File name").to_owned());
         if mode == BrowserMode::Save {
             if let Some(name) = start.file_name().and_then(|name| name.to_str()) {
                 filename.set_text(name);
@@ -61,6 +68,7 @@ impl FileBrowser {
             filename.set_focused(true);
         }
         let mut browser = Self {
+            i18n,
             mode,
             dir,
             entries: Vec::new(),
@@ -79,19 +87,23 @@ impl FileBrowser {
         browser
     }
 
+    fn tr(&self, key: &str) -> String {
+        self.i18n.borrow().tr(key).to_owned()
+    }
+
     pub fn title(&self) -> String {
         match self.mode {
-            BrowserMode::Open => tr("Open file"),
-            BrowserMode::Save => tr("Save as…"),
-            BrowserMode::Folder => tr("Open folder"),
+            BrowserMode::Open => self.tr("Open file"),
+            BrowserMode::Save => self.tr("Save as…"),
+            BrowserMode::Folder => self.tr("Open folder"),
         }
     }
 
     pub fn action_label(&self) -> String {
         match self.mode {
-            BrowserMode::Open => tr("Open"),
-            BrowserMode::Save => tr("Save"),
-            BrowserMode::Folder => tr("Choose folder"),
+            BrowserMode::Open => self.tr("Open"),
+            BrowserMode::Save => self.tr("Save"),
+            BrowserMode::Folder => self.tr("Choose folder"),
         }
     }
 
@@ -199,19 +211,19 @@ impl FileBrowser {
                 } else if path.is_file() {
                     Some(BrowserOutcome::Open(path))
                 } else {
-                    self.error = Some(tr("File does not exist"));
+                    self.error = Some(self.tr("File does not exist"));
                     None
                 }
             }
             BrowserMode::Save => {
                 let value = self.filename.text().trim().to_owned();
                 if value.is_empty() {
-                    self.error = Some(tr("Enter a file name"));
+                    self.error = Some(self.tr("Enter a file name"));
                     return None;
                 }
                 let path = self.resolve(&value);
                 if path.is_dir() {
-                    self.error = Some(tr("This is a directory"));
+                    self.error = Some(self.tr("This is a directory"));
                     return None;
                 }
                 Some(BrowserOutcome::Save(path))
@@ -235,12 +247,12 @@ impl FileBrowser {
 }
 
 /// Miejsca XDG pokazywane w lewej kolumnie przeglądarki.
-pub fn places() -> Vec<(String, PathBuf)> {
+pub fn places(i18n: &LunaI18n) -> Vec<(String, PathBuf)> {
     let mut out = Vec::new();
     let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
         return vec![("/".to_owned(), PathBuf::from("/"))];
     };
-    out.push((tr("Home"), home.clone()));
+    out.push((i18n.tr("Home").to_owned(), home.clone()));
     for (key, sub) in [
         ("Documents", "Documents"),
         ("Downloads", "Downloads"),
@@ -249,7 +261,7 @@ pub fn places() -> Vec<(String, PathBuf)> {
     ] {
         let path = home.join(sub);
         if path.is_dir() {
-            out.push((tr(key), path));
+            out.push((i18n.tr(key).to_owned(), path));
         }
     }
     out.push(("/".to_owned(), PathBuf::from("/")));

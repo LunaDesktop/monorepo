@@ -12,8 +12,8 @@ use libluna_core::{
     Accent, ButtonState, Event, KeyEvent, Modifiers, Point, PointerButton, PointerEvent, Size,
     ThemePreference, ThemeSettings,
 };
-use libluna_i18n::{set_locale, Locale};
-use libluna_render::{Scene, SoftwareRenderer, TextEngine};
+use libluna_i18n::LunaI18n;
+use libluna_render::{TextLayout, Scene, SoftwareRenderer, TextEngine};
 use libluna_widgets::ViewSwitcher;
 use luna_demo::ui::{self, make_nav, Demo, Popover};
 use tiny_skia::{FilterQuality, IntSize, Pixmap, PixmapPaint, Transform};
@@ -30,7 +30,7 @@ fn press(p: Point) -> Event {
     })
 }
 
-fn render_pixels(settings: &ThemeSettings, demo: &Demo, text: &TextEngine, size: Size) -> Vec<u8> {
+fn render_pixels(settings: &ThemeSettings, demo: &Demo, text: &dyn TextLayout, size: Size) -> Vec<u8> {
     // Headless: domknij trwające animacje, by klatka pokazywała stan ustalony.
     let mut demo = demo.clone();
     demo.tab_stack.advance(1.0, 1.0);
@@ -60,7 +60,6 @@ fn save_png(path: &str, pixels: &[u8]) -> Result<(), Box<dyn Error>> {
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
-    set_locale(Locale::new("pl"));
     // Katalog ze stylami (przykłady w repozytorium) — dla kroku wyboru stylu.
     let themes =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/luna/themes");
@@ -68,7 +67,7 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     let size = Size::new(W as f64, H as f64);
     let text = TextEngine::system();
-    let mut demo = Demo::default();
+    let mut demo = Demo::with_i18n(luna_demo::i18n::new("pl"));
     let mut settings = ThemeSettings::default();
 
     let mut frames: Vec<Vec<u8>> = Vec::new();
@@ -128,7 +127,9 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     // 4. Klik pozycji „Sieć" w menu nawigacji (indeks elementu 5).
     let theme = settings.resolve(false);
-    let c = make_nav().rows(layout!().sidebar, &theme)[5].rect.center();
+    let c = make_nav(&demo).rows(layout!().sidebar, &theme)[5]
+        .rect
+        .center();
     click!(c);
     assert_eq!(
         demo.nav_selected,
@@ -323,8 +324,13 @@ fn main() -> Result<(), Box<dyn Error>> {
         "styles popover did not open"
     );
     let theme = settings.resolve_themed(false);
+    let nord_index = ui::style_list()
+        .iter()
+        .position(|style| style.id == "nord")
+        .expect("styl nord w examples/luna/themes")
+        + 1;
     let nord = ui::popover_menu(size, &theme, &text, &layout!(), &demo)
-        .map(|(panel, menu)| menu.rows(panel, &theme)[1].rect.center())
+        .map(|(panel, menu)| menu.rows(panel, &theme)[nord_index].rect.center())
         .expect("style list");
     click!(nord);
     assert_eq!(settings.style(), Some("nord"), "style not applied");

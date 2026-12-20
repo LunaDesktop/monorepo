@@ -1,6 +1,6 @@
-//! `Avatar` — okrągły awatar z inicjałami (zastępstwo obrazka).
+//! `Avatar` — circular avatar with initials (image substitute).
 //!
-//! Widget immediate: [`Avatar::paint`] rysuje wypełniony okrąg z inicjałami. Rozmiar z tokenów
+//! Immediate widget: [`Avatar::paint`] draws a filled circle with initials. Size from tokens
 //! ([`AvatarMetrics`](libluna_core::AvatarMetrics)).
 
 use libluna_core::style::weight;
@@ -8,7 +8,7 @@ use libluna_core::{Rect, Theme};
 
 use crate::ctx::PaintCtx;
 
-/// Awatar z inicjałami.
+/// Avatar with initials.
 #[derive(Debug, Clone, Default)]
 pub struct Avatar {
     initials: String,
@@ -25,12 +25,12 @@ impl Avatar {
         &self.initials
     }
 
-    /// Domyślna średnica awatara (z metryk).
+    /// Default avatar diameter (from metrics).
     pub fn size(&self, theme: &Theme) -> f64 {
         theme.metrics.avatar.size
     }
 
-    /// Rysuje awatar w (kwadratowym) prostokącie `rect`.
+    /// Draws the avatar in the (square) `rect`.
     pub fn paint(&self, ctx: &mut PaintCtx, rect: Rect) {
         let theme = *ctx.theme;
         let radius = rect.width().min(rect.height()) / 2.0;

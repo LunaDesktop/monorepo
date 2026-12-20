@@ -1,13 +1,12 @@
-//! Najmniejsza sensowna aplikacja na libLunie: okno, reakcja na klik, motyw i i18n.
+//! The smallest sensible libLuna application: a window, click handling and theme.
 //!
-//! Uruchom: `cargo run -p libluna --example minimal` (wymaga kompozytora Wayland).
+//! Run: `cargo run -p libluna --example minimal` (requires a Wayland compositor).
 
 use libluna::prelude::*;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    // Język dobrany ze środowiska (LANG/LC_*); dołóż własne katalogi, jeśli chcesz.
-    set_locale(Locale::from_env());
-
+    // Aplikacja może dostarczyć własne tłumaczenia (np. przez `libluna-i18n`)
+    // i przekazać do sceny gotowe napisy.
     let config = AppConfig::new("Hello libLuna").initial_size(640, 400);
     let mut highlighted = true;
 
@@ -43,7 +42,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             theme.colors.text
         };
         scene.text(
-            TextRun::new(Point::new(44.0, 82.0), tr("Application"), 20.0)
+            TextRun::new(Point::new(44.0, 82.0), "Application", 20.0)
                 .with_weight(700)
                 .with_color(fg),
         );

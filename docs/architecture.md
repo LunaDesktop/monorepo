@@ -1,5 +1,11 @@
 # Architektura libLuny
 
+> **Audyt i kontrakt refaktoryzacji:** [`docs/architecture-audit.md`](architecture-audit.md)
+> opisuje aktualne zależności, docelowy graf crate'ów, klasyfikację modułów
+> `libluna-core` oraz podział kontraktu tekstu na `TextLayout` / `Scene` / `Renderer`.
+> Ten dokument pozostaje opisem wizji i mapowania pojęć; przy rozbieżnościach
+> wiążący jest audyt.
+
 Nazewnictwo projektu (analogia do GTK / GNOME / Mutter):
 
 | Warstwa | Odpowiednik GNOME | Odpowiednik KDE | Nasza nazwa |
@@ -12,16 +18,19 @@ Nazewnictwo projektu (analogia do GTK / GNOME / Mutter):
 
 | Rola | Odpowiednik w GTK/Adw | Moduł libLuny | Stan |
 |---|---|---|---|
-| Prymitywy: geometria, kolor, skala, zdarzenia, tokeny | grunt/pango types | `libluna-core` | ✅ M0 |
+| Prymitywy: geometria, kolor, skala, zdarzenia, tokeny | grunt/pango types | `libluna-core` (`primitives`/`theme`/`system`) | ✅ M0 |
 | Rysowanie 2D, buforowanie, clip | Gsk (+Cairo) | `libluna-render` | ✅ M0 |
-| Tekst: shaping, metryki, rasteryzacja | Pango | `libluna-render::text` (fontdue) | ✅ M0 (docelowo cosmic-text) |
+| Tekst: shaping, metryki, rasteryzacja | Pango | `luna-text` (harfrust) + `libluna-render` (`TextLayout`, `glyph`) | ✅ shaping + FreeType/fontdue |
+| Usługi systemowe (konta, drukarki, zaufane programy, OS) | — | `libluna-services` (poza fasadą UI) | ✅ M0 |
 | Warstwa platformy / okna / wejście | GDK | `libluna-platform` | ✅ M0 |
 | Silnik układu (measure/allocate) | GtkLayoutManager | `libluna-layout` (docelowo; dziś `libluna-widgets::layout`) | ⏳ M2 |
 | Widgety bazowe | Gtk* | `libluna-widgets` | ⏳ M2–M3 |
 | Zestaw „libadwaita” (Card, HeaderBar, Sidebar…) | libadwaita | `libluna-adwaita` (docelowo) | ⏳ M4–M5 |
 | Pętla zdarzeń i aplikacja | GtkApplication / GMainLoop | `libluna-app` (docelowo; dziś `libluna-platform::run`) | ⏳ M4 |
 
-Fasada `libluna` (crate `libluna/crates/libluna`) zbiera warstwy w jedno wejście dla aplikacji.
+Fasada `libluna` (crate `libluna/crates/libluna`) zbiera warstwy UI w jedno wejście dla
+aplikacji; usługi systemowe (`libluna-services`) i tłumaczenia (`luna-i18n`) są
+świadomie poza fasadą.
 
 ## 2. Decyzja (podjęta): czysty Rust
 
@@ -43,15 +52,21 @@ Rozważane, odrzucone alternatywy:
 
 - **Graf sceny** (`libluna-render::scene`) jest niezależny od backendu; budują go widgety.
 - **Kontrakt backendu**: `libluna_render::Renderer` (`renderer.rs`) — `resize`, `draw`,
-  `data`, `encode_png`, `text_engine`; platforma trzyma `Box<dyn Renderer>`.
-  Dzięki temu backend GPU może dojść bez zmian w widgetach (szczegóły i pomiary:
-  [`docs/rendering.md`](rendering.md)).
-- **Backend M0**: CPU (`tiny-skia`) z antyaliasingiem — kształty, zaokrąglenia, obramowania,
-  linie, clip. Bufor RGBA8888 trafia do `wl_shm` (konwersja do BGRA/`Argb8888`).
-- **Tekst M0**: `fontdue` (font Adwaita Sans z systemu). To świadome uproszczenie — bez
-  kerningu i pism złożonych. Docelowo `cosmic-text` (shaping, fallback fontów), bez zmiany
-  kontraktu `measure`/`draw`.
-- Później: opcjonalny backend GPU i śledzenie uszkodzeń (damage) do minimalizacji odświeżeń.
+  `draw_damage`, `data`, `encode_png`, `text_layout`; platforma trzyma `Box<dyn Renderer>`.
+  Widgety i scena zależą wyłącznie od `TextLayout` (pomiar), a nie od `TextEngine`.
+  Dzięki temu backend GPU działa bez zmian w widgetach (szczegóły:
+  [`docs/rendering.md`](rendering.md), [`docs/architecture-audit.md`](architecture-audit.md),
+  sekcja 5).
+- **Backendy**: CPU (`tiny-skia`) i opcjonalny GPU (EGL/GLES2 z glyph atlasem R8/RGBA8,
+  damage i fallbackiem do CPU). Bufor CPU RGBA8888 trafia do `wl_shm`
+  (konwersja do BGRA/`Argb8888`).
+- **Tekst**: shaping i bidi w `luna-text` (harfrust), pomiar przez `TextLayout`;
+  rasteryzacja glifów w prywatnym module `libluna-render::glyph` (FreeType z hintingiem
+  przez `dlopen`, fallback `fontdue`). Kolorowe emoji i ligatury/arabskie formy są
+  obsługiwane po `glyph_id`.
+- **Motywy**: moduły motywu są zgrupowane w `libluna-core::theme` z re-eksportami
+  historycznych ścieżek; wydzielenie `libluna-theme` odłożono do czasu rozdzielenia
+  systemowych `icons`/`fonts`/`cursor`/`lock`.
 
 ## 4. Model widgetu (wspólny dla wszystkich warstw)
 

@@ -4,7 +4,9 @@
 //! a ten moduł dostaje gotowe zdarzenia. Dzięki temu wygląd i logikę pól można
 //! testować bez greetd, Waylanda i PAM.
 
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -13,9 +15,9 @@ use libluna_core::{
     ButtonState, Color, Event, GreeterSettings, IconTheme, Insets, KeyEvent, Point, PointerButton,
     Rect, Size, Theme,
 };
-use libluna_i18n::tr;
+use libluna_i18n::LunaI18n;
 use libluna_platform::{Frame, WakeHandle};
-use libluna_render::{wallpaper, ImageData, Scene, TextEngine};
+use libluna_render::{TextLayout, wallpaper, ImageData, Scene};
 use libluna_widgets::display::ellipsize;
 use libluna_widgets::{
     icon, paint_icon_themed, Avatar, Button, ButtonVariant, ContentFit, Entry, IconName, Menu,
@@ -142,6 +144,7 @@ pub struct Message {
 
 /// Stan greetera.
 pub struct GreeterApp {
+    i18n: Rc<RefCell<LunaI18n>>,
     pub users: Vec<User>,
     pub avatars: Avatars,
     pub sessions: Vec<Session>,
@@ -182,15 +185,26 @@ pub struct GreeterApp {
     booted: bool,
 }
 
+fn default_i18n() -> Rc<RefCell<LunaI18n>> {
+    Rc::new(RefCell::new(crate::i18n::new("en")))
+}
+
 impl GreeterApp {
     /// Tworzy greeter na podstawie lokalnych kont i systemowych sesji.
     pub fn new(socket: PathBuf, preview: bool) -> Self {
-        let mut app = Self::with_settings(
+        Self::new_with_i18n(socket, preview, default_i18n())
+    }
+
+    /// Tworzy greeter z aplikacyjną instancją tłumaczeń.
+    pub fn new_with_i18n(socket: PathBuf, preview: bool, i18n: Rc<RefCell<LunaI18n>>) -> Self {
+        let language = i18n.borrow().language_code().to_owned();
+        let mut app = Self::with_settings_and_i18n(
             crate::users::local_users(),
-            sessions::system_sessions(),
+            sessions::system_sessions_for(&language),
             socket,
             preview,
             GreeterSettings::load(),
+            i18n,
         );
         app.apply_prefs(&state::load());
         app
@@ -214,10 +228,22 @@ impl GreeterApp {
     /// Wariant z jawnymi ustawieniami ekranu logowania (tapeta, motyw, zegar).
     pub fn with_settings(
         users: Vec<User>,
+        sessions: Vec<Session>,
+        socket: PathBuf,
+        preview: bool,
+        settings: GreeterSettings,
+    ) -> Self {
+        Self::with_settings_and_i18n(users, sessions, socket, preview, settings, default_i18n())
+    }
+
+    /// Wariant z ustawieniami i aplikacyjną instancją tłumaczeń.
+    pub fn with_settings_and_i18n(
+        users: Vec<User>,
         mut sessions: Vec<Session>,
         socket: PathBuf,
         preview: bool,
         settings: GreeterSettings,
+        i18n: Rc<RefCell<LunaI18n>>,
     ) -> Self {
         if sessions.is_empty() {
             sessions.push(sessions::fallback_session());
@@ -232,10 +258,13 @@ impl GreeterApp {
         };
         let first = users.first().map(|u| u.name.clone()).unwrap_or_default();
         let show_username = first.trim().is_empty();
-        let mut username = Entry::new(tr("Username"));
+        let placeholder = i18n.borrow().tr("Username").to_owned();
+        let preview_message = i18n.borrow().tr("Preview mode — login disabled").to_owned();
+        let mut username = Entry::new(placeholder);
         username.set_text(first);
         let password = PasswordEntry::new("");
         let mut app = Self {
+            i18n,
             users,
             avatars,
             sessions,
@@ -278,9 +307,24 @@ impl GreeterApp {
             app.set_focus(Focus::Password);
         }
         if preview {
-            app.set_message(tr("Preview mode — login disabled"), MessageKind::Info);
+            app.set_message(preview_message, MessageKind::Info);
         }
         app
+    }
+
+    /// Translates a key using this application's own i18n instance.
+    pub fn tr(&self, key: &str) -> String {
+        self.i18n.borrow().tr(key).to_owned()
+    }
+
+    /// Translates a key with `{arguments}` using this application's own i18n instance.
+    pub fn tr_args(&self, key: &str, args: &[(&str, &str)]) -> String {
+        self.i18n.borrow().tr_args(key, args)
+    }
+
+    /// Current UI language code (for localized system data such as session names).
+    pub fn language_code(&self) -> String {
+        self.i18n.borrow().language_code().to_owned()
     }
 
     /// Stosuje zapamiętane konto/sesję (tylko jako podpowiedź; nic nie wykonuje).
@@ -350,7 +394,7 @@ impl GreeterApp {
     pub fn display_name(&self) -> String {
         let name = self.username.text().trim();
         if name.is_empty() {
-            return tr("Welcome");
+            return self.tr("Welcome");
         }
         self.users
             .iter()
@@ -373,12 +417,12 @@ impl GreeterApp {
 
     fn login_label(&self) -> String {
         match self.phase {
-            Phase::Connecting => tr("Connecting…"),
-            Phase::Busy => tr("Signing in…"),
-            Phase::Starting => tr("Starting session…"),
-            Phase::Started => tr("Logged in"),
-            Phase::Offline => tr("Reconnect"),
-            _ => tr("Sign In"),
+            Phase::Connecting => self.tr("Connecting…"),
+            Phase::Busy => self.tr("Signing in…"),
+            Phase::Starting => self.tr("Starting session…"),
+            Phase::Started => self.tr("Logged in"),
+            Phase::Offline => self.tr("Reconnect"),
+            _ => self.tr("Sign In"),
         }
     }
 
@@ -402,7 +446,7 @@ impl GreeterApp {
         &self,
         size: Size,
         theme: &Theme,
-        text: &TextEngine,
+        text: &dyn TextLayout,
         lay: &Layout,
     ) -> Option<Rect> {
         if !self.session_menu_open {
@@ -480,11 +524,11 @@ impl GreeterApp {
         if sent {
             self.password.clear();
             self.phase = Phase::Busy;
-            self.set_message(tr("Signing in…"), MessageKind::Info);
+            self.set_message(self.tr("Signing in…"), MessageKind::Info);
         } else {
             self.worker = None;
             self.phase = Phase::Offline;
-            self.set_message(tr("Connection to greetd failed"), MessageKind::Error);
+            self.set_message(self.tr("Connection to greetd failed"), MessageKind::Error);
         }
     }
 
@@ -494,7 +538,7 @@ impl GreeterApp {
         }
         self.worker = Some(Worker::spawn(self.socket.clone(), Some(waker)));
         self.phase = Phase::Connecting;
-        self.set_message(tr("Connecting to greetd…"), MessageKind::Info);
+        self.set_message(self.tr("Connecting to greetd…"), MessageKind::Info);
     }
 
     fn on_greeter_event(&mut self, event: GreeterEvent, frame: &mut Frame) {
@@ -544,9 +588,9 @@ impl GreeterApp {
                         self.phase = Phase::AwaitingSecret;
                     }
                     let text = if is_generic_auth_failure(&message) {
-                        tr("Incorrect username or password")
+                        self.tr("Incorrect username or password")
                     } else {
-                        format!("{}: {}", tr("Login failed"), message.trim())
+                        format!("{}: {}", self.tr("Login failed"), message.trim())
                     };
                     self.set_message(text, MessageKind::Error);
                 }
@@ -555,7 +599,7 @@ impl GreeterApp {
                 self.pending_secret = None;
                 self.save_prefs();
                 self.phase = Phase::Starting;
-                self.set_message(tr("Starting session…"), MessageKind::Info);
+                self.set_message(self.tr("Starting session…"), MessageKind::Info);
                 if let (Some(worker), Some(session)) = (&self.worker, self.current_session()) {
                     // greetd ma w `PATH` `/usr/local/bin` przed `~/.local/bin`.
                     // Wskazujemy jawnie skrypt sesji użytkownika, żeby działały
@@ -573,7 +617,7 @@ impl GreeterApp {
             GreeterEvent::Started => {
                 self.save_prefs();
                 self.phase = Phase::Started;
-                self.set_message(tr("Starting Luna…"), MessageKind::Success);
+                self.set_message(self.tr("Starting Luna…"), MessageKind::Success);
                 return true;
             }
             GreeterEvent::ServerError {
@@ -589,11 +633,11 @@ impl GreeterApp {
                 self.password.clear();
                 self.set_focus(Focus::Password);
                 let text = if error_type == "auth_error" && is_generic_auth_failure(&description) {
-                    tr("Incorrect username or password")
+                    self.tr("Incorrect username or password")
                 } else if description.trim().is_empty() {
-                    tr("Login failed")
+                    self.tr("Login failed")
                 } else {
-                    format!("{}: {}", tr("Login failed"), description.trim())
+                    format!("{}: {}", self.tr("Login failed"), description.trim())
                 };
                 self.set_message(text, MessageKind::Error);
             }
@@ -602,7 +646,7 @@ impl GreeterApp {
                 self.pending_secret = None;
                 self.phase = Phase::Offline;
                 self.set_message(
-                    format!("{}: {message}", tr("Connection to greetd failed")),
+                    format!("{}: {message}", self.tr("Connection to greetd failed")),
                     MessageKind::Error,
                 );
             }
@@ -825,12 +869,12 @@ impl GreeterApp {
         };
         if !ok {
             self.system_message = Some(Message {
-                text: tr("System action failed"),
+                text: self.tr("System action failed"),
                 kind: MessageKind::Error,
             });
         } else if action == SystemAction::Settings {
             self.system_message = Some(Message {
-                text: tr("Starting settings…"),
+                text: self.tr("Starting settings…"),
                 kind: MessageKind::Info,
             });
         }
@@ -941,7 +985,7 @@ impl GreeterApp {
     /// Wysyła bieżący krok logowania do greetd.
     pub fn submit(&mut self, frame: &mut Frame) {
         if self.preview {
-            self.set_message(tr("Preview mode — login disabled"), MessageKind::Info);
+            self.set_message(self.tr("Preview mode — login disabled"), MessageKind::Info);
             return;
         }
         if self.phase.is_busy() {
@@ -951,7 +995,7 @@ impl GreeterApp {
         match self.phase {
             Phase::AwaitingSecret => {
                 if self.password.text().is_empty() {
-                    self.set_message(tr("Password is required"), MessageKind::Error);
+                    self.set_message(self.tr("Password is required"), MessageKind::Error);
                     self.set_focus(Focus::Password);
                     return;
                 }
@@ -963,13 +1007,13 @@ impl GreeterApp {
                 if !worker.send(Command::Respond { response }) {
                     self.worker = None;
                     self.phase = Phase::Offline;
-                    self.set_message(tr("Connection to greetd failed"), MessageKind::Error);
+                    self.set_message(self.tr("Connection to greetd failed"), MessageKind::Error);
                     return;
                 }
                 self.pending_secret = None;
                 self.password.clear();
                 self.phase = Phase::Busy;
-                self.set_message(tr("Signing in…"), MessageKind::Info);
+                self.set_message(self.tr("Signing in…"), MessageKind::Info);
             }
             Phase::AwaitingVisible => {
                 let Some(worker) = &self.worker else {
@@ -981,16 +1025,16 @@ impl GreeterApp {
                 }) {
                     self.worker = None;
                     self.phase = Phase::Offline;
-                    self.set_message(tr("Connection to greetd failed"), MessageKind::Error);
+                    self.set_message(self.tr("Connection to greetd failed"), MessageKind::Error);
                     return;
                 }
                 self.phase = Phase::Busy;
-                self.set_message(tr("Signing in…"), MessageKind::Info);
+                self.set_message(self.tr("Signing in…"), MessageKind::Info);
             }
             _ => {
                 let username = self.username.text().trim().to_owned();
                 if username.is_empty() {
-                    self.set_message(tr("Username is required"), MessageKind::Error);
+                    self.set_message(self.tr("Username is required"), MessageKind::Error);
                     self.set_focus(Focus::Username);
                     return;
                 }
@@ -1007,19 +1051,19 @@ impl GreeterApp {
                 if !worker.send(Command::Begin { username }) {
                     self.worker = None;
                     self.phase = Phase::Offline;
-                    self.set_message(tr("Connection to greetd failed"), MessageKind::Error);
+                    self.set_message(self.tr("Connection to greetd failed"), MessageKind::Error);
                     return;
                 }
                 self.pending_secret = pending;
                 self.phase = Phase::Busy;
                 self.set_focus(Focus::Password);
-                self.set_message(tr("Signing in…"), MessageKind::Info);
+                self.set_message(self.tr("Signing in…"), MessageKind::Info);
             }
         }
     }
 
     /// Rysuje cały ekran logowania.
-    pub fn paint(&self, scene: &mut Scene, size: Size, theme: &Theme, text: &TextEngine) {
+    pub fn paint(&self, scene: &mut Scene, size: Size, theme: &Theme, text: &dyn TextLayout) {
         let mut ctx = PaintCtx::new(scene, theme, text);
         let compact = size.width < 760.0 || size.height < 700.0;
         paint_background(&mut ctx, size, theme, self.wallpaper.as_ref());
@@ -1442,7 +1486,8 @@ fn paint_top_bar(
     );
 
     if app.settings.show_clock {
-        let text = datetime();
+        let language = app.language_code();
+        let text = datetime(&language);
         let icons_left = power.x().min(settings.x()).min(wifi.x());
         ctx.label_right(
             icons_left - 14.0,
@@ -1568,7 +1613,7 @@ fn paint_login_card(
         ctx.label_left(
             lay.username_label.x,
             lay.username_label.y,
-            &tr("Username"),
+            &app.tr("Username"),
             theme.typography.body.size,
             weight::BOLD,
             theme.colors.text,
@@ -1580,7 +1625,7 @@ fn paint_login_card(
     ctx.label_left(
         lay.password_label.x,
         lay.password_label.y,
-        &tr("Password"),
+        &app.tr("Password"),
         theme.typography.body.size,
         weight::BOLD,
         theme.colors.text,
@@ -1600,9 +1645,9 @@ fn paint_login_card(
 
 fn paint_account_link(ctx: &mut PaintCtx, lay: &Layout, theme: &Theme, app: &GreeterApp) {
     let label = if app.show_username {
-        tr("Done")
+        app.tr("Done")
     } else {
-        tr("Other accounts")
+        app.tr("Other accounts")
     };
     let color = if app.hover_account {
         theme.colors.accent
@@ -1636,7 +1681,7 @@ fn paint_user_chips(
     ctx.label_center(
         lay.users_label.x,
         lay.users_label.y,
-        &tr("Select an account"),
+        &app.tr("Select an account"),
         theme.typography.body.size,
         weight::BOLD,
         theme.colors.dim_text,
@@ -1730,7 +1775,7 @@ fn paint_footer(ctx: &mut PaintCtx, lay: &Layout, theme: &Theme, app: &GreeterAp
         ctx,
         lay.footer_system,
         Some(IconName::Settings),
-        &tr("System options"),
+        &app.tr("System options"),
         FooterAlign::Left,
         app.hover_footer == Some(FooterAction::System),
         true,
@@ -1740,7 +1785,7 @@ fn paint_footer(ctx: &mut PaintCtx, lay: &Layout, theme: &Theme, app: &GreeterAp
     let session = app
         .current_session()
         .map(|session| session.name.clone())
-        .unwrap_or_else(|| tr("Session"));
+        .unwrap_or_else(|| app.tr("Session"));
     let session = ellipsize(
         &session,
         lay.footer_session.width() - 18.0,
@@ -1762,7 +1807,7 @@ fn paint_footer(ctx: &mut PaintCtx, lay: &Layout, theme: &Theme, app: &GreeterAp
         ctx,
         lay.footer_power,
         Some(IconName::Power),
-        &tr("Power off"),
+        &app.tr("Power off"),
         FooterAlign::Right,
         app.hover_footer == Some(FooterAction::Power),
         true,
@@ -1843,7 +1888,7 @@ fn paint_system_panel(
     ctx.label_left(
         lay.title.x,
         lay.title.y,
-        &tr("System options"),
+        &app.tr("System options"),
         if compact { 14.0 } else { 15.0 },
         weight::BOLD,
         theme.colors.text,
@@ -1881,7 +1926,7 @@ fn paint_system_panel(
         ctx.label_left(
             rect.x() + 40.0,
             rect.center().y,
-            &system_action_label(*action),
+            &system_action_label(*action, app),
             theme.typography.body.size,
             weight::NORMAL,
             theme.colors.text,
@@ -1917,7 +1962,7 @@ fn paint_system_panel(
         );
     }
 
-    paint_back_button(ctx, lay.footer, theme, app.hover_system_footer);
+    paint_back_button(ctx, lay.footer, theme, app.hover_system_footer, app);
 }
 
 fn paint_system_action_icon(ctx: &mut PaintCtx, action: SystemAction, rect: Rect, color: Color) {
@@ -1934,17 +1979,23 @@ fn paint_system_action_icon(ctx: &mut PaintCtx, action: SystemAction, rect: Rect
     }
 }
 
-fn system_action_label(action: SystemAction) -> String {
+fn system_action_label(action: SystemAction, app: &GreeterApp) -> String {
     match action {
-        SystemAction::PowerOff => tr("Power off"),
-        SystemAction::Restart => tr("Restart"),
-        SystemAction::Rescue => tr("Rescue mode"),
-        SystemAction::Console => tr("Console"),
-        SystemAction::Settings => tr("Settings"),
+        SystemAction::PowerOff => app.tr("Power off"),
+        SystemAction::Restart => app.tr("Restart"),
+        SystemAction::Rescue => app.tr("Rescue mode"),
+        SystemAction::Console => app.tr("Console"),
+        SystemAction::Settings => app.tr("Settings"),
     }
 }
 
-fn paint_back_button(ctx: &mut PaintCtx, rect: Rect, theme: &Theme, hovered: bool) {
+fn paint_back_button(
+    ctx: &mut PaintCtx,
+    rect: Rect,
+    theme: &Theme,
+    hovered: bool,
+    app: &GreeterApp,
+) {
     ctx.scene.fill_rounded_rect(
         rect,
         theme.radius.medium,
@@ -1954,7 +2005,7 @@ fn paint_back_button(ctx: &mut PaintCtx, rect: Rect, theme: &Theme, hovered: boo
             theme.colors.shade
         },
     );
-    let label = tr("Back");
+    let label = app.tr("Back");
     let size = theme.typography.body.size;
     let text_w = ctx.measure(&label, size, weight::MEDIUM);
     let content_w = 16.0 + 6.0 + text_w;
@@ -2001,7 +2052,7 @@ fn paint_session_menu(
     lay: &Layout,
     size: Size,
     theme: &Theme,
-    text: &TextEngine,
+    text: &dyn TextLayout,
     app: &GreeterApp,
 ) {
     let Some(panel) = app.session_menu_panel(size, theme, text, lay) else {
@@ -2036,7 +2087,7 @@ fn is_generic_auth_failure(description: &str) -> bool {
         || text.contains("try again")
 }
 
-fn datetime() -> String {
+fn datetime(language: &str) -> String {
     let now = unsafe { libc::time(std::ptr::null_mut()) };
     let mut tm = std::mem::MaybeUninit::<libc::tm>::uninit();
     let ok = unsafe { !libc::localtime_r(&now, tm.as_mut_ptr()).is_null() };
@@ -2044,8 +2095,7 @@ fn datetime() -> String {
         return "--:--".to_owned();
     }
     let tm = unsafe { tm.assume_init() };
-    let loc = libluna_i18n::locale();
-    let (weekday, month) = match loc.language() {
+    let (weekday, month) = match language {
         "pl" => (
             ["Nie", "Pon", "Wt", "Śr", "Czw", "Pt", "Sob"],
             [
@@ -2287,7 +2337,7 @@ mod tests {
         });
 
         let message = app.message.as_ref().expect("komunikat o błędzie");
-        assert_eq!(message.text, tr("Incorrect username or password"));
+        assert_eq!(message.text, app.tr("Incorrect username or password"));
         assert_eq!(message.kind, MessageKind::Error);
         assert!(
             app.password.text().is_empty(),
@@ -2304,7 +2354,7 @@ mod tests {
             description: "Authentication failure".to_owned(),
         });
         let message = app.message.as_ref().expect("komunikat o błędzie");
-        assert_eq!(message.text, tr("Incorrect username or password"));
+        assert_eq!(message.text, app.tr("Incorrect username or password"));
         assert_eq!(message.kind, MessageKind::Error);
 
         // Nietypowy błąd (np. brak uprawnień PAM) musi być widoczny.
@@ -2314,7 +2364,7 @@ mod tests {
         });
         let message = app.message.as_ref().expect("komunikat o błędzie");
         assert!(
-            message.text.starts_with(&tr("Login failed")),
+            message.text.starts_with(&app.tr("Login failed")),
             "{}",
             message.text
         );
@@ -2326,7 +2376,7 @@ mod tests {
         });
         let message = app.message.as_ref().expect("komunikat o błędzie");
         assert!(
-            message.text.starts_with(&tr("Login failed")),
+            message.text.starts_with(&app.tr("Login failed")),
             "{}",
             message.text
         );
@@ -2497,8 +2547,7 @@ mod tests {
     #[test]
     #[ignore]
     fn render_greeter_preview() {
-        libluna_i18n::set_locale(libluna_i18n::Locale::new("pl"));
-        libluna_i18n::load_catalogs_from_dirs();
+        let i18n = Rc::new(RefCell::new(crate::i18n::new("pl")));
         let text = TextEngine::system();
         let size = Size::new(1200.0, 800.0);
         let render = |app: &GreeterApp, theme: &Theme, size: Size, path: &str| {
@@ -2512,7 +2561,7 @@ mod tests {
         let wallpaper_path =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../assets/wallpapers/luna-desktop.png");
         let make = || {
-            let mut app = GreeterApp::with_settings(
+            let mut app = GreeterApp::with_settings_and_i18n(
                 sample_users(),
                 sample_sessions(),
                 PathBuf::from("/tmp/none.sock"),
@@ -2521,6 +2570,7 @@ mod tests {
                     wallpaper: Some(wallpaper_path.clone()),
                     ..GreeterSettings::default()
                 },
+                Rc::clone(&i18n),
             );
             // Podgląd służy tylko rysowaniu — bez komunikatu o trybie podglądu.
             app.message = None;

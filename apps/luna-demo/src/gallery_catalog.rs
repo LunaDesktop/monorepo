@@ -161,6 +161,19 @@ avatar.paint(ctx, rect);"#,
         preview: pv::avatar,
     },
     DemoSpec {
+        name: "Badge",
+        category: Category::Basics,
+        description: "Mała pigułka stanu z kolorem semantycznym i opcjonalną kropką.",
+        source: "badge.rs",
+        code: r#"let badge = Badge::new("Installed")
+    .tone(BadgeTone::Success)
+    .dot(true);
+let h = badge.height(&theme);
+let w = badge.width(text, &theme);
+badge.paint(ctx, Rect::from_xywh(x, y, w, h));"#,
+        preview: pv::badge,
+    },
+    DemoSpec {
         name: "Spinner",
         category: Category::Basics,
         description: "Wskaźnik zajętości (obracający się łuk); fazę można ustawić ręcznie.",
@@ -1139,6 +1152,10 @@ pub fn notes(name: &str) -> &'static str {
         }
         "Image" => "Rysuje ikonę z zestawu `ImageIcon`; rozmiar podajesz metodą `size`.",
         "Avatar" => "Inicjały i kolor wylicza z tekstu; rozmiar skaluje się tokenem motywu.",
+        "Badge" => {
+            "Kolor wynika z `BadgeTone`, a wysokość z metryki podpisu — rośnie razem \
+             z dostępnością. `dot(true)` dodaje kropkę stanu."
+        }
         "Spinner" => {
             "Animację napędza aplikacja: w każdej klatce zwiększaj `progress` i wołaj `paint`."
         }

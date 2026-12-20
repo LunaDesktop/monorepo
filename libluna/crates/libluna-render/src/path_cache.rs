@@ -1,24 +1,24 @@
-//! Cache ścieżek `tiny-skia` dla powtarzalnych kształtów.
+//! `tiny-skia` path cache for repeated shapes.
 //!
-//! W typowym interfejsie te same karty, przyciski i ikony są rysowane w tych
-//! samych miejscach w każdej klatce. Budowanie `Path` od nowa (krzywe, łuki,
-//! zaokrąglenia) było znaczącą częścią kosztu `draw` w benchmarku. Cache jest
-//! kluczowany po **zgeometryzowanym** prostokącie/okręgu/łańcuchu punktów
-//! (0,25 px), a nie po kolorze — ścieżka nie zależy od koloru ani skali.
+//! In a typical interface, the same cards, buttons and icons are drawn in the same
+//! places every frame. Rebuilding `Path` from scratch (curves, arcs,
+//! rounding) was a significant part of the `draw` cost in the benchmark. The cache is
+//! keyed by the **quantized** rectangle/circle/point chain
+//! (0.25 px), not by color — the path does not depend on color or scale.
 //!
-//! Ograniczenie: 2048 wpisów, eviction FIFO. To chroni pamięć w scenach
-//! z tysiącami unikalnych kształtów (np. wykresy), a w UI i tak dominują
-//! powtarzalne geometrie.
+//! Limit: 2048 entries, FIFO eviction. This protects memory in scenes
+//! with thousands of unique shapes (e.g. charts), while UIs are dominated by
+//! repeated geometries anyway.
 
 use std::collections::{HashMap, VecDeque};
 
 use libluna_core::{Point, Rect};
 use tiny_skia::{Path, PathBuilder};
 
-/// Maksymalna liczba ścieżek w cache (FIFO).
+/// Maximum number of paths in the cache (FIFO).
 const LIMIT: usize = 2048;
 
-/// Kwantyzacja do 0,25 px — drobne różnice subpikselowe nie tworzą nowych wpisów.
+/// Quantization to 0.25 px — minor subpixel differences do not create new entries.
 fn q(v: f64) -> i32 {
     (v * 4.0).round() as i32
 }
@@ -47,7 +47,7 @@ enum PathKey {
     Polygon(Vec<(i32, i32)>),
 }
 
-/// Cache ścieżek; jedna instancja na `SoftwareRenderer`.
+/// Path cache; one instance per `SoftwareRenderer`.
 #[derive(Default)]
 pub(crate) struct PathCache {
     map: HashMap<PathKey, Path>,

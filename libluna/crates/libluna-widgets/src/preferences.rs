@@ -1,15 +1,15 @@
-//! `PreferencesGroup` / `PreferencesPage` — grupa ustawień i strona z grup.
+//! `PreferencesGroup` / `PreferencesPage` — settings group and a page of groups.
 //!
-//! `PreferencesGroup` rysuje tytuł nad ramką (jak „karta”) i zwraca obszar zawartości na wiersze
-//! ([`Row`](crate::Row)). `PreferencesPage` układa grupy pionowo z odstępem i (opcjonalnie)
-//! przewija całość — aplikacja rysuje wiersze w zwróconych obszarach.
+//! `PreferencesGroup` draws a title above a frame (like a "card") and returns the content area for rows
+//! ([`Row`](crate::Row)). `PreferencesPage` lays out groups vertically with a gap and (optionally)
+//! scrolls the whole thing — the application draws rows in the returned areas.
 
 use libluna_core::style::weight;
 use libluna_core::{Rect, Theme};
 
 use crate::ctx::PaintCtx;
 
-/// Grupa ustawień (tytuł + ramka z wierszami).
+/// Settings group (title + frame with rows).
 #[derive(Debug, Clone)]
 pub struct PreferencesGroup {
     title: String,
@@ -26,12 +26,12 @@ impl PreferencesGroup {
         &self.title
     }
 
-    /// Wysokość nagłówka grupy (z metryk).
+    /// Height of the group header (from metrics).
     pub fn header_height(&self, theme: &Theme) -> f64 {
         theme.metrics.group.header
     }
 
-    /// Prostokąt wiersza `index` wewnątrz obszaru zawartości grupy.
+    /// Rect of row `index` inside the group's content area.
     pub fn row_rect(content: Rect, index: usize, row_h: f64) -> Rect {
         Rect::from_xywh(
             content.x(),
@@ -41,7 +41,7 @@ impl PreferencesGroup {
         )
     }
 
-    /// Rysuje tytuł i ramkę grupy; zwraca obszar zawartości (na wiersze).
+    /// Draws the group title and frame; returns the content area (for rows).
     pub fn paint(&self, ctx: &mut PaintCtx, rect: Rect) -> Rect {
         let theme = *ctx.theme;
         let header = theme.metrics.group.header;
@@ -67,7 +67,7 @@ impl PreferencesGroup {
     }
 }
 
-/// Strona ustawień: pionowy stos grup.
+/// Settings page: a vertical stack of groups.
 #[derive(Debug, Clone, Default)]
 pub struct PreferencesPage {
     groups: Vec<(PreferencesGroup, usize)>,
@@ -78,7 +78,7 @@ impl PreferencesPage {
         Self::default()
     }
 
-    /// Dodaje grupę z liczbą wierszy.
+    /// Adds a group with a number of rows.
     pub fn add(mut self, group: PreferencesGroup, rows: usize) -> Self {
         self.groups.push((group, rows));
         self
@@ -92,7 +92,7 @@ impl PreferencesPage {
         theme.metrics.group.header + rows as f64 * row_h
     }
 
-    /// Wysokość całej zawartości (z odstępami między grupami).
+    /// Height of the entire content (with gaps between groups).
     pub fn content_height(&self, row_h: f64, theme: &Theme) -> f64 {
         let gap = theme.metrics.group.gap;
         let n = self.groups.len();
@@ -107,7 +107,7 @@ impl PreferencesPage {
         sum + gap * (n as f64 - 1.0)
     }
 
-    /// Prostokąty ramek grup (bez nagłówków) w prostokącie `rect`.
+    /// Group frame rects (without headers) within `rect`.
     pub fn group_rects(&self, rect: Rect, row_h: f64, theme: &Theme) -> Vec<Rect> {
         let gap = theme.metrics.group.gap;
         let mut y = rect.y();
@@ -120,7 +120,7 @@ impl PreferencesPage {
         out
     }
 
-    /// Rysuje wszystkie grupy; zwraca obszary zawartości (na wiersze), w kolejności grup.
+    /// Draws all groups; returns content areas (for rows), in group order.
     pub fn paint(&self, ctx: &mut PaintCtx, rect: Rect, row_h: f64) -> Vec<Rect> {
         let theme = *ctx.theme;
         let gap = theme.metrics.group.gap;

@@ -1,69 +1,69 @@
-//! Kontrakt backendu rysującego.
+//! Drawing backend contract.
 //!
-//! Widgety i platforma budują [`Scene`] i nie wiedzą, czym jest rasteryzowana.
-//! Dzięki temu za tym samym interfejsem mogą stać:
+//! Widgets and the platform build [`Scene`] and do not know what rasterizes it.
+//! Because of this, the same interface can be backed by:
 //!
 //! - [`SoftwareRenderer`](crate::SoftwareRenderer) — CPU (tiny-skia + fontdue),
-//!   dzisiejszy domyślny backend, wysyłający RGBA8888 do `wl_shm`,
-//! - przyszły backend GPU (EGL/wgpu) — bez zmian w `libluna-widgets`.
+//!   today's default backend, sending RGBA8888 to `wl_shm`,
+//! - a future GPU backend (EGL/wgpu) — without changes in `libluna-widgets`.
 //!
-//! Kontrakt jest celowo wąski: rozmiar bufora, rysowanie sceny i dostęp do
-//! pikseli/tekstu. Wszystko, co specyficzne dla GPU (tekstury, dmabuf, synchronizacja),
-//! zostaje po stronie implementacji.
+//! The contract is deliberately narrow: buffer size, scene drawing and access to
+//! pixels/text. Everything GPU-specific (textures, dmabuf, synchronization)
+//! stays on the implementation side.
 
 use libluna_core::{Color, Rect};
+use luna_text::TextLayout;
 
-use crate::text::TextEngine;
 use crate::Scene;
 
-/// Backend rasteryzujący scenę do bufora gotowego do prezentacji.
+/// Backend rasterizing the scene into a buffer ready for presentation.
 pub trait Renderer {
-    /// Krótka nazwa do diagnostyki (`cpu`, `gpu`…).
+    /// Short name for diagnostics (`cpu`, `gpu`…).
     fn name(&self) -> &'static str;
 
-    /// Zmienia rozmiar bufora (w pikselach fizycznych).
+    /// Resizes the buffer (in physical pixels).
     fn resize(&mut self, width: u32, height: u32);
 
     fn width(&self) -> u32;
 
     fn height(&self) -> u32;
 
-    /// Piksele w kolejności RGBA8888, `width * height * 4` bajtów.
+    /// Pixels in RGBA8888 order, `width * height * 4` bytes.
     fn data(&self) -> &[u8];
 
-    /// Rasteryzuje scenę. `background` wypełnia całą powierzchnię przed komendami
-    /// (dla powierzchni przezroczystych podawany jest kolor z alfą 0).
+    /// Rasterizes the scene. `background` fills the whole surface before commands
+    /// (for transparent surfaces, a color with alpha 0 is passed).
     fn draw(&mut self, scene: &Scene, scale: f64, background: Color);
 
-    /// Jak [`Renderer::draw`], ale wołający wie z góry, który obszar się zmienił.
+    /// Like [`Renderer::draw`], but the caller knows in advance which area changed.
     ///
-    /// Backend GPU odczyta z pamięci tylko ten prostokąt — piksele poza nim zostają
-    /// z poprzedniej klatki, co jest poprawne, bo nic ich nie zmieniło. `None` =
-    /// cała powierzchnia. Domyślna implementacja ignoruje podpowiedź (CPU i tak ma
-    /// cały bufor w pamięci).
+    /// The GPU backend reads only that rectangle from memory — pixels outside it remain
+    /// from the previous frame, which is correct because nothing changed them. `None` =
+    /// the whole surface. The default implementation ignores the hint (CPU already has
+    /// the whole buffer in memory).
     fn draw_damage(&mut self, scene: &Scene, scale: f64, background: Color, damage: Option<Rect>) {
         let _ = damage;
         self.draw(scene, scale, background);
     }
 
-    /// Prostokąt (w pikselach fizycznych) odczytany z GPU w ostatniej klatce.
-    /// `None` = cała powierzchnia, `Some(Rect::ZERO)` = nic nie odczytano.
+    /// Rectangle (in physical pixels) read back from the GPU in the last frame.
+    /// `None` = whole surface, `Some(Rect::ZERO)` = nothing was read.
     fn last_readback(&self) -> Option<Rect> {
         None
     }
 
-    /// Koduje bieżący bufor do PNG (diagnostyka, zrzuty headless).
+    /// Encodes the current buffer to PNG (diagnostics, headless captures).
     fn encode_png(&self) -> Option<Vec<u8>>;
 
-    /// Silnik tekstu używany przez scenę (`TextRun`).
+    /// Text layout contract used by the scene (`TextRun`) and platform frames.
     ///
-    /// Nawet backend GPU potrzebuje metryk i rasteryzacji glifów po stronie CPU;
-    /// dlatego kontrakt nie zakłada, że tekst jest renderowany przez GPU.
-    fn text_engine(&self) -> &TextEngine;
+    /// Widgets and the platform need only measurement/layout; glyph rasterization
+    /// and backend-specific caches stay inside the renderer.
+    fn text_layout(&self) -> &dyn TextLayout;
 
-    /// Przeładowuje fonty po zmianie `font.conf` (Ustawienia → Wygląd).
+    /// Reloads fonts after `font.conf` changed (Settings → Appearance).
     ///
-    /// Domyślnie nic nie robi; backendy z własnym cache glifów muszą go wyczyścić.
+    /// The default is a no-op; backends with their own glyph cache must clear it.
     ///
     /// Reloads fonts after `font.conf` changed (Settings → Appearance). The
     /// default is a no-op; backends with glyph caches must clear them.

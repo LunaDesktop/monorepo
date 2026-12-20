@@ -7,7 +7,8 @@
 
 use libluna_core::style::weight;
 use libluna_core::{Color, IconTheme, Insets, Point, Rect, Size, Theme};
-use libluna_render::{Scene, TextEngine};
+use libluna_i18n::LunaI18n;
+use libluna_render::{Scene, TextLayout};
 use libluna_widgets::{
     icon, Button, ControlsSide, HeaderBar, IconName, Menu, PaintCtx, PreferencesDialog, Tab,
     TabBar, ViewSwitcher, WindowControl,
@@ -19,6 +20,10 @@ use crate::term::{Attrs, Cell, ColorSpec, Terminal};
 /// Bok przycisku na pasku tytułu (zakładki, „+”, Ustawienia).
 const HEADER_BTN: f64 = 28.0;
 const HEADER_GAP: f64 = 4.0;
+
+fn i18n_tr(i18n: &LunaI18n, key: &str) -> String {
+    i18n.tr(key).to_owned()
+}
 
 /// Geometria okna i siatki.
 #[derive(Debug, Clone)]
@@ -43,7 +48,7 @@ pub struct Layout {
 pub fn layout(
     size: Size,
     theme: &Theme,
-    text: &TextEngine,
+    text: &dyn TextLayout,
     font_size: f64,
     tab_count: usize,
 ) -> Layout {
@@ -198,7 +203,7 @@ fn contrast_text(bg: Color) -> Color {
 pub fn paint_context_menu(
     scene: &mut Scene,
     theme: &Theme,
-    text: &TextEngine,
+    text: &dyn TextLayout,
     menu: &Menu,
     panel: Rect,
 ) {
@@ -380,6 +385,8 @@ pub struct ViewState<'a> {
     pub prefs: &'a Prefs,
     /// Odkryte księżycowe jajko (scena rysowana nad terminalem).
     pub egg: Option<&'a crate::app::EggState>,
+    /// Aplikacyjna instancja tłumaczeń.
+    pub i18n: &'a LunaI18n,
     /// Aktywne wyszukiwanie w buforze (pasek + podświetlenia).
     pub search: Option<SearchView<'a>>,
 }
@@ -388,7 +395,7 @@ pub struct ViewState<'a> {
 pub fn paint(
     scene: &mut Scene,
     theme: &Theme,
-    text: &TextEngine,
+    text: &dyn TextLayout,
     size: Size,
     view: &ViewState<'_>,
 ) -> Layout {
@@ -474,7 +481,7 @@ pub fn paint(
     ctx.scene.pop_clip();
 
     if let Some(egg) = view.egg {
-        paint_egg(&mut ctx, size, egg);
+        paint_egg(&mut ctx, size, egg, view.i18n);
     }
     lay
 }
@@ -482,7 +489,7 @@ pub fn paint(
 /// Scena księżycowego jajka: nocne niebo, księżyc i podziękowania w kolejnych
 /// językach. Animacja jest deterministyczna (czas + hash), więc nie potrzebuje
 /// generatora liczb losowych.
-fn paint_egg(ctx: &mut PaintCtx, size: Size, egg: &crate::app::EggState) {
+fn paint_egg(ctx: &mut PaintCtx, size: Size, egg: &crate::app::EggState, i18n: &LunaI18n) {
     let t = egg.opened.elapsed().as_secs_f64();
     let theme = *ctx.theme;
 
@@ -567,7 +574,7 @@ fn paint_egg(ctx: &mut PaintCtx, size: Size, egg: &crate::app::EggState) {
     ctx.label_center(
         panel.center().x,
         inner.y() + title_size * 0.7,
-        &libluna_i18n::tr("Moon egg"),
+        &i18n_tr(i18n, "Moon egg"),
         title_size,
         weight::BOLD,
         moonlight,
@@ -575,7 +582,10 @@ fn paint_egg(ctx: &mut PaintCtx, size: Size, egg: &crate::app::EggState) {
     ctx.label_center(
         panel.center().x,
         inner.y() + title_size * 1.9,
-        &libluna_i18n::tr("Mokosz watches over your desktop. Five clicks well spent."),
+        &i18n_tr(
+            i18n,
+            "Mokosz watches over your desktop. Five clicks well spent.",
+        ),
         theme.typography.caption.size,
         weight::NORMAL,
         dim,
@@ -640,7 +650,7 @@ fn paint_egg(ctx: &mut PaintCtx, size: Size, egg: &crate::app::EggState) {
     ctx.label_left(
         inner.x(),
         footer_y,
-        &libluna_i18n::tr("Esc closes this"),
+        &i18n_tr(i18n, "Esc closes this"),
         theme.typography.caption.size,
         weight::NORMAL,
         dim,
@@ -725,7 +735,7 @@ fn header_button(ctx: &mut PaintCtx, rect: Rect, name: IconName, hover: bool) {
     );
 }
 
-fn tab_bar(view: &ViewState<'_>, rect: Rect, text: &TextEngine, theme: &Theme) -> TabBar {
+fn tab_bar(view: &ViewState<'_>, rect: Rect, text: &dyn TextLayout, theme: &Theme) -> TabBar {
     let tabs: Vec<Tab> = view
         .tabs
         .iter()
@@ -1078,12 +1088,12 @@ struct SettingsLayout {
     done: Rect,
 }
 
-fn settings_dialog() -> PreferencesDialog {
-    PreferencesDialog::new(libluna_i18n::tr("Terminal Settings"), 432.0)
+fn settings_dialog(i18n: &LunaI18n) -> PreferencesDialog {
+    PreferencesDialog::new(i18n.tr("Terminal Settings").to_owned(), 432.0)
 }
 
-fn settings_layout(size: Size, theme: &Theme) -> SettingsLayout {
-    let rects = settings_dialog().rects(size, theme);
+fn settings_layout(size: Size, theme: &Theme, i18n: &LunaI18n) -> SettingsLayout {
+    let rects = settings_dialog(i18n).rects(size, theme);
     let pad = theme.spacing.lg;
     let inner = rects.content.deflate(Insets::new(pad, pad, pad, pad));
     let rows: [Rect; SETTINGS_ROWS] = std::array::from_fn(|i| {
@@ -1134,24 +1144,25 @@ fn settings_layout(size: Size, theme: &Theme) -> SettingsLayout {
 pub fn paint_settings(
     scene: &mut Scene,
     theme: &Theme,
-    text: &TextEngine,
+    text: &dyn TextLayout,
     size: Size,
     prefs: &Prefs,
     pointer: Option<Point>,
+    i18n: &LunaI18n,
 ) {
     let mut ctx = PaintCtx::new(scene, theme, text);
-    settings_dialog().paint(&mut ctx, size);
-    let lay = settings_layout(size, &theme);
+    settings_dialog(i18n).paint(&mut ctx, size);
+    let lay = settings_layout(size, &theme, i18n);
     let palette = Palette::new(theme, prefs);
     let body = theme.typography.body.size;
     let labels = [
-        libluna_i18n::tr("Color scheme"),
-        libluna_i18n::tr("Palette"),
-        libluna_i18n::tr("Font size"),
-        libluna_i18n::tr("Cursor shape"),
-        libluna_i18n::tr("Background"),
-        libluna_i18n::tr("Text color"),
-        libluna_i18n::tr("Cursor color"),
+        i18n_tr(i18n, "Color scheme"),
+        i18n_tr(i18n, "Palette"),
+        i18n_tr(i18n, "Font size"),
+        i18n_tr(i18n, "Cursor shape"),
+        i18n_tr(i18n, "Background"),
+        i18n_tr(i18n, "Text color"),
+        i18n_tr(i18n, "Cursor color"),
     ];
     for (i, label) in labels.iter().enumerate() {
         ctx.label_left(
@@ -1170,7 +1181,7 @@ pub fn paint_settings(
         }
     }
 
-    let mut scheme = ViewSwitcher::new(Scheme::ALL.iter().map(|s| libluna_i18n::tr(s.label())));
+    let mut scheme = ViewSwitcher::new(Scheme::ALL.iter().map(|s| i18n_tr(i18n, s.label())));
     scheme.set_selected(
         Scheme::ALL
             .iter()
@@ -1181,7 +1192,7 @@ pub fn paint_settings(
     scheme.set_hovered(hover);
     scheme.paint(&mut ctx, lay.scheme);
 
-    let mut preset = ViewSwitcher::new(Preset::ALL.iter().map(|p| libluna_i18n::tr(p.label())));
+    let mut preset = ViewSwitcher::new(Preset::ALL.iter().map(|p| i18n_tr(i18n, p.label())));
     preset.set_selected(
         Preset::ALL
             .iter()
@@ -1207,7 +1218,7 @@ pub fn paint_settings(
         theme.colors.text,
     );
 
-    let mut shape = ViewSwitcher::new(CursorShape::ALL.iter().map(|s| libluna_i18n::tr(s.label())));
+    let mut shape = ViewSwitcher::new(CursorShape::ALL.iter().map(|s| i18n_tr(i18n, s.label())));
     shape.set_selected(
         CursorShape::ALL
             .iter()
@@ -1222,22 +1233,22 @@ pub fn paint_settings(
         &mut ctx,
         lay.background,
         prefs.background_color().unwrap_or(palette.bg),
-        libluna_i18n::tr(prefs.background_name()),
+        i18n_tr(i18n, prefs.background_name()),
     );
     color_row(
         &mut ctx,
         lay.foreground,
         prefs.foreground_color().unwrap_or(palette.fg),
-        libluna_i18n::tr(prefs.foreground_name()),
+        i18n_tr(i18n, prefs.foreground_name()),
     );
     color_row(
         &mut ctx,
         lay.cursor,
         prefs.cursor_color().unwrap_or(palette.cursor),
-        libluna_i18n::tr(prefs.cursor_name()),
+        i18n_tr(i18n, prefs.cursor_name()),
     );
 
-    let mut done = Button::new(libluna_i18n::tr("Done"));
+    let mut done = Button::new(i18n_tr(i18n, "Done"));
     done.set_hovered(pointer.is_some_and(|p| lay.done.contains(p)));
     done.paint(&mut ctx, lay.done);
 }
@@ -1258,17 +1269,17 @@ fn color_row(ctx: &mut PaintCtx, area: Rect, color: Color, name: String) {
 }
 
 /// Co trafił klik w oknie Ustawień (albo `None`).
-pub fn settings_hit(size: Size, theme: &Theme, p: Point) -> Option<SettingsHit> {
-    let lay = settings_layout(size, theme);
-    let dialog = settings_dialog();
+pub fn settings_hit(size: Size, theme: &Theme, p: Point, i18n: &LunaI18n) -> Option<SettingsHit> {
+    let lay = settings_layout(size, theme, i18n);
+    let dialog = settings_dialog(i18n);
     if dialog.close_at(size, theme, p) || dialog.scrim_at(size, theme, p) || lay.done.contains(p) {
         return Some(SettingsHit::Close);
     }
-    let scheme = ViewSwitcher::new(Scheme::ALL.iter().map(|s| libluna_i18n::tr(s.label())));
+    let scheme = ViewSwitcher::new(Scheme::ALL.iter().map(|s| i18n_tr(i18n, s.label())));
     if let Some(i) = scheme.index_at(lay.scheme, p) {
         return Some(SettingsHit::Scheme(i));
     }
-    let preset = ViewSwitcher::new(Preset::ALL.iter().map(|s| libluna_i18n::tr(s.label())));
+    let preset = ViewSwitcher::new(Preset::ALL.iter().map(|s| i18n_tr(i18n, s.label())));
     if let Some(i) = preset.index_at(lay.preset, p) {
         return Some(SettingsHit::Preset(i));
     }
@@ -1278,7 +1289,7 @@ pub fn settings_hit(size: Size, theme: &Theme, p: Point) -> Option<SettingsHit> 
     if lay.font_larger.contains(p) {
         return Some(SettingsHit::FontLarger);
     }
-    let shape = ViewSwitcher::new(CursorShape::ALL.iter().map(|s| libluna_i18n::tr(s.label())));
+    let shape = ViewSwitcher::new(CursorShape::ALL.iter().map(|s| i18n_tr(i18n, s.label())));
     if let Some(i) = shape.index_at(lay.cursor_shape, p) {
         return Some(SettingsHit::CursorShape(i));
     }
@@ -1295,8 +1306,8 @@ pub fn settings_hit(size: Size, theme: &Theme, p: Point) -> Option<SettingsHit> 
 }
 
 /// Prostokąt okna Ustawień (dla testów i układu).
-pub fn settings_panel(size: Size, theme: &Theme) -> Rect {
-    settings_dialog().rects(size, theme).panel
+pub fn settings_panel(size: Size, theme: &Theme, i18n: &LunaI18n) -> Rect {
+    settings_dialog(i18n).rects(size, theme).panel
 }
 
 #[cfg(test)]
@@ -1304,8 +1315,14 @@ mod tests {
     use super::*;
     use crate::prefs::Prefs;
     use crate::term::Terminal;
+    use libluna_render::TextEngine;
 
-    fn state<'a>(term: &'a Terminal, prefs: &'a Prefs, title: &'a str) -> ViewState<'a> {
+    fn state<'a>(
+        term: &'a Terminal,
+        prefs: &'a Prefs,
+        title: &'a str,
+        i18n: &'a LunaI18n,
+    ) -> ViewState<'a> {
         ViewState {
             term,
             title,
@@ -1320,6 +1337,7 @@ mod tests {
             font_size: 14.0,
             prefs,
             egg: None,
+            i18n,
             search: None,
         }
     }
@@ -1355,9 +1373,10 @@ mod tests {
         let mut term = Terminal::new(20, 4);
         term.feed(b"\x1b[1;31mczerwony\x1b[0m \x1b[7mreverse\x1b[0m\x1b[38;2;10;200;30mrgb");
         let prefs = Prefs::default();
+        let i18n = crate::i18n::new("en");
         let mut scene = Scene::new();
         let size = Size::new(900.0, 600.0);
-        let mut view = state(&term, &prefs, "Terminal");
+        let mut view = state(&term, &prefs, "Terminal", &i18n);
         view.selection = Some(SelectionView {
             start: (0, 0),
             end: (0, 4),
@@ -1422,29 +1441,31 @@ mod tests {
     fn settings_dialog_hits_controls() {
         let theme = Theme::dark();
         let size = Size::new(900.0, 600.0);
-        let lay = settings_layout(size, &theme);
+        let i18n = crate::i18n::new("en");
+        let lay = settings_layout(size, &theme, &i18n);
         assert_eq!(
-            settings_hit(size, &theme, lay.done.center()),
+            settings_hit(size, &theme, lay.done.center(), &i18n),
             Some(SettingsHit::Close)
         );
         assert_eq!(
-            settings_hit(size, &theme, lay.font_larger.center()),
+            settings_hit(size, &theme, lay.font_larger.center(), &i18n),
             Some(SettingsHit::FontLarger)
         );
         assert_eq!(
-            settings_hit(size, &theme, lay.background.center()),
+            settings_hit(size, &theme, lay.background.center(), &i18n),
             Some(SettingsHit::Background)
         );
         assert_eq!(
             settings_hit(
                 size,
                 &theme,
-                Point::new(lay.scheme.x() + 4.0, lay.scheme.center().y)
+                Point::new(lay.scheme.x() + 4.0, lay.scheme.center().y),
+                &i18n
             ),
             Some(SettingsHit::Scheme(0))
         );
         assert_eq!(
-            settings_hit(size, &theme, Point::new(1.0, 1.0)),
+            settings_hit(size, &theme, Point::new(1.0, 1.0), &i18n),
             Some(SettingsHit::Close)
         );
     }

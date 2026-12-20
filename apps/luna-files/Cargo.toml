@@ -7,17 +7,18 @@ rust-version = "1.80"
 authors = ["Patryk Szkudlarek / libLuna contributors"]
 description = "Luna Files — menedżer plików środowiska Luna (libLuna, bez GTK): nawigacja, kosz XDG, urządzenia, operacje w tle."
 # Po utworzeniu osobnego repozytorium ustaw np.:
-# repository = "https://github.com/mijsys/luna-files"
+# repository = "https://github.com/LunaDesktop/luna-files"
 
 [workspace]
 resolver = "2"
 
 [dependencies]
-libluna-core = { path = "../../libluna/crates/libluna-core", version = "0.0.9" }
-libluna-i18n = { path = "../../libluna/crates/libluna-i18n", version = "0.0.9" }
-libluna-render = { path = "../../libluna/crates/libluna-render", version = "0.0.9" }
-libluna-platform = { path = "../../libluna/crates/libluna-platform", version = "0.0.9" }
-libluna-widgets = { path = "../../libluna/crates/libluna-widgets", version = "0.0.9" }
+libluna-core = { path = "../../libluna/crates/libluna-core", version = "0.1.0" }
+libluna-services = { path = "../../libluna/crates/libluna-services", version = "0.1.0" }
+libluna-i18n = { package = "luna-i18n", path = "../../luna-i18n", version = "0.0.9" }
+libluna-render = { path = "../../libluna/crates/libluna-render", version = "0.1.0" }
+libluna-platform = { path = "../../libluna/crates/libluna-platform", version = "0.1.0" }
+libluna-widgets = { path = "../../libluna/crates/libluna-widgets", version = "0.1.0" }
 rustix = { version = "0.38", features = ["fs"] }
 libc = "0.2"
 jpeg-decoder = { version = "0.3", default-features = false }
@@ -26,6 +27,7 @@ jpeg-decoder = { version = "0.3", default-features = false }
 opt-level = 2
 
 [profile.dev]
+debug = "line-tables-only"
 opt-level = 1
 
 [profile.release]

@@ -4,13 +4,15 @@
 //! `cargo run -p luna-settings --bin preview`
 //! → `docs/images/luna-settings-*.png`.
 
+use std::cell::RefCell;
 use std::error::Error;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use libluna_core::{
     Color, DisplaySettings, OutputMode, Size, Theme, ThemePreference, ThemeSettings,
 };
-use libluna_i18n::tr;
+use libluna_i18n::LunaI18n;
 use libluna_render::{ImageData, Scene, SoftwareRenderer, TextEngine};
 use luna::equalizer::AudioStatus;
 use luna::network::{
@@ -49,7 +51,10 @@ fn main() -> Result<(), Box<dyn Error>> {
     let theme = Theme::dark();
     let text = TextEngine::system();
     let settings = ThemeSettings::load();
-    let mut app = SettingsApp::new(&settings);
+    let mut runtime = luna_settings::i18n::new("pl");
+    runtime.reload_catalogs();
+    let i18n = Rc::new(RefCell::new(runtime));
+    let mut app = SettingsApp::with_i18n(&settings, Rc::clone(&i18n));
     app.demo = true;
     app.system_ready = true;
     app.volume = Some((65, false));
@@ -528,7 +533,12 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     // Wyszukiwarka stron w sidebarze.
     app.go_to(Page::General);
-    let query: String = tr(Page::Sound.title_key()).chars().take(3).collect();
+    let query: String = i18n
+        .borrow()
+        .tr(Page::Sound.title_key())
+        .chars()
+        .take(3)
+        .collect();
     app.nav_query.set_text(&query);
     app.nav_query.set_focused(true);
     app.rebuild_nav();

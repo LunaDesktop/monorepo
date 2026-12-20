@@ -1,7 +1,7 @@
-//! Krój pisma i shaping jednego przebiegu tekstu.
+//! Font face and shaping of a single text run.
 //!
-//! `harfrust` kształtuje w jednostkach fontu (`units_per_em`), więc wynik
-//! przeliczamy na piksele raz, tutaj — wyżej nikt nie musi znać `upem`.
+//! `harfrust` shapes in font units (`units_per_em`), so we convert the result
+//! to pixels once, here — nothing higher up needs to know `upem`.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
@@ -9,58 +9,58 @@ use std::sync::{Arc, OnceLock};
 use harfrust::{Direction, FontRef, ShaperData, UnicodeBuffer};
 use read_fonts::TableProvider;
 
-/// Pojedynczy glif po shapingu.
+/// A single glyph after shaping.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Glyph {
-    /// Indeks glifu w kroju; `0` to `.notdef` (brak znaku w foncie).
+    /// Glyph index in the face; `0` is `.notdef` (character missing from the font).
     pub id: u32,
-    /// Indeks **bajtowy** w tekście źródłowym, z którego powstał glif.
+    /// **Byte** index in the source text from which the glyph was produced.
     pub cluster: u32,
-    /// Poziom bidi (0 = LTR, 1 = RTL, …) — ustawia `layout`.
+    /// Bidi level (0 = LTR, 1 = RTL, …) — set by `layout`.
     pub level: u8,
-    /// Indeks kroju w łańcuchu fallbacków (0 = podstawowy).
+    /// Face index in the fallback chain (0 = primary).
     pub face: usize,
-    /// Przesunięcie pióra w pikselach.
+    /// Pen advance in pixels.
     pub advance: f32,
-    /// Korekta pozycji glifu (piksele); nie wpływa na `advance`.
+    /// Glyph position adjustment (pixels); does not affect `advance`.
     pub dx: f32,
     pub dy: f32,
 }
 
-/// Pionowe metryki kroju w pikselach.
+/// Vertical metrics of the face in pixels.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct VerticalMetrics {
-    /// Odległość ponad linią bazową (dodatnia).
+    /// Distance above the baseline (positive).
     pub ascent: f32,
-    /// Odległość pod linią bazową (dodatnia).
+    /// Distance below the baseline (positive).
     pub descent: f32,
-    /// Dodatkowy odstęp między liniami (`hhea.lineGap`).
+    /// Extra spacing between lines (`hhea.lineGap`).
     pub line_gap: f32,
 }
 
-/// Krój pisma w pamięci (bajty pliku + indeks w kolekcji).
+/// An in-memory font face (file bytes + collection index).
 pub struct FontFace {
     bytes: Arc<[u8]>,
     index: u32,
     units_per_em: i32,
     path: Option<PathBuf>,
-    /// Czy krój ma kolorowe glify (CBDT/CBLC, sbix, COLR, SVG).
+    /// Whether the face has color glyphs (CBDT/CBLC, sbix, COLR, SVG).
     color: OnceLock<bool>,
-    /// Surowe metryki pionowe z `hhea`/`OS/2` (jednostki fontu).
+    /// Raw vertical metrics from `hhea`/`OS/2` (font units).
     vertical: OnceLock<Option<(i32, i32, i32)>>,
 }
 
 impl FontFace {
-    /// Tworzy krój z bajtów pliku; `index` wybiera twarz w `.ttc`.
+    /// Creates a face from file bytes; `index` selects the face in `.ttc`.
     ///
-    /// Zwraca `None`, gdy plik nie jest poprawnym fontem.
+    /// Returns `None` when the file is not a valid font.
     pub fn from_bytes(bytes: Vec<u8>, index: u32) -> Option<Self> {
         Self::from_shared(Arc::from(bytes), index)
     }
 
-    /// Jak [`FontFace::from_bytes`], ale bez kopiowania bufora (`Arc`).
+    /// Like [`FontFace::from_bytes`], but without copying the buffer (`Arc`).
     ///
-    /// Pozwala dzielić te same bajty z rasteryzatorem (FreeType w libLuna).
+    /// Allows sharing the same bytes with the rasterizer (FreeType in libLuna).
     pub fn from_shared(bytes: Arc<[u8]>, index: u32) -> Option<Self> {
         let units_per_em = {
             let font = FontRef::from_index(&bytes, index).ok()?;
@@ -77,7 +77,7 @@ impl FontFace {
         })
     }
 
-    /// Wczytuje krój z pliku (zapamiętuje ścieżkę dla rasteryzatora).
+    /// Loads a face from a file (remembers the path for the rasterizer).
     pub fn from_file(path: &Path) -> Option<Self> {
         let bytes: Arc<[u8]> = std::fs::read(path).ok()?.into();
         let mut face = Self::from_shared(bytes, 0)?;
@@ -85,26 +85,26 @@ impl FontFace {
         Some(face)
     }
 
-    /// Współdzielone bajty fontu (do rasteryzacji tym samym plikiem).
+    /// Shared font bytes (for rasterization with the same file).
     pub fn bytes(&self) -> &Arc<[u8]> {
         &self.bytes
     }
 
-    /// Ścieżka pliku, jeśli krój pochodzi z dysku.
+    /// File path, if the face came from disk.
     pub fn path(&self) -> Option<&Path> {
         self.path.as_deref()
     }
 
-    /// Jednostki na EM (harfrust kształtuje właśnie w nich).
+    /// Units per EM (harfrust shapes in these units).
     pub fn units_per_em(&self) -> i32 {
         self.units_per_em
     }
 
-    /// Czy krój ma kolorowe glify (emoji/COLR).
+    /// Whether the face has color glyphs (emoji/COLR).
     ///
-    /// Sprawdzamy tabele SFNT raz na krój. `luna-text` używa tego do wyboru
-    /// kolorowego emoji-fontu dla grafemów emoji, nawet gdy primary ma
-    /// monochromatyczny zamiennik.
+    /// We check the SFNT tables once per face. `luna-text` uses this to choose
+    /// a color emoji font for emoji graphemes even when the primary has
+    /// a monochrome fallback.
     ///
     /// Whether the face contains colour glyphs; used to prefer a colour emoji
     /// face for emoji graphemes even when the primary face has a mono glyph.
@@ -130,10 +130,10 @@ impl FontFace {
         FontRef::from_index(&self.bytes, self.index).ok()
     }
 
-    /// Pionowe metryki kroju w pikselach: `ascent`, `descent`, `line_gap`.
+    /// Vertical metrics of the face in pixels: `ascent`, `descent`, `line_gap`.
     ///
-    /// Bierzemy `hhea` (jak większość rendererów), a gdy go brak — `OS/2`
-    /// `sTypo*`. Dzięki temu `measure` nie musi już wołać FreeType per znak.
+    /// We take `hhea` (like most renderers), and if it is missing — `OS/2`
+    /// `sTypo*`. This way `measure` no longer has to call FreeType per character.
     ///
     /// Vertical metrics in pixels; `hhea` first, then `OS/2` typo metrics.
     pub fn vertical_metrics(&self, px: f32) -> VerticalMetrics {
@@ -172,10 +172,10 @@ impl FontFace {
         }
     }
 
-    /// Kształtuje jeden przebieg tekstu (jednolity kierunek i skrypt).
+    /// Shapes a single text run (uniform direction and script).
     ///
-    /// Zwraca glify w kolejności **wizualnej** harfrusta i pozycje w pikselach.
-    /// `advance` i offsety są już przeliczone przez `upem`.
+    /// Returns glyphs in harfrust's **visual** order and positions in pixels.
+    /// `advance` and offsets are already scaled by `upem`.
     pub fn shape(&self, text: &str, px: f32, direction: Direction) -> Vec<Glyph> {
         if text.is_empty() || px <= 0.0 {
             return Vec::new();

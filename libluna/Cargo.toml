@@ -6,12 +6,13 @@ members = [
     "crates/libluna-i18n",
     "crates/libluna-render",
     "crates/libluna-platform",
+    "crates/libluna-services",
     "crates/libluna-widgets",
     "crates/luna-text",
 ]
 
 [workspace.package]
-version = "0.0.9"
+version = "0.1.0"
 edition = "2021"
 license = "MPL-2.0"
 rust-version = "1.80"
@@ -19,12 +20,12 @@ authors = ["Patryk Szkudlarek / libLuna contributors"]
 repository = "https://github.com/LunaDesktop/libLuna"
 
 [workspace.dependencies]
-libluna-core = { path = "crates/libluna-core", version = "0.0.9" }
-libluna-i18n = { path = "crates/libluna-i18n", version = "0.0.9" }
-libluna-render = { path = "crates/libluna-render", version = "0.0.9" }
-libluna-platform = { path = "crates/libluna-platform", version = "0.0.9" }
-libluna-widgets = { path = "crates/libluna-widgets", version = "0.0.9" }
-libluna = { path = "crates/libluna", version = "0.0.9" }
+libluna-core = { path = "crates/libluna-core", version = "0.1.0" }
+libluna-render = { path = "crates/libluna-render", version = "0.1.0" }
+libluna-platform = { path = "crates/libluna-platform", version = "0.1.0" }
+libluna-services = { path = "crates/libluna-services", version = "0.1.0" }
+libluna-widgets = { path = "crates/libluna-widgets", version = "0.1.0" }
+libluna = { path = "crates/libluna", version = "0.1.0" }
 
 tiny-skia = "0.11"
 # Ikony aplikacji często istnieją tylko jako SVG (Adwaita, Papirus).
@@ -38,6 +39,7 @@ opt-level = 2
 # setki razy wolniej (panel spada do 1–5 FPS), co łatwo pomylić z błędem wydajności.
 # Lekka optymalizacja usuwa tę pułapkę, a kompilacja zostaje szybka.
 [profile.dev]
+debug = "line-tables-only"
 opt-level = 1
 
 # Optymalizacja wydania: pełny LTO i jedna jednostka kodegenu (mniejszy, szybszy binarny

@@ -1,12 +1,15 @@
 //! Stan kreatora instalacji Luna.
 
+use std::cell::RefCell;
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
+use std::rc::Rc;
 use std::sync::mpsc::{self, Receiver};
 use std::time::Instant;
 
 use libluna_core::Point;
+use libluna_i18n::{Locale, LunaI18n};
 use libluna_widgets::{Entry, WindowControl};
 
 use crate::backend::{self, Job, JobEvent};
@@ -49,21 +52,21 @@ impl Step {
         Self::Summary,
     ];
 
-    pub fn title(self) -> String {
+    pub fn title(self, i18n: &LunaI18n) -> String {
         match self {
-            Self::Welcome => libluna_i18n::tr("Welcome"),
-            Self::Language => libluna_i18n::tr("Language & keyboard"),
-            Self::Region => libluna_i18n::tr("Region & timezone"),
-            Self::Network => libluna_i18n::tr("Network"),
-            Self::Requirements => libluna_i18n::tr("Requirements"),
-            Self::Disk => libluna_i18n::tr("Disk & partitioning"),
-            Self::Account => libluna_i18n::tr("Account"),
-            Self::Summary => libluna_i18n::tr("Summary"),
+            Self::Welcome => i18n.tr("Welcome").to_owned(),
+            Self::Language => i18n.tr("Language & keyboard").to_owned(),
+            Self::Region => i18n.tr("Region & timezone").to_owned(),
+            Self::Network => i18n.tr("Network").to_owned(),
+            Self::Requirements => i18n.tr("Requirements").to_owned(),
+            Self::Disk => i18n.tr("Disk & partitioning").to_owned(),
+            Self::Account => i18n.tr("Account").to_owned(),
+            Self::Summary => i18n.tr("Summary").to_owned(),
             Self::Progress => {
-                let system = libluna_core::os_name();
-                libluna_i18n::tr_args("Installing {system}", &[("system", &system)])
+                let system = libluna_services::os::name();
+                i18n.tr_args("Installing {system}", &[("system", &system)])
             }
-            Self::Done => libluna_i18n::tr("Finished"),
+            Self::Done => i18n.tr("Finished").to_owned(),
         }
     }
 
@@ -150,25 +153,25 @@ pub enum PickerKind {
 }
 
 impl PickerKind {
-    pub fn title(self) -> String {
+    pub fn title(self, i18n: &LunaI18n) -> String {
         match self {
-            Self::Language => libluna_i18n::tr("Language of the installed system"),
-            Self::Layout => libluna_i18n::tr("Keyboard layout"),
-            Self::Variant => libluna_i18n::tr("Layout variant"),
-            Self::Model => libluna_i18n::tr("Keyboard model"),
-            Self::Timezone => libluna_i18n::tr("Timezone"),
-            Self::Disk => libluna_i18n::tr("Disk"),
+            Self::Language => i18n.tr("Language of the installed system").to_owned(),
+            Self::Layout => i18n.tr("Keyboard layout").to_owned(),
+            Self::Variant => i18n.tr("Layout variant").to_owned(),
+            Self::Model => i18n.tr("Keyboard model").to_owned(),
+            Self::Timezone => i18n.tr("Timezone").to_owned(),
+            Self::Disk => i18n.tr("Disk").to_owned(),
             Self::Mode => {
-                let system = libluna_core::os_name();
-                libluna_i18n::tr_args("How should {system} use this disk?", &[("system", &system)])
+                let system = libluna_services::os::name();
+                i18n.tr_args("How should {system} use this disk?", &[("system", &system)])
             }
-            Self::RootPartition => libluna_i18n::tr("Root partition"),
-            Self::EfiPartition => libluna_i18n::tr("EFI system partition"),
-            Self::SwapPartition => libluna_i18n::tr("Swap partition (optional)"),
-            Self::Filesystem => libluna_i18n::tr("Filesystem"),
-            Self::SwapSize => libluna_i18n::tr("Swap file"),
-            Self::Bootloader => libluna_i18n::tr("Boot loader"),
-            Self::RootMode => libluna_i18n::tr("Root account"),
+            Self::RootPartition => i18n.tr("Root partition").to_owned(),
+            Self::EfiPartition => i18n.tr("EFI system partition").to_owned(),
+            Self::SwapPartition => i18n.tr("Swap partition (optional)").to_owned(),
+            Self::Filesystem => i18n.tr("Filesystem").to_owned(),
+            Self::SwapSize => i18n.tr("Swap file").to_owned(),
+            Self::Bootloader => i18n.tr("Boot loader").to_owned(),
+            Self::RootMode => i18n.tr("Root account").to_owned(),
         }
     }
 
@@ -228,28 +231,49 @@ pub struct Form {
 }
 
 impl Form {
-    fn new(account: &Account) -> Self {
-        let mut full_name = Entry::new(libluna_i18n::tr("Your name"));
+    fn new(account: &Account, i18n: &LunaI18n) -> Self {
+        let mut full_name = Entry::new(i18n.tr("Your name"));
         full_name.set_text(account.full_name.clone());
-        let mut username = Entry::new(libluna_i18n::tr("Username"));
+        let mut username = Entry::new(i18n.tr("Username"));
         username.set_text(account.username.clone());
-        let mut hostname = Entry::new(libluna_i18n::tr("Computer name"));
+        let mut hostname = Entry::new(i18n.tr("Computer name"));
         hostname.set_text(account.hostname.clone());
 
         Self {
             full_name,
             username,
             hostname,
-            password: Entry::new(libluna_i18n::tr("Password")).masked('•'),
-            confirm: Entry::new(libluna_i18n::tr("Confirm password")).masked('•'),
-            root_password: Entry::new(libluna_i18n::tr("Root password")).masked('•'),
-            root_confirm: Entry::new(libluna_i18n::tr("Confirm root password")).masked('•'),
-            luks_password: Entry::new(libluna_i18n::tr("Encryption passphrase")).masked('•'),
-            luks_confirm: Entry::new(libluna_i18n::tr("Confirm passphrase")).masked('•'),
-            layout_search: Entry::new(libluna_i18n::tr("Search keyboard layouts")),
-            timezone_search: Entry::new(libluna_i18n::tr("Search timezones")),
-            wifi_password: Entry::new(libluna_i18n::tr("Wi-Fi password")).masked('•'),
+            password: Entry::new(i18n.tr("Password")).masked('•'),
+            confirm: Entry::new(i18n.tr("Confirm password")).masked('•'),
+            root_password: Entry::new(i18n.tr("Root password")).masked('•'),
+            root_confirm: Entry::new(i18n.tr("Confirm root password")).masked('•'),
+            luks_password: Entry::new(i18n.tr("Encryption passphrase")).masked('•'),
+            luks_confirm: Entry::new(i18n.tr("Confirm passphrase")).masked('•'),
+            layout_search: Entry::new(i18n.tr("Search keyboard layouts")),
+            timezone_search: Entry::new(i18n.tr("Search timezones")),
+            wifi_password: Entry::new(i18n.tr("Wi-Fi password")).masked('•'),
         }
+    }
+
+    fn set_placeholders(&mut self, i18n: &LunaI18n) {
+        self.full_name.set_placeholder(i18n.tr("Your name"));
+        self.username.set_placeholder(i18n.tr("Username"));
+        self.hostname.set_placeholder(i18n.tr("Computer name"));
+        self.password.set_placeholder(i18n.tr("Password"));
+        self.confirm.set_placeholder(i18n.tr("Confirm password"));
+        self.root_password.set_placeholder(i18n.tr("Root password"));
+        self.root_confirm
+            .set_placeholder(i18n.tr("Confirm root password"));
+        self.luks_password
+            .set_placeholder(i18n.tr("Encryption passphrase"));
+        self.luks_confirm
+            .set_placeholder(i18n.tr("Confirm passphrase"));
+        self.layout_search
+            .set_placeholder(i18n.tr("Search keyboard layouts"));
+        self.timezone_search
+            .set_placeholder(i18n.tr("Search timezones"));
+        self.wifi_password
+            .set_placeholder(i18n.tr("Wi-Fi password"));
     }
 
     pub fn entry(&self, field: Field) -> Option<&Entry> {
@@ -291,6 +315,7 @@ impl Form {
 
 /// Stan aplikacji.
 pub struct App {
+    i18n: Rc<RefCell<LunaI18n>>,
     pub live: LiveEnvironment,
     pub step: Step,
     pub languages: Vec<LanguageOption>,
@@ -348,10 +373,16 @@ impl App {
     ];
 
     pub fn new() -> Self {
+        Self::with_i18n(Rc::new(RefCell::new(crate::i18n::new("en"))))
+    }
+
+    /// Aplikacja z własną instancją i18n.
+    pub fn with_i18n(i18n: Rc<RefCell<LunaI18n>>) -> Self {
         let live = LiveEnvironment::detect();
         let system_locales = libluna_core::region::system_locales();
         let languages = translations::options();
-        let language_index = current_language_index(&languages, &system_locales);
+        let current_language = i18n.borrow().language_code().to_owned();
+        let language_index = current_language_index(&languages, &system_locales, &current_language);
         let locale = languages
             .get(language_index)
             .map(|language| language.locale.clone())
@@ -368,7 +399,7 @@ impl App {
         // Sieć sprawdzamy dopiero po wejściu w krok „Network” — `snapshot()`
         // może czekać na TCP, a start okna ma być natychmiastowy.
         let network = NetworkState::default();
-        let disks = disk::list();
+        let disks = disk::list(&i18n.borrow());
         let selected_disk = disks.iter().position(Disk::can_install);
         let partitions = selected_disk
             .and_then(|index| disks.get(index))
@@ -386,7 +417,18 @@ impl App {
             ..InstallOptions::default()
         };
         let backend = backend::locate_backend();
+        let form = Form::new(&account, &i18n.borrow());
+        let banner = if backend.is_none() {
+            Some(
+                i18n.borrow()
+                    .tr("Installation backend not found (luna-install-backend). Run this on the live image.")
+                    .to_owned(),
+            )
+        } else {
+            None
+        };
         let mut app = Self {
+            i18n,
             live,
             step: Step::Welcome,
             languages,
@@ -406,7 +448,7 @@ impl App {
             options,
             autologin: false,
             root_mode: RootMode::Locked,
-            form: Form::new(&account),
+            form,
             focus: Field::FullName,
             picker: None,
             issues: Vec::new(),
@@ -415,13 +457,7 @@ impl App {
             pointer: None,
             hover: None,
             pending: Pending::default(),
-            banner: if backend.is_none() {
-                Some(libluna_i18n::tr(
-                    "Installation backend not found (luna-install-backend). Run this on the live image.",
-                ))
-            } else {
-                None
-            },
+            banner,
             job: None,
             log: Vec::new(),
             progress: 0.0,
@@ -455,7 +491,32 @@ impl App {
         network: NetworkState,
         backend: Option<PathBuf>,
     ) -> Self {
-        let language_index = current_language_index(&languages, &[]);
+        Self::with_data_and_i18n(
+            live,
+            languages,
+            xkb,
+            timezones,
+            disks,
+            network,
+            backend,
+            Rc::new(RefCell::new(crate::i18n::new("en"))),
+        )
+    }
+
+    /// Konstruktor dla testów i podglądów z własną instancją i18n.
+    #[allow(clippy::too_many_arguments)]
+    pub fn with_data_and_i18n(
+        live: LiveEnvironment,
+        languages: Vec<LanguageOption>,
+        xkb: XkbLists,
+        timezones: Vec<String>,
+        disks: Vec<Disk>,
+        network: NetworkState,
+        backend: Option<PathBuf>,
+        i18n: Rc<RefCell<LunaI18n>>,
+    ) -> Self {
+        let current_language = i18n.borrow().language_code().to_owned();
+        let language_index = current_language_index(&languages, &[], &current_language);
         let locale = languages
             .get(language_index)
             .map(|language| language.locale.clone())
@@ -479,7 +540,18 @@ impl App {
             keyboard_model: keyboard.model.clone(),
             ..Account::default()
         };
+        let form = Form::new(&account, &i18n.borrow());
+        let banner = if backend.is_none() {
+            Some(
+                i18n.borrow()
+                    .tr("Installation backend not found (luna-install-backend). Run this on the live image.")
+                    .to_owned(),
+            )
+        } else {
+            None
+        };
         let mut app = Self {
+            i18n,
             live,
             step: Step::Welcome,
             languages,
@@ -502,7 +574,7 @@ impl App {
             },
             autologin: false,
             root_mode: RootMode::Locked,
-            form: Form::new(&account),
+            form,
             focus: Field::FullName,
             picker: None,
             issues: Vec::new(),
@@ -511,13 +583,7 @@ impl App {
             pointer: None,
             hover: None,
             pending: Pending::default(),
-            banner: if backend.is_none() {
-                Some(libluna_i18n::tr(
-                    "Installation backend not found (luna-install-backend). Run this on the live image.",
-                ))
-            } else {
-                None
-            },
+            banner,
             job: None,
             log: Vec::new(),
             progress: 0.0,
@@ -537,6 +603,26 @@ impl App {
         app.select_default_partitions();
         app.refresh_checks();
         app
+    }
+
+    /// Tłumaczy klucz w instancji i18n tej aplikacji.
+    pub fn tr(&self, key: &str) -> String {
+        self.i18n.borrow().tr(key).to_owned()
+    }
+
+    /// Tłumaczy klucz z podstawieniem argumentów.
+    pub fn tr_args(&self, key: &str, args: &[(&str, &str)]) -> String {
+        self.i18n.borrow().tr_args(key, args)
+    }
+
+    /// Instancja i18n należąca do aplikacji.
+    pub fn i18n(&self) -> &Rc<RefCell<LunaI18n>> {
+        &self.i18n
+    }
+
+    /// Kod bieżącego języka interfejsu.
+    pub fn language_code(&self) -> String {
+        self.i18n.borrow().language_code().to_owned()
     }
 
     fn select_default_partitions(&mut self) {
@@ -579,13 +665,15 @@ impl App {
         self.issues.clear();
     }
 
-    fn apply_language_to_ui(&self) {
+    fn apply_language_to_ui(&mut self) {
         let code = self
             .languages
             .get(self.language_index)
             .map(|language| language.code.clone())
             .unwrap_or_else(|| "en".to_owned());
-        libluna_i18n::set_locale(libluna_i18n::Locale::new(code));
+        let i18n = Rc::clone(&self.i18n);
+        i18n.borrow_mut().set_locale(Locale::new(code));
+        self.form.set_placeholders(&i18n.borrow());
     }
 
     pub fn selected_language(&self) -> Option<&LanguageOption> {
@@ -651,7 +739,7 @@ impl App {
 
     pub fn refresh_disks(&mut self) {
         let selected_path = self.selected_disk().map(|disk| disk.path.clone());
-        self.disks = disk::list();
+        self.disks = disk::list(&self.i18n.borrow());
         self.selected_disk = selected_path
             .and_then(|path| self.disks.iter().position(|disk| disk.path == path))
             .or_else(|| self.disks.iter().position(Disk::can_install));
@@ -777,11 +865,12 @@ impl App {
             return;
         }
         self.network_busy = true;
-        self.wifi_message = Some(libluna_i18n::tr("Checking the network…"));
+        self.wifi_message = Some(self.tr("Checking the network…"));
+        let i18n = self.i18n.borrow().clone();
         let (tx, rx) = mpsc::channel();
         self.network_refresh_rx = Some(rx);
         std::thread::spawn(move || {
-            let _ = tx.send(network::snapshot());
+            let _ = tx.send(network::snapshot(&i18n));
         });
     }
 
@@ -790,7 +879,7 @@ impl App {
             return;
         }
         let Some(index) = self.selected_wifi else {
-            self.wifi_message = Some(libluna_i18n::tr("Choose a network"));
+            self.wifi_message = Some(self.tr("Choose a network"));
             return;
         };
         let Some(wifi) = self.network.wifi.get(index).cloned() else {
@@ -798,20 +887,18 @@ impl App {
         };
         let password = self.form.wifi_password.text().to_owned();
         if !wifi.open() && password.is_empty() {
-            self.wifi_message = Some(libluna_i18n::tr("Enter the Wi-Fi password"));
+            self.wifi_message = Some(self.tr("Enter the Wi-Fi password"));
             self.set_focus(Field::WifiPassword);
             return;
         }
         let ssid = wifi.ssid.clone();
+        let i18n = self.i18n.borrow().clone();
         let (tx, rx) = mpsc::channel();
         self.network_busy = true;
         self.network_connect_rx = Some(rx);
-        self.wifi_message = Some(libluna_i18n::tr_args(
-            "Connecting to {ssid}…",
-            &[("ssid", &ssid)],
-        ));
+        self.wifi_message = Some(self.tr_args("Connecting to {ssid}…", &[("ssid", &ssid)]));
         std::thread::spawn(move || {
-            let result = network::connect_wifi(&ssid, &password);
+            let result = network::connect_wifi(&ssid, &password, &i18n);
             let _ = tx.send(result);
         });
     }
@@ -828,11 +915,10 @@ impl App {
         if let Some(snapshot) = refresh {
             self.network_refresh_rx = None;
             if let Some(snapshot) = snapshot {
+                let checking = self.tr("Checking the network…");
                 self.network = snapshot;
                 self.selected_wifi = None;
-                if self.wifi_message.as_deref()
-                    == Some(libluna_i18n::tr("Checking the network…").as_str())
-                {
+                if self.wifi_message.as_deref() == Some(checking.as_str()) {
                     self.wifi_message = None;
                 }
             }
@@ -853,7 +939,7 @@ impl App {
             self.network_busy = self.network_refresh_rx.is_some();
             match result {
                 Some(Ok(())) => {
-                    self.wifi_message = Some(libluna_i18n::tr("Connected"));
+                    self.wifi_message = Some(self.tr("Connected"));
                     self.form.wifi_password.clear();
                     self.refresh_network();
                 }
@@ -867,15 +953,22 @@ impl App {
 
     /// Ponowne przeliczenie kontroli wymagań.
     pub fn refresh_checks(&mut self) {
-        self.checks = checks::run(&checks::Context {
-            live: self.live.live,
-            network_connected: self.network.connected && self.network.internet,
-            backend_available: self.backend.is_some(),
-            installable_disks: self.disks.iter().filter(|disk| disk.can_install()).count(),
-            encryption: self.options.encrypt,
-            filesystem: Some(self.options.filesystem),
-            update_system: self.options.update_system,
-        });
+        let checks = {
+            let i18n = self.i18n.borrow();
+            checks::run(
+                &checks::Context {
+                    live: self.live.live,
+                    network_connected: self.network.connected && self.network.internet,
+                    backend_available: self.backend.is_some(),
+                    installable_disks: self.disks.iter().filter(|disk| disk.can_install()).count(),
+                    encryption: self.options.encrypt,
+                    filesystem: Some(self.options.filesystem),
+                    update_system: self.options.update_system,
+                },
+                &i18n,
+            )
+        };
+        self.checks = checks;
     }
 
     pub fn current_account(&self) -> Account {
@@ -912,21 +1005,21 @@ impl App {
     }
 
     pub fn step_title(&self) -> String {
-        self.step.title()
+        self.step.title(&self.i18n.borrow())
     }
 
     pub fn confirm_label(&self) -> String {
-        let system = libluna_core::os_name();
+        let system = libluna_services::os::name();
         match self.options.mode {
-            PartitionMode::EraseDisk => libluna_i18n::tr_args(
+            PartitionMode::EraseDisk => self.tr_args(
                 "Erase the disk and install {system}",
                 &[("system", &system)],
             ),
-            PartitionMode::FreeSpace => libluna_i18n::tr_args(
+            PartitionMode::FreeSpace => self.tr_args(
                 "Use the free space and install {system}",
                 &[("system", &system)],
             ),
-            PartitionMode::Manual => libluna_i18n::tr_args(
+            PartitionMode::Manual => self.tr_args(
                 "Format the selected partitions and install {system}",
                 &[("system", &system)],
             ),
@@ -935,17 +1028,15 @@ impl App {
 
     pub fn summary_note(&self) -> String {
         match self.options.mode {
-            PartitionMode::EraseDisk => {
-                libluna_i18n::tr("The selected disk is erased completely.")
-            }
+            PartitionMode::EraseDisk => self.tr("The selected disk is erased completely."),
             PartitionMode::FreeSpace => {
-                let system = libluna_core::os_name();
-                libluna_i18n::tr_args(
+                let system = libluna_services::os::name();
+                self.tr_args(
                     "Existing systems are kept; {system} is installed into unallocated space.",
                     &[("system", &system)],
                 )
             }
-            PartitionMode::Manual => libluna_i18n::tr(
+            PartitionMode::Manual => self.tr(
                 "Only the selected root/swap partitions are formatted; the EFI partition is reused.",
             ),
         }
@@ -962,16 +1053,16 @@ impl App {
                     || (!self.keyboard.variant.is_empty()
                         && !keyboard::valid_code(&self.keyboard.variant))
                 {
-                    self.banner = Some(libluna_i18n::tr("Choose a valid keyboard layout"));
+                    self.banner = Some(self.tr("Choose a valid keyboard layout"));
                     return;
                 }
                 self.enter(Step::Region);
             }
             Step::Region => {
-                if plan::timezone_error(&self.timezone).is_some()
+                if plan::timezone_error(&self.timezone, &self.i18n.borrow()).is_some()
                     || !self.timezone_exists(&self.timezone)
                 {
-                    self.banner = Some(libluna_i18n::tr("Choose a valid timezone"));
+                    self.banner = Some(self.tr("Choose a valid timezone"));
                     return;
                 }
                 self.refresh_network();
@@ -984,7 +1075,7 @@ impl App {
             Step::Requirements => {
                 self.refresh_checks();
                 if checks::has_errors(&self.checks) {
-                    self.banner = Some(libluna_i18n::tr("Fix the errors below before installing"));
+                    self.banner = Some(self.tr("Fix the errors below before installing"));
                     return;
                 }
                 self.refresh_disks();
@@ -992,20 +1083,20 @@ impl App {
             }
             Step::Disk => {
                 if self.selected_disk().is_none() {
-                    let system = libluna_core::os_name();
-                    self.banner = Some(libluna_i18n::tr_args(
+                    let system = libluna_services::os::name();
+                    self.banner = Some(self.tr_args(
                         "Choose a disk to install {system} on",
                         &[("system", &system)],
                     ));
                     return;
                 }
-                let mut issues = plan::validate_options(&self.options);
+                let mut issues = plan::validate_options(&self.options, &self.i18n.borrow());
                 if self.options.mode == PartitionMode::FreeSpace {
                     if let Some(disk) = self.selected_disk() {
                         if disk.free_bytes < MIN_FREE_BYTES {
                             issues.push(Issue {
                                 field: Field::Disk,
-                                message: libluna_i18n::tr_args(
+                                message: self.tr_args(
                                     "Not enough unallocated space on the disk ({free} free, need 20 GiB)",
                                     &[("free", &disk::format_size(disk.free_bytes))],
                                 ),
@@ -1018,7 +1109,7 @@ impl App {
                 {
                     issues.push(Issue {
                         field: Field::LuksConfirm,
-                        message: libluna_i18n::tr("Passphrases do not match"),
+                        message: self.tr("Passphrases do not match"),
                     });
                 }
                 if !issues.is_empty() {
@@ -1035,17 +1126,19 @@ impl App {
             }
             Step::Account => {
                 let account = self.current_account();
-                let mut issues = plan::validate_account(&account);
+                let mut issues = plan::validate_account(&account, &self.i18n.borrow());
                 if self.form.password.text() != self.form.confirm.text() {
                     issues.push(Issue {
                         field: Field::ConfirmPassword,
-                        message: libluna_i18n::tr("Passwords do not match"),
+                        message: self.tr("Passwords do not match"),
                     });
                 }
                 if self.root_mode == RootMode::Custom {
-                    if let Some(message) =
-                        plan::password_error(self.form.root_password.text(), &account.username)
-                    {
+                    if let Some(message) = plan::password_error(
+                        self.form.root_password.text(),
+                        &account.username,
+                        &self.i18n.borrow(),
+                    ) {
                         issues.push(Issue {
                             field: Field::RootPassword,
                             message,
@@ -1054,7 +1147,7 @@ impl App {
                     if self.form.root_password.text() != self.form.root_confirm.text() {
                         issues.push(Issue {
                             field: Field::RootPassword,
-                            message: libluna_i18n::tr("Root passwords do not match"),
+                            message: self.tr("Root passwords do not match"),
                         });
                     }
                 }
@@ -1072,8 +1165,8 @@ impl App {
             }
             Step::Summary => {
                 let Some(plan) = self.plan() else {
-                    let system = libluna_core::os_name();
-                    self.banner = Some(libluna_i18n::tr_args(
+                    let system = libluna_services::os::name();
+                    self.banner = Some(self.tr_args(
                         "Choose a disk to install {system} on",
                         &[("system", &system)],
                     ));
@@ -1081,12 +1174,10 @@ impl App {
                 };
                 if self.options.update_system && !(self.network.connected && self.network.internet)
                 {
-                    self.banner = Some(libluna_i18n::tr(
-                        "System updates require an internet connection",
-                    ));
+                    self.banner = Some(self.tr("System updates require an internet connection"));
                     return;
                 }
-                let issues = plan::validate_with_disk(&plan);
+                let issues = plan::validate_with_disk(&plan, &self.i18n.borrow());
                 if !issues.is_empty() {
                     self.issues = issues;
                     self.enter(Step::Account);
@@ -1098,9 +1189,7 @@ impl App {
                     return;
                 }
                 if !self.confirm_erase {
-                    self.banner = Some(libluna_i18n::tr(
-                        "Confirm that the selected disk may be erased",
-                    ));
+                    self.banner = Some(self.tr("Confirm that the selected disk may be erased"));
                     return;
                 }
                 self.begin_install(plan);
@@ -1178,7 +1267,7 @@ impl App {
 
     /// Otwiera popup wyboru dla danego pola.
     pub fn open_picker(&mut self, kind: PickerKind) {
-        let mut query = Entry::new(libluna_i18n::tr("Search…"));
+        let mut query = Entry::new(self.tr("Search…"));
         query.set_focused(true);
         let mut picker = Picker {
             kind,
@@ -1318,16 +1407,17 @@ impl App {
     }
 
     pub fn begin_install(&mut self, plan: InstallPlan) {
-        match backend::start(&plan) {
+        let result = backend::start(&plan, &self.i18n.borrow());
+        match result {
             Ok(job) => {
                 self.log.clear();
-                let system = libluna_core::os_name();
-                self.log.push(libluna_i18n::tr_args(
+                let system = libluna_services::os::name();
+                self.log.push(self.tr_args(
                     "Installing {system} on {disk}…",
                     &[("system", &system), ("disk", &plan.disk.path)],
                 ));
                 if self.options.update_system {
-                    self.log.push(libluna_i18n::tr("System update requested"));
+                    self.log.push(self.tr("System update requested"));
                 }
                 self.finished = None;
                 self.progress = 0.0;
@@ -1429,13 +1519,13 @@ impl App {
         match result {
             Ok(()) => {
                 self.log_saved = Some(path.clone());
-                self.banner = Some(libluna_i18n::tr_args(
+                self.banner = Some(self.tr_args(
                     "Installation log saved to {path}",
                     &[("path", &path.display().to_string())],
                 ));
             }
             Err(error) => {
-                self.banner = Some(libluna_i18n::tr_args(
+                self.banner = Some(self.tr_args(
                     "Could not save the log: {error}",
                     &[("error", &error.to_string())],
                 ));
@@ -1467,7 +1557,7 @@ impl App {
             .stdout(Stdio::null())
             .stderr(Stdio::null());
         if let Err(err) = command.spawn() {
-            self.banner = Some(libluna_i18n::tr_args(
+            self.banner = Some(self.tr_args(
                 "System action failed: {error}",
                 &[("error", &err.to_string())],
             ));
@@ -1496,6 +1586,7 @@ impl App {
 }
 
 fn picker_items_for(app: &App, kind: PickerKind, query: &str) -> Vec<PickerItem> {
+    let i18n = app.i18n.borrow();
     let mut items = Vec::new();
     let matches = |label: &str| query.is_empty() || label.to_ascii_lowercase().contains(query);
     let mut push = |label: String, value: usize, selected: bool, enabled: bool| {
@@ -1533,7 +1624,7 @@ fn picker_items_for(app: &App, kind: PickerKind, query: &str) -> Vec<PickerItem>
                 .filter(|variant| variant.layout == app.keyboard.layout)
                 .collect();
             push(
-                libluna_i18n::tr("No variant"),
+                i18n.tr("No variant").to_owned(),
                 usize::MAX,
                 app.keyboard.variant.is_empty(),
                 true,
@@ -1564,7 +1655,7 @@ fn picker_items_for(app: &App, kind: PickerKind, query: &str) -> Vec<PickerItem>
         }
         PickerKind::Disk => {
             for (index, disk) in app.disks.iter().enumerate() {
-                let mut label = format!("{}  ·  {}", disk.path, disk.detail());
+                let mut label = format!("{}  ·  {}", disk.path, disk.detail(&i18n));
                 if let Some(protection) = &disk.protection {
                     label.push_str(&format!("  ·  {protection}"));
                 }
@@ -1586,7 +1677,7 @@ fn picker_items_for(app: &App, kind: PickerKind, query: &str) -> Vec<PickerItem>
             .enumerate()
             {
                 push(
-                    mode.label(),
+                    mode.label(&i18n),
                     index,
                     app.options.mode == mode,
                     app.mode_available(mode),
@@ -1621,7 +1712,7 @@ fn picker_items_for(app: &App, kind: PickerKind, query: &str) -> Vec<PickerItem>
         }
         PickerKind::SwapPartition => {
             push(
-                libluna_i18n::tr("No swap partition"),
+                i18n.tr("No swap partition").to_owned(),
                 usize::MAX,
                 app.options.swap_partition.is_none(),
                 true,
@@ -1652,14 +1743,14 @@ fn picker_items_for(app: &App, kind: PickerKind, query: &str) -> Vec<PickerItem>
         }
         PickerKind::SwapSize => {
             for (index, swap) in SwapChoice::ALL.into_iter().enumerate() {
-                push(swap.label(), index, app.options.swap == swap, true);
+                push(swap.label(&i18n), index, app.options.swap == swap, true);
             }
         }
         PickerKind::Bootloader => {
             for (index, bootloader) in [Bootloader::Grub, Bootloader::None].into_iter().enumerate()
             {
                 push(
-                    bootloader.label(),
+                    bootloader.label(&i18n),
                     index,
                     app.options.bootloader == bootloader,
                     true,
@@ -1671,7 +1762,7 @@ fn picker_items_for(app: &App, kind: PickerKind, query: &str) -> Vec<PickerItem>
                 .into_iter()
                 .enumerate()
             {
-                push(mode.label(), index, app.root_mode == mode, true);
+                push(mode.label(&i18n), index, app.root_mode == mode, true);
             }
         }
     }
@@ -1696,8 +1787,11 @@ fn all_fields() -> [Field; 13] {
     ]
 }
 
-fn current_language_index(languages: &[LanguageOption], _system_locales: &[String]) -> usize {
-    let current = libluna_i18n::locale().language().to_owned();
+fn current_language_index(
+    languages: &[LanguageOption],
+    _system_locales: &[String],
+    current: &str,
+) -> usize {
     languages
         .iter()
         .position(|language| language.code == current)

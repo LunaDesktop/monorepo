@@ -1,8 +1,10 @@
-//! Widgety prezentacji (Display): `Label`, `Separator`, `ProgressBar`, `LevelBar`, `Frame`,
+//! Presentation widgets (Display): `Label`, `Separator`, `ProgressBar`, `LevelBar`, `Frame`,
 //! `Revealer`, `Overlay`, `AspectFrame`.
 
 use libluna_core::style::weight;
 use libluna_core::{Animation, Easing, Rect, Size, Theme};
+use libluna_render::TextLayout;
+#[cfg(test)]
 use libluna_render::TextEngine;
 use unicode_linebreak::linebreaks;
 use unicode_segmentation::UnicodeSegmentation;
@@ -10,7 +12,7 @@ use unicode_segmentation::UnicodeSegmentation;
 use crate::bin::BinAlign;
 use crate::ctx::PaintCtx;
 
-/// Orientacja (pozioma/pionowa).
+/// Orientation (horizontal/vertical).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Orientation {
     #[default]
@@ -18,7 +20,7 @@ pub enum Orientation {
     Vertical,
 }
 
-/// Wyrównanie napisu w poziomie.
+/// Horizontal text alignment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum LabelAlign {
     Start,
@@ -27,7 +29,7 @@ pub enum LabelAlign {
     End,
 }
 
-/// Etykieta tekstowa (z ucinaniem w wielokropek).
+/// Text label (with ellipsis truncation).
 #[derive(Debug, Clone, Default)]
 pub struct Label {
     text: String,
@@ -91,7 +93,7 @@ impl Label {
     }
 }
 
-/// Separator (linia).
+/// Separator (line).
 #[derive(Debug, Clone, Copy)]
 pub struct Separator {
     orientation: Orientation,
@@ -124,7 +126,7 @@ impl Separator {
     }
 }
 
-/// Pasek postępu (0..1) z opcjonalnym napisem.
+/// Progress bar (0..1) with optional text.
 #[derive(Debug, Clone, Default)]
 pub struct ProgressBar {
     fraction: f64,
@@ -203,7 +205,7 @@ impl ProgressBar {
     }
 }
 
-/// Wskaźnik poziomu (segmented).
+/// Level indicator (segmented).
 #[derive(Debug, Clone, Copy)]
 pub struct LevelBar {
     value: f64,
@@ -253,7 +255,7 @@ impl LevelBar {
     }
 }
 
-/// Ramka dekoracyjna z opcjonalną etykietą.
+/// Decorative frame with optional label.
 #[derive(Debug, Clone, Default)]
 pub struct Frame {
     label: Option<String>,
@@ -269,7 +271,7 @@ impl Frame {
         self
     }
 
-    /// Prostokąt zawartości (wewnątrz ramki).
+    /// Content rectangle (inside the frame).
     pub fn content_rect(&self, rect: Rect, theme: &Theme) -> Rect {
         rect.deflate(libluna_core::Insets::splat(theme.spacing.md))
     }
@@ -292,7 +294,7 @@ impl Frame {
     }
 }
 
-/// Odkrywanie/ukrywanie zawartości; ułamek można zadać wprost albo animować [`Revealer::advance`].
+/// Revealing/hiding content; the fraction can be set directly or animated via [`Revealer::advance`].
 #[derive(Debug, Clone, Copy)]
 pub struct Revealer {
     open: bool,
@@ -320,13 +322,13 @@ impl Revealer {
         self
     }
 
-    /// Ustawia stan natychmiast (bez animacji).
+    /// Sets the state immediately (without animation).
     pub fn set_open(&mut self, open: bool) {
         self.open = open;
         self.animation.jump_to(if open { 1.0 } else { 0.0 });
     }
 
-    /// Ustawia ułamek odsłonięcia natychmiast.
+    /// Sets the reveal fraction immediately.
     pub fn set_fraction(&mut self, fraction: f64) {
         let fraction = fraction.clamp(0.0, 1.0);
         self.animation.jump_to(fraction);
@@ -337,19 +339,19 @@ impl Revealer {
         self.open
     }
 
-    /// Bieżący ułamek odsłonięcia (0..1).
+    /// Current reveal fraction (0..1).
     pub fn fraction(&self) -> f64 {
         self.animation.value()
     }
 
-    /// Rozpoczyna płynne odsłanianie/ukrywanie z zadaną krzywą.
+    /// Starts smooth reveal/hide with the given curve.
     pub fn animate_open(&mut self, open: bool, easing: Easing) {
         self.open = open;
         self.animation.set_easing(easing);
         self.animation.animate_to(if open { 1.0 } else { 0.0 });
     }
 
-    /// Krok animacji (`dt` i czas `duration` w sekundach); zwraca `true`, gdy trwa dalej.
+    /// Animation step (`dt` and `duration` in seconds); returns `true` while it continues.
     pub fn advance(&mut self, dt: f64, duration: f64) -> bool {
         self.animation.advance(dt, duration)
     }
@@ -358,7 +360,7 @@ impl Revealer {
         self.animation.is_animating()
     }
 
-    /// Widoczny prostokąt zawartości (przycięty wg ułamka).
+    /// Visible content rectangle (clipped according to the fraction).
     pub fn reveal_rect(&self, rect: Rect) -> Rect {
         let f = self.fraction();
         match self.orientation {
@@ -372,7 +374,7 @@ impl Revealer {
     }
 }
 
-/// Nakładka: prostokąt główny + pozycjonowanie dzieci „overlay”.
+/// Overlay: main rectangle + positioning of “overlay” children.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Overlay;
 
@@ -381,7 +383,7 @@ impl Overlay {
         Self
     }
 
-    /// Prostokąt dziecka nakładki o rozmiarze `size`, wyrównanego w `rect`.
+    /// Rectangle of an overlay child of size `size`, aligned in `rect`.
     pub fn child_rect(
         &self,
         rect: Rect,
@@ -407,7 +409,7 @@ impl Overlay {
     }
 }
 
-/// Ramka utrzymująca proporcje dziecka (szerokość/wysokość).
+/// Frame maintaining a child's aspect ratio (width/height).
 #[derive(Debug, Clone, Copy)]
 pub struct AspectFrame {
     ratio: f64,
@@ -418,7 +420,7 @@ impl AspectFrame {
         Self { ratio }
     }
 
-    /// Prostokąt dziecka o zadanych proporcjach, wpisany w `rect` (wyśrodkowany).
+    /// Child rectangle with the given aspect ratio, fitted in `rect` (centered).
     pub fn content_rect(&self, rect: Rect) -> Rect {
         if self.ratio <= 0.0 || rect.width() <= 0.0 || rect.height() <= 0.0 {
             return rect;
@@ -438,18 +440,18 @@ impl AspectFrame {
     }
 }
 
-/// Pomocnik: ucinanie napisu z wielokropkiem do zadanej szerokości.
-pub fn ellipsize(text: &str, max_width: f64, size: f64, text_engine: &TextEngine) -> String {
+/// Helper: truncating a string with an ellipsis to the given width.
+pub fn ellipsize(text: &str, max_width: f64, size: f64, text_engine: &dyn TextLayout) -> String {
     ellipsize_weighted(text, max_width, size, weight::NORMAL, text_engine)
 }
 
-/// Jak [`ellipsize`], ale z jawną grubością czcionki.
+/// Like [`ellipsize`], but with an explicit font weight.
 pub fn ellipsize_weighted(
     text: &str,
     max_width: f64,
     size: f64,
     weight: u16,
-    text_engine: &TextEngine,
+    text_engine: &dyn TextLayout,
 ) -> String {
     if max_width <= 0.0 {
         return String::new();
@@ -494,17 +496,17 @@ pub fn ellipsize_weighted(
     out
 }
 
-/// Zawija tekst do `max_width`.
+/// Wraps text to `max_width`.
 ///
-/// Zachowuje jawne `\n`, a słowa dłuższe niż cała linia łamie po znakach —
-/// inaczej długie ścieżki (`/home/…/zed-editor`) i URL-e wychodzą za ramkę.
-/// Pusta linia w tekście daje pustą linię na wyjściu.
+/// Preserves explicit `\n`, and breaks words longer than a whole line by characters —
+/// otherwise long paths (`/home/…/zed-editor`) and URLs extend beyond the frame.
+/// An empty line in the text produces an empty line in the output.
 pub fn wrap_text(
     text: &str,
     max_width: f64,
     size: f64,
     weight: u16,
-    text_engine: &TextEngine,
+    text_engine: &dyn TextLayout,
 ) -> Vec<String> {
     let mut out = Vec::new();
     if max_width <= 0.0 {

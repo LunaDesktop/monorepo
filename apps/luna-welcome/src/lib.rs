@@ -10,45 +10,49 @@ pub mod live;
 pub mod news;
 pub mod os_info;
 pub mod settings;
+pub mod steps;
 pub mod ui;
 
-pub use app::{Action, App};
+pub use app::{Action, App, Page};
 pub use live::LiveEnvironment;
 pub use news::{Notes, Release};
 pub use settings::WelcomeSettings;
 
+use std::cell::RefCell;
 use std::error::Error;
+use std::rc::Rc;
 use std::time::Duration;
 
 use libluna_core::ThemeSettings;
-use libluna_i18n::{set_locale, tr};
+use libluna_i18n::LunaI18n;
 use libluna_platform::{run, AppConfig, Frame};
 
 /// Uruchamia okno powitania (binarka `luna-welcome`).
 pub fn run_welcome() -> Result<(), Box<dyn Error>> {
-    set_locale(libluna_i18n::preferred_locale());
-    libluna_i18n::load_catalogs_from_dirs();
+    let i18n = Rc::new(RefCell::new(crate::i18n::from_config()));
+    let title = i18n.borrow().tr("Welcome to Luna").to_owned();
+    let poll_i18n = Rc::clone(&i18n);
 
     let settings = ThemeSettings::load();
     let system_dark = libluna_core::system_dark();
 
-    let mut app = App::new();
-    let title = tr("Welcome to Luna");
+    let mut app = App::new_with_i18n(i18n);
 
-    let config = AppConfig::new(title.clone())
+    let config = AppConfig::new(title)
+        .poll(move || poll_i18n.borrow_mut().poll_config())
         .app_id("eu.luna.Welcome")
-        .initial_size(980, 760)
+        .initial_size(1320, 860)
         .settings(settings)
         .system_dark(system_dark)
         .escape_to_exit(true);
 
-    let mut ui_language = libluna_i18n::locale().language().to_owned();
+    let mut ui_language = app.language_code();
 
     run(config, move |frame: &mut Frame| {
-        let language = libluna_i18n::locale().language().to_owned();
+        let language = app.language_code();
         if language != ui_language {
             ui_language = language;
-            frame.set_title(tr("Welcome to Luna"));
+            frame.set_title(app.tr("Welcome to Luna"));
         }
 
         crate::ui::handle_events(&mut app, frame.events, frame.size, &frame.theme, frame.text);
@@ -61,3 +65,5 @@ pub fn run_welcome() -> Result<(), Box<dyn Error>> {
         }
     })
 }
+
+pub mod i18n;

@@ -59,7 +59,7 @@ fn widgets_entry_opens_gallery_and_appearance_returns() {
     let mut demo = Demo::default();
     let theme = settings.resolve_themed(false);
     let area = layout(&settings, &demo).sidebar;
-    let rows = ui::make_nav().rows(area, &theme);
+    let rows = ui::make_nav(&demo).rows(area, &theme);
 
     let widgets = rows
         .iter()
@@ -80,7 +80,7 @@ fn clicking_nav_item_selects_it() {
     let mut settings = ThemeSettings::default();
     let mut demo = Demo::default();
     let theme = settings.resolve(false);
-    let item = make_nav().rows(layout(&settings, &demo).sidebar, &theme)[5]
+    let item = make_nav(&demo).rows(layout(&settings, &demo).sidebar, &theme)[5]
         .rect
         .center(); // Sieć
     click(&mut settings, &mut demo, item);
@@ -199,6 +199,7 @@ fn scrolling_files_moves_offset() {
         position: items.center(),
         dx: 0.0,
         dy: 3.0,
+        ..Default::default()
     });
     ui::handle_events(&mut settings, &[scroll], size(), &theme, &text, &mut demo);
     assert!(demo.items.scroll() > 0.0);
@@ -477,9 +478,15 @@ fn choosing_style_from_menu_sets_style() {
     click(&mut settings, &mut demo, style_item);
     assert_eq!(demo.popover, Some(Popover::Styles));
 
-    // Wybór pierwszego stylu (Nord) ustawia go i zamyka popover.
+    // Wybór stylu Nord ustawia go i zamyka popover. Indeks liczymy po
+    // identyfikatorze, żeby dodanie kolejnych plików w `themes/` nie psuło testu.
+    let nord_index = ui::style_list()
+        .iter()
+        .position(|style| style.id == "nord")
+        .expect("styl nord w examples/luna/themes")
+        + 1; // 0 = „Default”
     let nord = ui::popover_menu(size(), &theme, &text, &layout(&settings, &demo), &demo)
-        .map(|(panel, menu)| menu.rows(panel, &theme)[1].rect.center())
+        .map(|(panel, menu)| menu.rows(panel, &theme)[nord_index].rect.center())
         .expect("style list");
     click(&mut settings, &mut demo, nord);
     assert_eq!(settings.style(), Some("nord"));

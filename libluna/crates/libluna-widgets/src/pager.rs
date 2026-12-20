@@ -1,26 +1,26 @@
-//! `Pager` — karuzela stron (przewijanie/„swipe” w poziomie z kropkami-wskaźnikami).
+//! `Pager` — page carousel (horizontal scrolling/"swipe" with dot indicators).
 //!
-//! Widget immediate: trzyma liczbę stron i bieżącą pozycję (ułamkową, w jednostkach stron).
-//! Zawartość stron rysuje aplikacja, wyliczając prostokąty przez [`Pager::page_rect`];
-//! sam widget rysuje tylko kropki-wskaźniki ([`Pager::paint`]), obsługuje ich klik
-//! ([`Pager::indicator_at`]) oraz przeciąganie ([`Pager::begin_drag`] →
-//! [`Pager::update_drag`] → [`Pager::end_drag`], które „przyciąga” do najbliższej strony).
+//! Immediate widget: holds the page count and current position (fractional, in page units).
+//! Page content is drawn by the application, computing rects via [`Pager::page_rect`];
+//! the widget itself only draws the dot indicators ([`Pager::paint`]), handles clicks on them
+//! ([`Pager::indicator_at`]) and dragging ([`Pager::begin_drag`] →
+//! [`Pager::update_drag`] → [`Pager::end_drag`], which "snaps" to the nearest page).
 
 use libluna_core::{Animation, Easing, Insets, Point, Rect, Theme};
 
 use crate::ctx::PaintCtx;
 
-/// Karuzela stron.
+/// Page carousel.
 #[derive(Debug, Clone, Default)]
 pub struct Pager {
     count: usize,
-    /// Bieżąca pozycja: 0..count-1 (ułamkowa podczas przeciągania).
+    /// Current position: 0..count-1 (fractional while dragging).
     position: f64,
-    /// Pozycja wskaźnika (x) na początku przeciągania.
+    /// Pointer position (x) at the start of a drag.
     drag_from: Option<f64>,
-    /// Pozycja karuzeli na początku przeciągania.
+    /// Carousel position at the start of a drag.
     drag_pos: f64,
-    /// Animowane „przyciąganie” do strony (po puszczeniu / skoku z kropek).
+    /// Animated "snap" to a page (after release / jump from dots).
     snap: Animation,
 }
 
@@ -40,17 +40,17 @@ impl Pager {
         self.position
     }
 
-    /// Ustawia pozycję (przycinaną do zakresu stron).
+    /// Sets the position (clamped to the page range).
     pub fn set_position(&mut self, position: f64) {
         self.position = position.clamp(0.0, self.max_position());
     }
 
-    /// Aktywna strona (najbliższa pozycji).
+    /// Active page (nearest to the position).
     pub fn active(&self) -> usize {
         self.position.round().clamp(0.0, self.max_position()) as usize
     }
 
-    /// Ustawia aktywną stronę.
+    /// Sets the active page.
     pub fn set_active(&mut self, index: usize) {
         let max = self.max_position();
         self.position = (index as f64).clamp(0.0, max);
@@ -64,13 +64,13 @@ impl Pager {
         self.set_active(self.active().saturating_sub(1));
     }
 
-    /// Prostokąt strony `i` przy bieżącej pozycji (strony sąsiadujące są poza obszarem).
+    /// Rect of page `i` at the current position (adjacent pages are outside the area).
     pub fn page_rect(&self, rect: Rect, i: usize) -> Rect {
         let x = rect.x() + (i as f64 - self.position) * rect.width();
         Rect::from_xywh(x, rect.y(), rect.width(), rect.height())
     }
 
-    /// Prostokąty kropek-wskaźników (wyśrodkowane przy dolnej krawędzi).
+    /// Dot indicator rects (centered at the bottom edge).
     pub fn indicator_rects(&self, rect: Rect, theme: &Theme) -> Vec<Rect> {
         let m = theme.metrics.pager;
         let n = self.count;
@@ -88,7 +88,7 @@ impl Pager {
         out
     }
 
-    /// Indeks kropki pod punktem `p` (z tolerancją trafienia).
+    /// Index of the dot under point `p` (with hit tolerance).
     pub fn indicator_at(&self, rect: Rect, theme: &Theme, p: Point) -> Option<usize> {
         self.indicator_rects(rect, theme).into_iter().position(|r| {
             r.inflate(Insets::splat(theme.metrics.pager.gap / 2.0))
@@ -96,7 +96,7 @@ impl Pager {
         })
     }
 
-    /// Klik w kropkę: ustawia stronę. Zwraca `true`, jeśli trafiono.
+    /// Click on a dot: sets the page. Returns `true` if hit.
     pub fn click_indicator(&mut self, rect: Rect, theme: &Theme, p: Point) -> bool {
         match self.indicator_at(rect, theme, p) {
             Some(i) => {
@@ -107,13 +107,13 @@ impl Pager {
         }
     }
 
-    /// Rozpoczyna przeciąganie od pozycji wskaźnika `x`.
+    /// Starts dragging from pointer position `x`.
     pub fn begin_drag(&mut self, x: f64) {
         self.drag_from = Some(x);
         self.drag_pos = self.position;
     }
 
-    /// Aktualizuje przeciągnięcie w `rect`.
+    /// Updates the drag in `rect`.
     pub fn update_drag(&mut self, x: f64, rect: Rect) {
         if let Some(from) = self.drag_from {
             if rect.width() > 0.0 {
@@ -122,7 +122,7 @@ impl Pager {
         }
     }
 
-    /// Kończy przeciąganie, „przyciągając” do najbliższej strony. Zwraca aktywny indeks.
+    /// Ends the drag, "snapping" to the nearest page. Returns the active index.
     pub fn end_drag(&mut self) -> usize {
         self.drag_from = None;
         let active = self.active();
@@ -130,7 +130,7 @@ impl Pager {
         active
     }
 
-    /// Kończy przeciąganie z **animowanym** przyciąganiem do najbliższej strony.
+    /// Ends the drag with **animated** snapping to the nearest page.
     pub fn end_drag_animated(&mut self) -> usize {
         self.drag_from = None;
         let active = self.active();
@@ -139,7 +139,7 @@ impl Pager {
         active
     }
 
-    /// Skok do strony z animacją (np. klik w kropkę).
+    /// Jump to a page with animation (e.g. dot click).
     pub fn set_active_animated(&mut self, index: usize) {
         let target = (index as f64).clamp(0.0, self.max_position());
         self.snap.jump_to(self.position);
@@ -150,12 +150,12 @@ impl Pager {
         self.snap.is_animating()
     }
 
-    /// Ustawia krzywą wygładzania przyciągania.
+    /// Sets the snapping easing curve.
     pub fn set_snap_easing(&mut self, easing: Easing) {
         self.snap.set_easing(easing);
     }
 
-    /// Krok animacji przyciągania; zwraca `true`, gdy trwa dalej.
+    /// Snapping animation step; returns `true` while still running.
     pub fn advance(&mut self, dt: f64, duration: f64) -> bool {
         if !self.snap.is_animating() {
             return false;
@@ -165,7 +165,7 @@ impl Pager {
         animating
     }
 
-    /// Rysuje kropki-wskaźniki.
+    /// Draws the dot indicators.
     pub fn paint(&self, ctx: &mut PaintCtx, rect: Rect) {
         let theme = *ctx.theme;
         let active = self.active();

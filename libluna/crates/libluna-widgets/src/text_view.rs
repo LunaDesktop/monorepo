@@ -1,28 +1,28 @@
-//! `TextView` — wielolinijkowe pole tekstowe (GTK4).
+//! `TextView` — multiline text field (GTK4).
 //!
-//! Widget immediate: trzyma tekst (z `\n`) i indeks kursora na granicy znaku. Aplikacja
-//! dostarcza zdarzenia klawiatury wywołaniami metod (`insert_str`, `backspace`, `move_up`…)
-//! i sama decyduje o fokusie. Długie wiersze są zawijane do szerokości pola.
+//! Immediate widget: it holds text (with `\n`) and the cursor index at a character boundary. The application
+//! supplies keyboard events through method calls (`insert_str`, `backspace`, `move_up`…)
+//! and decides focus itself. Long lines are wrapped to the field width.
 //!
-//! [`Entry`](crate::Entry) to jednowierszowy odpowiednik.
+//! [`Entry`](crate::Entry) is the single-line counterpart.
 
 use libluna_core::style::weight;
 use libluna_core::{Point, Rect, Theme};
-use libluna_render::TextEngine;
+use libluna_render::TextLayout;
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::ctx::PaintCtx;
 use crate::word::{self, WordMode};
 
-/// Wielolinijkowe pole tekstowe.
+/// Multiline text field.
 #[derive(Debug, Clone, Default)]
 pub struct TextView {
     text: String,
-    /// Indeks bajtowy kursora (zawsze na granicy grafu).
+/// Cursor byte index (always at a grapheme boundary).
     cursor: usize,
     placeholder: String,
     focused: bool,
-    /// Kotwica zaznaczenia (bajt); `None` = brak zaznaczenia.
+/// Selection anchor (byte); `None` = no selection.
     anchor: Option<usize>,
 }
 
@@ -74,7 +74,7 @@ impl TextView {
         self.anchor = None;
     }
 
-    /// Zakres zaznaczenia `(start, end)` w bajtach (albo `None`).
+/// Selection range `(start, end)` in bytes (or `None`).
     pub fn selection(&self) -> Option<(usize, usize)> {
         let a = self.anchor?;
         if a == self.cursor {
@@ -92,7 +92,7 @@ impl TextView {
         self.selection().map(|(a, b)| &self.text[a..b])
     }
 
-    /// Ustawia zaznaczenie `start..end` (przycinane do granic znaku).
+/// Sets the selection `start..end` (clamped to character boundaries).
     pub fn set_selection(&mut self, start: usize, end: usize) {
         self.anchor = Some(clamp_boundary(&self.text, start));
         self.cursor = clamp_boundary(&self.text, end);
@@ -107,19 +107,19 @@ impl TextView {
         self.anchor = None;
     }
 
-    /// Zwraca zaznaczenie do schowka aplikacji.
+/// Returns the selection to the application clipboard.
     pub fn copy(&self) -> Option<String> {
         self.selected_text().map(str::to_owned)
     }
 
-    /// Wycina zaznaczenie.
+/// Cuts the selection.
     pub fn cut(&mut self) -> Option<String> {
         let s = self.copy()?;
         self.delete_selection();
         Some(s)
     }
 
-    /// Wkleja tekst (zastępuje zaznaczenie).
+/// Pastes text (replaces the selection).
     pub fn paste(&mut self, s: &str) {
         self.insert_str(s);
     }
@@ -153,7 +153,7 @@ impl TextView {
         self.insert_str(c.encode_utf8(&mut buf));
     }
 
-    /// Wstawia znak nowej linii w miejscu kursora.
+/// Inserts a newline character at the cursor position.
     pub fn insert_newline(&mut self) {
         self.insert_char('\n');
     }
@@ -199,7 +199,7 @@ impl TextView {
         self.cursor = next_boundary(&self.text, self.cursor);
     }
 
-    /// Ruch o słowo w lewo (Ctrl+←), z `shift` rozciąga zaznaczenie.
+/// Word-wise move left (Ctrl+←), with `shift` it extends the selection.
     pub fn move_word_left(&mut self, shift: bool) {
         if !shift {
             if let Some((start, _)) = self.selection() {
@@ -212,7 +212,7 @@ impl TextView {
         self.cursor = word::prev_word_boundary(&self.text, self.cursor, WordMode::Prose);
     }
 
-    /// Ruch o słowo w prawo (Ctrl+→).
+/// Word-wise move right (Ctrl+→).
     pub fn move_word_right(&mut self, shift: bool) {
         if !shift {
             if let Some((_, end)) = self.selection() {
@@ -225,7 +225,7 @@ impl TextView {
         self.cursor = word::next_word_boundary(&self.text, self.cursor, WordMode::Prose);
     }
 
-    /// Usuwa słowo przed kursorem (Ctrl+Backspace).
+/// Deletes the word before the cursor (Ctrl+Backspace).
     pub fn delete_word_backward(&mut self) {
         if self.has_selection() {
             self.delete_selection();
@@ -238,7 +238,7 @@ impl TextView {
         }
     }
 
-    /// Usuwa słowo za kursorem (Ctrl+Delete).
+/// Deletes the word after the cursor (Ctrl+Delete).
     pub fn delete_word_forward(&mut self) {
         if self.has_selection() {
             self.delete_selection();
@@ -250,7 +250,7 @@ impl TextView {
         }
     }
 
-    /// Zaznacza słowo pod indeksem bajtowym (dwuklik).
+/// Selects the word at the byte index (double click).
     pub fn select_word_at(&mut self, index: usize) -> bool {
         match word::word_range_at(&self.text, index, WordMode::Prose) {
             Some((start, end)) => {
@@ -280,12 +280,12 @@ impl TextView {
         self.cursor = self.line_end(self.cursor_line());
     }
 
-    /// Przechodzi wiersz w górę, zachowując kolumnę (o ile się mieści).
+/// Moves one line up, preserving the column (if it fits).
     pub fn move_up(&mut self) {
         self.move_up_selecting(false);
     }
 
-    /// Przechodzi wiersz w dół, zachowując kolumnę (o ile się mieści).
+/// Moves one line down, preserving the column (if it fits).
     pub fn move_down(&mut self) {
         self.move_down_selecting(false);
     }
@@ -316,7 +316,7 @@ impl TextView {
         self.cursor = start + byte_at_grapheme(&self.text[start..end], col);
     }
 
-    /// Wysokość treści (wszystkie wiersze).
+/// Content height (all lines).
     pub fn content_height(&self, theme: &Theme) -> f64 {
         self.line_count() as f64 * theme.typography.body.line_height
     }
@@ -325,7 +325,7 @@ impl TextView {
         theme.metrics.entry.height.max(self.content_height(theme))
     }
 
-    /// Iteruje po wierszach tekstu.
+/// Iterates over the lines of the text.
     pub fn lines(&self) -> impl Iterator<Item = &str> {
         self.text.split('\n')
     }
@@ -359,23 +359,23 @@ impl TextView {
         }
     }
 
-    /// Kolumna kursora w danym wierszu (licząc grafy).
+/// Cursor column in the given line (counting graphemes).
     fn cursor_col(&self, line: usize) -> usize {
         let start = self.line_start(line);
         self.text[start..self.cursor].graphemes(true).count()
     }
 
-    /// Zakresy bajtowe wierszy **wizualnych** po zawinięciu do `max_width`.
+/// Byte ranges of **visual** lines after wrapping to `max_width`.
     ///
-    /// Nowa linia (`\n`) zawsze zaczyna nowy wiersz; zbyt długi fragment jest
-    /// łamany najpierw na spacji, a gdy słowo nie mieści się w całej linii —
-    /// po grafemach. Puste wiersze mają `start == end`.
+/// A newline (`\n`) always starts a new line; an overly long fragment is
+/// broken first at a space, and when a word does not fit in the whole line —
+/// on graphemes. Empty lines have `start == end`.
     fn visual_lines(
         &self,
         max_width: f64,
         size: f64,
         font_weight: u16,
-        text: &TextEngine,
+        text: &dyn TextLayout,
     ) -> Vec<(usize, usize)> {
         let mut lines: Vec<(usize, usize)> = Vec::new();
         if max_width <= 0.0 {
@@ -437,7 +437,7 @@ impl TextView {
         lines
     }
 
-    /// Indeks wiersza wizualnego zawierającego kursor.
+/// Index of the visual line containing the cursor.
     fn caret_visual_line(&self, lines: &[(usize, usize)]) -> usize {
         lines
             .iter()
@@ -445,9 +445,9 @@ impl TextView {
             .unwrap_or_else(|| lines.len().saturating_sub(1))
     }
 
-    /// Przesuwa kursor o `delta` wierszy **wizualnych** (po zawinięciu do
-    /// `width`), zachowując poziomą kolumnę. Używane przez strzałki góra/dół.
-    pub fn move_visual(&mut self, delta: i32, width: f64, theme: &Theme, text: &TextEngine) {
+/// Moves the cursor by `delta` **visual** lines (after wrapping to
+/// `width`), preserving the horizontal column. Used by the up/down arrows.
+    pub fn move_visual(&mut self, delta: i32, width: f64, theme: &Theme, text: &dyn TextLayout) {
         let body = theme.typography.body.size;
         let lines = self.visual_lines(width, body, weight::NORMAL, text);
         if lines.is_empty() {
@@ -485,13 +485,13 @@ impl TextView {
         self.anchor = None;
     }
 
-    /// Ustawia kursor na podstawie kliknięcia w treść. `extend` = Shift
-    /// rozciąga zaznaczenie. Zwraca `true`, gdy punkt trafił w pole.
+/// Sets the cursor based on a click in the content. `extend` = Shift
+/// extends the selection. Returns `true` when the point hit the field.
     pub fn place_cursor(
         &mut self,
         rect: Rect,
         theme: &Theme,
-        text: &TextEngine,
+        text: &dyn TextLayout,
         p: Point,
         extend: bool,
     ) -> bool {
@@ -680,7 +680,7 @@ fn byte_at_grapheme(s: &str, col: usize) -> usize {
         .unwrap_or(s.len())
 }
 
-/// Przybliża indeks do najbliższej granicy grafu (w dół) i do długości napisu.
+/// Snaps the index to the nearest grapheme boundary (downwards) and to the string length.
 fn clamp_boundary(s: &str, i: usize) -> usize {
     let limit = i.min(s.len());
     let mut last = 0usize;

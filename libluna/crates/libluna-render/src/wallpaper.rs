@@ -1,8 +1,8 @@
-//! Tapeta pulpitu: dekodowanie PNG i skalowanie „cover".
+//! Desktop wallpaper: PNG decoding and "cover" scaling.
 //!
-//! Trzymamy to w `libluna-render`, bo tylko ta warstwa zna `tiny-skia` (a więc i PNG).
-//! Kompozytor wczytuje grafikę raz i trzyma już przeskalowaną wersję, żeby co klatkę
-//! szedł tani blit 1:1, a nie skalowanie w pętli renderowania.
+//! We keep this in `libluna-render` because only this layer knows `tiny-skia` (and therefore PNG).
+//! The compositor loads the image once and keeps an already scaled version so that each frame
+//! uses a cheap 1:1 blit instead of scaling in the render loop.
 
 use tiny_skia::{BlendMode, FilterQuality, Pixmap, PixmapPaint, PixmapRef, Transform};
 
@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use crate::scene::ImageData;
 
-/// Plik konfiguracji tapety: `$XDG_CONFIG_HOME/luna/wallpaper.conf`.
+/// Wallpaper configuration file: `$XDG_CONFIG_HOME/luna/wallpaper.conf`.
 pub fn config_path() -> Option<PathBuf> {
     let base = std::env::var_os("XDG_CONFIG_HOME")
         .filter(|v| !v.is_empty())
@@ -19,7 +19,7 @@ pub fn config_path() -> Option<PathBuf> {
     Some(base.join("luna").join("wallpaper.conf"))
 }
 
-/// Wyciąga `path=...` z zawartości pliku konfiguracji tapety.
+/// Extracts `path=...` from the contents of the wallpaper configuration file.
 pub fn parse_config(text: &str) -> Option<PathBuf> {
     for line in text.lines() {
         let line = line.trim();
@@ -38,7 +38,7 @@ pub fn parse_config(text: &str) -> Option<PathBuf> {
     None
 }
 
-/// Zapisuje wybraną tapetę pulpitu (PNG) do `wallpaper.conf`.
+/// Writes the selected desktop wallpaper (PNG) to `wallpaper.conf`.
 pub fn write_config(path: &Path) -> std::io::Result<()> {
     let Some(config) = config_path() else {
         return Err(std::io::Error::other("brak katalogu konfiguracji"));
@@ -49,7 +49,7 @@ pub fn write_config(path: &Path) -> std::io::Result<()> {
     std::fs::write(config, format_config(path))
 }
 
-/// Usuwa wybór tapety — kompozytor wróci do wbudowanej grafiki/gradientu.
+/// Removes the wallpaper selection — the compositor will fall back to the built-in image/gradient.
 pub fn clear_config() -> std::io::Result<()> {
     let Some(config) = config_path() else {
         return Ok(());
@@ -61,7 +61,7 @@ pub fn clear_config() -> std::io::Result<()> {
     }
 }
 
-/// Zawartość `wallpaper.conf` (osobno, żeby dało się testować bez systemu plików).
+/// Contents of `wallpaper.conf` (separate so it can be tested without a filesystem).
 pub fn format_config(path: &Path) -> String {
     format!(
         "# Tapeta pulpitu Luny — zapisuje centrum ustawień\npath={}\n",
@@ -69,12 +69,12 @@ pub fn format_config(path: &Path) -> String {
     )
 }
 
-/// Tapeta ustawiona przez użytkownika.
+/// Wallpaper selected by the user.
 ///
-/// Kolejność: `LUNA_WALLPAPER`, `SELENE_WALLPAPER`, potem
+/// Order: `LUNA_WALLPAPER`, `SELENE_WALLPAPER`, then
 /// `$XDG_CONFIG_HOME/luna/wallpaper.conf` (`path=/ścieżka/do.png`).
-/// `None` znaczy „brak tapety” — wywołujący decyduje o zapasie (gradient albo
-/// wbudowana grafika).
+/// `None` means "no wallpaper" — the caller decides the fallback (gradient or
+/// built-in image).
 pub fn configured_path() -> Option<PathBuf> {
     for var in ["LUNA_WALLPAPER", "SELENE_WALLPAPER"] {
         if let Some(value) = std::env::var_os(var).filter(|v| !v.is_empty()) {
@@ -85,15 +85,15 @@ pub fn configured_path() -> Option<PathBuf> {
     parse_config(&text)
 }
 
-/// Wczytuje i dekoduje tapetę (PNG) z podanej ścieżki.
+/// Loads and decodes the wallpaper (PNG) from the given path.
 pub fn load_path(path: &Path) -> Option<ImageData> {
     let bytes = std::fs::read(path).ok()?;
     decode_png(&bytes)
 }
 
-/// Dekoduje PNG do [`ImageData`] (premultiplied RGBA8 — spójnie z resztą obrazów sceny).
+/// Decodes PNG to [`ImageData`] (premultiplied RGBA8 — consistent with other scene images).
 ///
-/// `None`, gdy bajty nie są poprawnym PNG albo brakuje pamięci.
+/// `None` when bytes are not a valid PNG or memory is insufficient.
 pub fn decode_png(bytes: &[u8]) -> Option<ImageData> {
     let pixmap = Pixmap::decode_png(bytes).ok()?;
     Some(ImageData::new(
@@ -109,10 +109,10 @@ pub fn decode_png(bytes: &[u8]) -> Option<ImageData> {
 /// usually 255 and `tiny-skia`'s premultiplied storage is identical to straight
 /// RGBA. Returns `None` when the buffer length does not match the dimensions.
 ///
-/// Koduje proste bajty RGBA8 jako PNG. Kompozytor przechwytuje nieprzezroczysty
-/// framebuffer, więc kanał alfa to zwykle 255, a premnożone buforowanie
-/// `tiny-skia` jest wtedy identyczne ze zwykłym RGBA. Zwraca `None`, gdy długość
-/// bufora nie pasuje do wymiarów.
+/// Encodes straight RGBA8 bytes as PNG. The compositor captures an opaque
+/// framebuffer, so the alpha channel is usually 255 and `tiny-skia`'s premultiplied
+/// storage is then identical to straight RGBA. Returns `None` when the buffer
+/// length does not match the dimensions.
 pub fn encode_png_rgba(rgba: &[u8], width: u32, height: u32) -> Option<Vec<u8>> {
     let expected = width as usize * height as usize * 4;
     if width == 0 || height == 0 || rgba.len() != expected {
@@ -123,8 +123,8 @@ pub fn encode_png_rgba(rgba: &[u8], width: u32, height: u32) -> Option<Vec<u8>> 
     pixmap.encode_png().ok()
 }
 
-/// Skaluje obraz tak, by **pokrył** `w`×`h`: zachowuje proporcje, przycina nadmiar
-/// i centruje. Wynik ma dokładnie `w`×`h`, więc nadaje się do blitu 1:1.
+/// Scales the image to **cover** `w`×`h`: preserves aspect ratio, crops the excess
+/// and centers it. The result is exactly `w`×`h`, so it is suitable for a 1:1 blit.
 pub fn cover(src: &ImageData, w: u32, h: u32) -> ImageData {
     let (w, h) = (w.max(1), h.max(1));
     let Some(sp) = PixmapRef::from_bytes(&src.rgba, src.width.max(1), src.height.max(1)) else {

@@ -5,11 +5,13 @@
 //!      [--step welcome|language|region|network|requirements|disk|account|summary|progress|done] \
 //!      [--error] [wyjście.png]`
 
+use std::cell::RefCell;
 use std::error::Error;
 use std::path::PathBuf;
+use std::rc::Rc;
 
 use libluna_core::{Accent, Size, ThemePreference};
-use libluna_i18n::{set_locale, Locale};
+use libluna_i18n::LunaI18n;
 use libluna_render::{Scene, SoftwareRenderer, TextEngine};
 use luna_installer::app::{App, PickerKind, Step};
 use luna_installer::keyboard::{Keyboard, XkbLists, XkbOption};
@@ -95,8 +97,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         )
     });
 
-    set_locale(Locale::new(&lang));
-    libluna_i18n::load_catalogs_from_dirs();
+    let i18n = Rc::new(RefCell::new(luna_installer::i18n::new(lang.as_str())));
+    i18n.borrow_mut().reload_catalogs();
 
     let languages = vec![
         LanguageOption {
@@ -203,7 +205,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         error: None,
     };
 
-    let mut app = App::with_data(
+    let mut app = App::with_data_and_i18n(
         LiveEnvironment {
             live: true,
             medium: None,
@@ -215,6 +217,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         disks,
         network,
         Some(PathBuf::from("/usr/libexec/luna/luna-install-backend")),
+        i18n,
     );
     app.step = step;
     app.keyboard = Keyboard {

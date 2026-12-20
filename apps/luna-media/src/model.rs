@@ -9,7 +9,6 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
-use libluna_i18n::tr;
 use libluna_widgets::IconName;
 
 /// Rodzaj pliku obsługiwany przez przeglądarkę.
@@ -24,13 +23,14 @@ pub enum MediaKind {
 }
 
 impl MediaKind {
-    pub fn label(self) -> String {
-        tr(match self {
+    /// Translation key describing this media kind.
+    pub fn label_key(self) -> &'static str {
+        match self {
             MediaKind::Image => "Image",
             MediaKind::Video => "Video",
             MediaKind::Audio => "Audio",
             MediaKind::Pdf => "PDF document",
-        })
+        }
     }
 
     pub fn icon(self) -> IconName {

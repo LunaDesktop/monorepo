@@ -1,7 +1,10 @@
 //! Model dokumentu: tekst, kursor, undo/redo i wejście/wyjście plików.
 
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
+use libluna_i18n::LunaI18n;
 use libluna_widgets::CodeView;
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -39,6 +42,7 @@ struct Edit {
 
 /// Otwarty dokument (jedna zakładka).
 pub struct Document {
+    i18n: Rc<RefCell<LunaI18n>>,
     pub view: CodeView,
     pub path: Option<PathBuf>,
     pub language: Language,
@@ -51,9 +55,14 @@ pub struct Document {
 
 impl Document {
     pub fn new() -> Self {
+        Self::new_with_i18n(Rc::new(RefCell::new(crate::i18n::new("en"))))
+    }
+
+    pub fn new_with_i18n(i18n: Rc<RefCell<LunaI18n>>) -> Self {
         let mut view = CodeView::new();
         view.set_focused(true);
         Self {
+            i18n,
             view,
             path: None,
             language: Language::Plain,
@@ -66,7 +75,15 @@ impl Document {
     }
 
     pub fn with_text(path: Option<PathBuf>, text: &str) -> Self {
-        let mut document = Self::new();
+        Self::with_text_and_i18n(path, text, Rc::new(RefCell::new(crate::i18n::new("en"))))
+    }
+
+    pub fn with_text_and_i18n(
+        path: Option<PathBuf>,
+        text: &str,
+        i18n: Rc<RefCell<LunaI18n>>,
+    ) -> Self {
+        let mut document = Self::new_with_i18n(i18n);
         document.language = path
             .as_deref()
             .map(Language::from_path)
@@ -79,8 +96,12 @@ impl Document {
 
     /// Ładuje plik z dysku.
     pub fn load(path: PathBuf) -> Result<Self, String> {
-        let loaded = read_document(&path)?;
-        let mut document = Self::new();
+        Self::load_with_i18n(path, Rc::new(RefCell::new(crate::i18n::new("en"))))
+    }
+
+    pub fn load_with_i18n(path: PathBuf, i18n: Rc<RefCell<LunaI18n>>) -> Result<Self, String> {
+        let loaded = read_document(&path, &i18n.borrow())?;
+        let mut document = Self::new_with_i18n(i18n);
         document.language = Language::from_path(&path);
         document.line_ending = loaded.line_ending;
         document.bom = loaded.bom;
@@ -90,6 +111,10 @@ impl Document {
         Ok(document)
     }
 
+    fn tr(&self, key: &str) -> String {
+        self.i18n.borrow().tr(key).to_owned()
+    }
+
     /// Nazwa pliku albo „Bez tytułu”.
     pub fn name(&self) -> String {
         self.path
@@ -97,7 +122,7 @@ impl Document {
             .and_then(Path::file_name)
             .and_then(|name| name.to_str())
             .map(str::to_owned)
-            .unwrap_or_else(|| libluna_i18n::tr("Untitled"))
+            .unwrap_or_else(|| self.tr("Untitled"))
     }
 
     /// Etykieta zakładki (ze znacznikiem niezapisanych zmian).
@@ -113,7 +138,7 @@ impl Document {
         self.path
             .as_deref()
             .map(|path| path.display().to_string())
-            .unwrap_or_else(|| libluna_i18n::tr("Untitled"))
+            .unwrap_or_else(|| self.tr("Untitled"))
     }
 
     pub fn is_empty_untitled(&self) -> bool {
@@ -620,6 +645,14 @@ impl Document {
         self.rehighlight();
     }
 
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+
     pub fn copy(&self) -> Option<String> {
         self.view.copy()
     }
@@ -634,9 +667,15 @@ impl Document {
     /// Zapisuje dokument pod jego ścieżką.
     pub fn save(&mut self) -> Result<(), String> {
         let Some(path) = self.path.clone() else {
-            return Err(libluna_i18n::tr("The file has no path"));
+            return Err(self.tr("The file has no path"));
         };
-        write_document(&path, self.view.text(), self.line_ending, self.bom)?;
+        write_document(
+            &path,
+            self.view.text(),
+            self.line_ending,
+            self.bom,
+            &self.i18n.borrow(),
+        )?;
         self.dirty = false;
         self.rehighlight();
         Ok(())
@@ -644,7 +683,13 @@ impl Document {
 
     /// Zapisuje dokument pod nową ścieżką i zmienia język.
     pub fn save_as(&mut self, path: PathBuf) -> Result<(), String> {
-        write_document(&path, self.view.text(), self.line_ending, self.bom)?;
+        write_document(
+            &path,
+            self.view.text(),
+            self.line_ending,
+            self.bom,
+            &self.i18n.borrow(),
+        )?;
         self.language = Language::from_path(&path);
         self.path = Some(path);
         self.dirty = false;
@@ -665,21 +710,21 @@ struct LoadedDocument {
     bom: bool,
 }
 
-fn read_document(path: &Path) -> Result<LoadedDocument, String> {
+fn read_document(path: &Path, i18n: &LunaI18n) -> Result<LoadedDocument, String> {
     let metadata =
         std::fs::metadata(path).map_err(|error| format!("{}: {error}", path.display()))?;
     if !metadata.is_file() {
-        return Err(libluna_i18n::tr("Not a regular file"));
+        return Err(i18n.tr("Not a regular file").to_owned());
     }
     if metadata.len() > MAX_FILE_SIZE {
-        return Err(libluna_i18n::tr("File is too large"));
+        return Err(i18n.tr("File is too large").to_owned());
     }
     let bytes = std::fs::read(path).map_err(|error| format!("{}: {error}", path.display()))?;
     if bytes.contains(&0) {
-        return Err(libluna_i18n::tr("Binary file"));
+        return Err(i18n.tr("Binary file").to_owned());
     }
     let mut text =
-        String::from_utf8(bytes).map_err(|_| libluna_i18n::tr("The file is not valid UTF-8"))?;
+        String::from_utf8(bytes).map_err(|_| i18n.tr("The file is not valid UTF-8").to_owned())?;
     let bom = text.starts_with('\u{feff}');
     if bom {
         text.remove(0);
@@ -706,6 +751,7 @@ fn write_document(
     text: &str,
     line_ending: LineEnding,
     bom: bool,
+    i18n: &LunaI18n,
 ) -> Result<(), String> {
     let mut content = String::with_capacity(text.len() + 3);
     if bom {
@@ -721,7 +767,7 @@ fn write_document(
             return Err(format!(
                 "{}: {}",
                 directory.display(),
-                libluna_i18n::tr("Directory does not exist")
+                i18n.tr("Directory does not exist")
             ));
         }
     }
@@ -913,7 +959,14 @@ mod tests {
         assert_eq!(document.line_ending, LineEnding::Crlf);
         assert_eq!(document.view.text(), "a\nb\n");
         let out = dir.join("out.txt");
-        write_document(&out, document.view.text(), LineEnding::Crlf, false).unwrap();
+        write_document(
+            &out,
+            document.view.text(),
+            LineEnding::Crlf,
+            false,
+            &crate::i18n::new("en"),
+        )
+        .unwrap();
         assert_eq!(std::fs::read(&out).unwrap(), b"a\r\nb\r\n");
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -924,7 +977,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("bin.dat");
         std::fs::write(&path, b"abc\0def").unwrap();
-        assert!(read_document(&path).is_err());
+        assert!(read_document(&path, &crate::i18n::new("en")).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -5,9 +5,12 @@
 //! pasek tytułu (CSD), wyszukiwarka, przełącznik motywu i wszystkie przykłady
 //! obsługują prawdziwe zdarzenia okna.
 
+use std::cell::RefCell;
 use std::error::Error;
+use std::rc::Rc;
 
 use libluna_core::{ButtonState, Event, KeyEvent, PointerButton, Rect, WindowEvent};
+use libluna_i18n::LunaI18n;
 use libluna_platform::{run as run_app, AppConfig, Frame};
 use libluna_widgets::{clipboard_command, TextClipboardCommand, WindowControl};
 
@@ -46,7 +49,11 @@ fn run_docs() -> Result<(), Box<dyn Error>> {
     let preference = settings.preference();
     let system_dark = libluna_core::system_dark();
 
-    let config = AppConfig::new("Dokumentacja widgetów")
+    let i18n = Rc::new(RefCell::new(crate::i18n::from_config()));
+    let title = i18n.borrow().tr("Dokumentacja widgetów").to_owned();
+    let poll_i18n = Rc::clone(&i18n);
+    let config = AppConfig::new(title)
+        .poll(move || poll_i18n.borrow_mut().poll_config())
         .app_id("eu.paganlinux.Luna.Widgets")
         .initial_size(1200, 900)
         .settings(settings)

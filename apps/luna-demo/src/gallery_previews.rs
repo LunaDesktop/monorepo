@@ -10,10 +10,10 @@ use libluna_core::style::weight;
 use libluna_core::{Color, Insets, Point, Rect, Size};
 use libluna_render::ImageData;
 use libluna_widgets::{
-    paint_icon, ActionBar, ActionRow, AspectFrame, Assistant, Avatar, Banner, BannerKind, Bin,
-    BinAlign, BreakpointBin, Button, ButtonContent, ButtonVariant, Calendar, Card, CenterBox,
-    CheckButton, Clamp, ColorButton, ColorChooser, Column, ColumnView, ControlsSide, DropDown,
-    EditableLabel, EmojiChooser, Entry, EntryIcon, Expander, Fixed, FlowBox, Frame, Grid,
+    paint_icon, ActionBar, ActionRow, AspectFrame, Assistant, Avatar, Badge, BadgeTone, Banner,
+    BannerKind, Bin, BinAlign, BreakpointBin, Button, ButtonContent, ButtonVariant, Calendar, Card,
+    CenterBox, CheckButton, Clamp, ColorButton, ColorChooser, Column, ColumnView, ControlsSide,
+    DropDown, EditableLabel, EmojiChooser, Entry, EntryIcon, Expander, Fixed, FlowBox, Frame, Grid,
     HeaderBar, IconName, Image, ImageIcon, InfoBar, InfoBarKind, Item, ItemView, Label, LabelAlign,
     LevelBar, LinkButton, MediaControls, Menu, MenuButton, MenuEntry, NavEntry, NavList,
     NavigationRail, NavigationView, Overlay, PaintCtx, Paned, PasswordEntry, PathBar, Picture,
@@ -195,6 +195,28 @@ pub fn avatar(paint: &mut PaintCtx, rect: Rect) {
         paint,
         Rect::from_xywh(rect.x() + 110.0, rect.center().y - 12.0, 24.0, 24.0),
     );
+}
+
+pub fn badge(paint: &mut PaintCtx, rect: Rect) {
+    let theme = *paint.theme;
+    let cases = [
+        Badge::new("Neutral"),
+        Badge::new("Accent").tone(BadgeTone::Accent),
+        Badge::new("Installed").tone(BadgeTone::Success).dot(true),
+        Badge::new("Update").tone(BadgeTone::Warning).dot(true),
+        Badge::new("Error").tone(BadgeTone::Error).dot(true),
+    ];
+    let mut x = rect.x() + 12.0;
+    for badge in &cases {
+        let full_w = badge.width(paint.text, &theme);
+        let w = full_w.min(rect.right() - 12.0 - x);
+        if w <= 0.0 {
+            break;
+        }
+        let h = badge.height(&theme);
+        badge.paint(paint, Rect::from_xywh(x, rect.center().y - h / 2.0, w, h));
+        x += full_w + 8.0;
+    }
 }
 
 pub fn spinner(paint: &mut PaintCtx, rect: Rect) {
@@ -434,7 +456,12 @@ pub fn switch(paint: &mut PaintCtx, rect: Rect) {
     let theme = *paint.theme;
     let (w, h) = Switch::new(true).size(&theme);
     for (i, on) in [false, true, true].into_iter().enumerate() {
-        Switch::new(on).paint(
+        let switch = if i == 2 {
+            Switch::new(on).enabled(false)
+        } else {
+            Switch::new(on)
+        };
+        switch.paint(
             paint,
             Rect::from_xywh(
                 rect.x() + 16.0 + i as f64 * 70.0,
@@ -457,7 +484,7 @@ pub fn check_button(paint: &mut PaintCtx, rect: Rect) {
         paint,
         Rect::from_xywh(rect.x() + 16.0, rect.y() + 44.0, rect.width() - 32.0, 24.0),
     );
-    CheckButton::new("Disabled").paint(
+    CheckButton::new("Disabled").enabled(false).paint(
         paint,
         Rect::from_xywh(rect.x() + 16.0, rect.y() + 74.0, rect.width() - 32.0, 24.0),
     );

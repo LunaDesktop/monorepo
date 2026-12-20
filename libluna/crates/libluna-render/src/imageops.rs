@@ -1,17 +1,17 @@
-//! Proste operacje na obrazach gotowych do sceny (kadrowanie avataru).
+//! Simple operations on images ready for the scene (avatar cropping).
 //!
 //! # Image operations for scene images (avatar cropping)
 //!
-//! `libluna-render` jest jedyną warstwą znającą `tiny-skia`, więc kadrowanie
-//! awatara trafia tutaj. Funkcje zwracają nowy [`ImageData`] i nie modyfikują
-//! źródła.
+//! `libluna-render` is the only layer that knows `tiny-skia`, so avatar
+//! cropping lives here. Functions return a new [`ImageData`] and do not modify
+//! the source.
 
 use tiny_skia::{BlendMode, FilterQuality, Pixmap, PixmapPaint, PixmapRef, Transform};
 
 use crate::scene::ImageData;
 
-/// Wycina kwadrat `side`×`side` (w pikselach źródła) zaczynający się w `(x, y)`
-/// i skaluje go do `out`×`out`. Współrzędne są przycinane do granic obrazu.
+/// Crops a `side`×`side` square (in source pixels) starting at `(x, y)`
+/// and scales it to `out`×`out`. Coordinates are clamped to the image bounds.
 ///
 /// Crops a `side`×`side` square (in source pixels) at `(x, y)` and scales it to
 /// `out`×`out`. Coordinates are clamped to the image bounds.

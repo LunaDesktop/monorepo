@@ -16,6 +16,8 @@
 
 use libluna_core::style::weight;
 use libluna_core::{ButtonState, KeyEvent, Point, Rect, Theme, ThemePreference};
+use libluna_render::TextLayout;
+#[cfg(test)]
 use libluna_render::TextEngine;
 use libluna_widgets::display::ellipsize;
 use libluna_widgets::{
@@ -172,7 +174,7 @@ fn filtered_items(state: &GalleryState) -> Vec<usize> {
 }
 
 /// Zawija tekst do podanej szerokości (bez limitu linii).
-fn wrap_lines(text: &str, max_w: f64, size: f64, engine: &TextEngine) -> Vec<String> {
+fn wrap_lines(text: &str, max_w: f64, size: f64, engine: &dyn TextLayout) -> Vec<String> {
     let mut lines: Vec<String> = Vec::new();
     for paragraph in text.split('\n') {
         let mut current = String::new();
@@ -228,7 +230,7 @@ pub fn content_area(area: Rect, theme: &Theme) -> Rect {
 }
 
 /// Liczy pełny układ: pasek tytułu, listę widgetów i panel dokumentacji.
-pub fn layout(area: Rect, theme: &Theme, text: &TextEngine, state: &GalleryState) -> PageLayout {
+pub fn layout(area: Rect, theme: &Theme, text: &dyn TextLayout, state: &GalleryState) -> PageLayout {
     let header = header_rect(area, theme);
     let top = header.bottom();
     let inner_w = (area.width() - 2.0 * PAGE_PAD).max(0.0);
@@ -981,7 +983,7 @@ pub fn pointer_pressed(
     state: &mut GalleryState,
     area: Rect,
     theme: &Theme,
-    text: &TextEngine,
+    text: &dyn TextLayout,
     p: Point,
 ) -> bool {
     let lay = layout(area, theme, text, state);
@@ -1076,7 +1078,7 @@ pub fn pointer_motion(
     state: &mut GalleryState,
     area: Rect,
     theme: &Theme,
-    text: &TextEngine,
+    text: &dyn TextLayout,
     p: Point,
 ) {
     let lay = layout(area, theme, text, state);
@@ -1121,7 +1123,7 @@ pub fn scroll(
     state: &mut GalleryState,
     area: Rect,
     theme: &Theme,
-    text: &TextEngine,
+    text: &dyn TextLayout,
     position: Point,
     dy: f64,
 ) -> bool {
@@ -1142,7 +1144,7 @@ pub fn scroll_by_page(
     state: &mut GalleryState,
     area: Rect,
     theme: &Theme,
-    text: &TextEngine,
+    text: &dyn TextLayout,
     direction: f64,
 ) {
     let lay = layout(area, theme, text, state);
@@ -1157,7 +1159,7 @@ pub fn scroll_to(
     state: &mut GalleryState,
     area: Rect,
     theme: &Theme,
-    text: &TextEngine,
+    text: &dyn TextLayout,
     end: bool,
 ) {
     let demo = if end {
@@ -1175,7 +1177,7 @@ pub fn key(
     state: &mut GalleryState,
     area: Rect,
     theme: &Theme,
-    text: &TextEngine,
+    text: &dyn TextLayout,
     ke: &KeyEvent,
 ) -> bool {
     // Pole wyszukiwania ma pierwszeństwo — inaczej litery uruchamiałyby skróty demo.

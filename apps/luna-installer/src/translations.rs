@@ -10,13 +10,9 @@ use std::path::PathBuf;
 
 use libluna_core::region;
 
-// Migawka katalogów libLuny (kopie z `libluna/crates/libluna-i18n/i18n/`),
-// używana tylko jako zapas na minimalnym systemie. Na zainstalowanym systemie
-// i na obrazie live świeże katalogi przychodzą z `libluna_i18n::catalog_dirs()`
-// (`/usr/share/luna/i18n`) i nadpisują te wbudowane.
-const EN: &str = include_str!("../data/i18n/en.lang");
-const PL: &str = include_str!("../data/i18n/pl.lang");
-const DE: &str = include_str!("../data/i18n/de.lang");
+// Wbudowane katalogi: wspólny `luna-i18n` + katalog własny instalatora.
+// Na zainstalowanym systemie i na obrazie live dochodzą katalogi z
+// `libluna_i18n::catalog_dirs()` (`/usr/share/luna/i18n`).
 
 /// Język do wyboru w instalatorze.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -180,11 +176,11 @@ pub fn coverage_percent(base: &HashSet<String>, language: Option<&HashSet<String
 
 /// Klucze katalogów wbudowanych + katalogi instalowane w systemie.
 fn catalogs() -> BTreeMap<String, HashSet<String>> {
-    let mut sources: Vec<(String, String)> = vec![
-        ("en".to_owned(), EN.to_owned()),
-        ("pl".to_owned(), PL.to_owned()),
-        ("de".to_owned(), DE.to_owned()),
-    ];
+    let mut sources: Vec<(String, String)> = libluna_i18n::BUNDLED_SOURCES
+        .iter()
+        .chain(crate::i18n::SOURCES.iter())
+        .map(|(code, text)| ((*code).to_owned(), (*text).to_owned()))
+        .collect();
     for dir in libluna_i18n::catalog_dirs() {
         let Ok(entries) = std::fs::read_dir(&dir) else {
             continue;

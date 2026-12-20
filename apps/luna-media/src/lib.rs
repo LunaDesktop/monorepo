@@ -19,3 +19,5 @@ use std::error::Error;
 pub fn run_media() -> Result<(), Box<dyn Error>> {
     app::run("Media", "eu.luna.Media")
 }
+
+pub mod i18n;

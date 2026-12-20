@@ -1,40 +1,42 @@
-//! `Row` — wiersz listy („boxed list”): tytuł/podtytuł z lewej, kontrolka z prawej.
+//! `Row` — list row (“boxed list”): title/subtitle on the left, control on the right.
 //!
-//! Jeden elastyczny widget pokrywa rodzinę wierszy znaną z libadwaita — konstruktory
+//! A single flexible widget covers the row family known from libadwaita — constructors
 //! [`Row::switch`], [`Row::combo`], [`Row::expander`], [`Row::entry`], [`Row::password`],
-//! [`Row::spin`], [`Row::button`], [`Row::nav`] i [`Row::action`] różnią się tylko kontrolką
-//! (suffixem). Wiersz rysuje tytuł/podtytuł oraz **proste** suffixy (przełącznik, wartość,
-//! chevron, przycisk); dla suffixu [`RowSuffix::Custom`] aplikacja rysuje własną kontrolkę
-//! we [`Row::suffix_rect`].
+//! [`Row::spin`], [`Row::button`], [`Row::nav`] and [`Row::action`] differ only in the control
+//! (suffix). The row draws the title/subtitle and **simple** suffixes (switch, value,
+//! chevron, button); for the [`RowSuffix::Custom`] suffix the application draws its own control
+//! in [`Row::suffix_rect`].
 
 use libluna_core::style::weight;
 use libluna_core::{Insets, Point, Rect, Theme};
+use libluna_render::TextLayout;
+#[cfg(test)]
 use libluna_render::TextEngine;
 
 use crate::ctx::PaintCtx;
 use crate::icon;
 use crate::switch::Switch;
 
-/// Kontrolka po prawej stronie wiersza.
+/// Control on the right side of the row.
 #[derive(Debug, Clone, PartialEq)]
 pub enum RowSuffix {
-    /// Bez kontrolki.
+/// No control.
     None,
-    /// Przełącznik wł./wył. (rysowany przez wiersz).
+/// On/off switch (drawn by the row).
     Switch { on: bool },
-    /// Wartość + chevron (jak wybór z listy).
+/// Value + chevron (like a list choice).
     Value(String),
-    /// Strzałka nawigacji (chevron w prawo).
+/// Navigation arrow (chevron right).
     Chevron,
-    /// Chevron rozwijania (w prawo gdy zwinięte, w dół gdy rozwinięte).
+/// Expansion chevron (right when collapsed, down when expanded).
     Expander { expanded: bool },
-    /// Płaski przycisk z etykietą.
+/// Flat button with a label.
     Button(String),
-    /// Kontrolka rysowana przez aplikację (Entry/Slider/Stepper…) o zadanej szerokości.
+/// Control drawn by the application (Entry/Slider/Stepper…) with the given width.
     Custom(f64),
 }
 
-/// Prostokąty wiersza.
+/// Row rectangles.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RowRects {
     pub title: Rect,
@@ -42,7 +44,7 @@ pub struct RowRects {
     pub suffix: Rect,
 }
 
-/// Wiersz listy.
+/// List row.
 #[derive(Debug, Clone)]
 pub struct Row {
     title: String,
@@ -50,7 +52,7 @@ pub struct Row {
     suffix: RowSuffix,
 }
 
-/// Bok obszaru prostych suffixów (chevron).
+/// Side of the simple suffix area (chevron).
 const ICON_AREA: f64 = 20.0;
 
 impl Row {
@@ -62,52 +64,52 @@ impl Row {
         }
     }
 
-    /// Wiersz akcji (bez kontrolki) — jak [`ActionRow`](crate::ActionRow).
+/// Action row (without a control) — like [`ActionRow`](crate::ActionRow).
     pub fn action(title: impl Into<String>) -> Self {
         Self::with_suffix(title.into(), None, RowSuffix::None)
     }
 
-    /// Wiersz z przełącznikiem.
+/// Row with a switch.
     pub fn switch(title: impl Into<String>, on: bool) -> Self {
         Self::with_suffix(title.into(), None, RowSuffix::Switch { on })
     }
 
-    /// Wiersz z wyborem (wartość + chevron).
+/// Row with a choice (value + chevron).
     pub fn combo(title: impl Into<String>, value: impl Into<String>) -> Self {
         Self::with_suffix(title.into(), None, RowSuffix::Value(value.into()))
     }
 
-    /// Wiersz nawigacyjny (chevron w prawo).
+/// Navigation row (chevron right).
     pub fn nav(title: impl Into<String>) -> Self {
         Self::with_suffix(title.into(), None, RowSuffix::Chevron)
     }
 
-    /// Wiersz rozwijany.
+/// Expander row.
     pub fn expander(title: impl Into<String>, expanded: bool) -> Self {
         Self::with_suffix(title.into(), None, RowSuffix::Expander { expanded })
     }
 
-    /// Wiersz z płaskim przyciskiem.
+/// Row with a flat button.
     pub fn button(title: impl Into<String>, label: impl Into<String>) -> Self {
         Self::with_suffix(title.into(), None, RowSuffix::Button(label.into()))
     }
 
-    /// Wiersz z polem tekstowym (aplikacja rysuje `Entry` w obszarze suffixu).
+/// Row with a text field (the application draws `Entry` in the suffix area).
     pub fn entry(title: impl Into<String>) -> Self {
         Self::with_suffix(title.into(), None, RowSuffix::Custom(200.0))
     }
 
-    /// Wiersz z polem hasła (jak [`Row::entry`], maskowane przez aplikację).
+/// Row with a password field (like [`Row::entry`], masked by the application).
     pub fn password(title: impl Into<String>) -> Self {
         Self::with_suffix(title.into(), None, RowSuffix::Custom(200.0))
     }
 
-    /// Wiersz z krokrowcem (aplikacja rysuje `Stepper` w obszarze suffixu).
+/// Row with a stepper (the application draws `Stepper` in the suffix area).
     pub fn spin(title: impl Into<String>) -> Self {
         Self::with_suffix(title.into(), None, RowSuffix::Custom(120.0))
     }
 
-    /// Wiersz z suwakiem (aplikacja rysuje `Slider` w obszarze suffixu).
+/// Row with a slider (the application draws `Slider` in the suffix area).
     pub fn slider(title: impl Into<String>) -> Self {
         Self::with_suffix(title.into(), None, RowSuffix::Custom(180.0))
     }
@@ -142,8 +144,8 @@ impl Row {
         matches!(self.suffix, RowSuffix::Expander { expanded: true })
     }
 
-    /// Prostokąt kontrolki (suffixu), wyrównany do prawej i wyśrodkowany pionowo.
-    pub fn suffix_rect(&self, rect: Rect, theme: &Theme, text: &TextEngine) -> Rect {
+/// Control (suffix) rectangle, right-aligned and vertically centered.
+    pub fn suffix_rect(&self, rect: Rect, theme: &Theme, text: &dyn TextLayout) -> Rect {
         let pad = theme.metrics.row.pad_x;
         let cy = rect.center().y;
         let body = theme.typography.body.size;
@@ -181,8 +183,8 @@ impl Row {
         }
     }
 
-    /// Prostokąty: tytuł, ewentualny podtytuł i kontrolka.
-    pub fn rects(&self, rect: Rect, theme: &Theme, text: &TextEngine) -> RowRects {
+/// Rectangles: title, optional subtitle and control.
+    pub fn rects(&self, rect: Rect, theme: &Theme, text: &dyn TextLayout) -> RowRects {
         let pad = theme.metrics.row.pad_x;
         let suffix = self.suffix_rect(rect, theme, text);
         let left = rect.x() + pad;
@@ -207,7 +209,7 @@ impl Row {
         }
     }
 
-    /// Rysuje tytuł/podtytuł i prosty suffix; zwraca prostokąty.
+/// Draws title/subtitle and simple suffix; returns rectangles.
     pub fn paint(&self, ctx: &mut PaintCtx, rect: Rect) -> RowRects {
         let theme = *ctx.theme;
         let colors = theme.colors;
@@ -296,8 +298,8 @@ impl Row {
         r
     }
 
-    /// Czy punkt trafia w obszar kontrolki (z tolerancją).
-    pub fn suffix_at(&self, rect: Rect, theme: &Theme, text: &TextEngine, p: Point) -> bool {
+/// Whether the point hits the control area (with tolerance).
+    pub fn suffix_at(&self, rect: Rect, theme: &Theme, text: &dyn TextLayout, p: Point) -> bool {
         if matches!(self.suffix, RowSuffix::None) {
             return false;
         }

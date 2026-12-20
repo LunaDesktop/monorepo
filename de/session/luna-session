@@ -55,17 +55,13 @@ if [ "$SELENE_BACKEND" = "drm" ]; then
     export SELENE_INPUT
 fi
 
-# GPU: **opt-in**. Domyślnie ścieżka wyjścia zostaje na CPU — na NVIDII zero-copy
-# bywa odrzucane przez sterownik, a układ/mode monitorów wymaga dopracowania, więc
-# GPU włączamy świadomie: osobną sesją „Luna (eksperymentalna GPU)” w greeterze
-# albo zmienną:
+# GPU: domyślnie włączone. Selene ogłasza `zwp_linux_dmabuf_v1` i komponuje
+# bufory klientów sprzętowo, a przy braku EGL/dmabuf lub problemie sterownika
+# automatycznie spada do ścieżki CPU (sesja nie może umrzeć z powodu GPU).
+# Wyłączenie do diagnostyki:
 #
-#   LUNA_GPU=1 luna-session
-#
-# Bez tego Selene nie ogłasza `zwp_linux_dmabuf_v1`, więc klienty (GTK4, Chromium,
-# Flatpak, Firefox/Zen) zostają na `wl_shm`. Ścieżka GPU nie znika — gdy będzie
-# solidna, wystarczy zmienić tę jedną linię.
-: "${LUNA_GPU:=0}"
+#   LUNA_GPU=0 luna-session
+: "${LUNA_GPU:=1}"
 export LUNA_GPU
 
 # NVIDIA: VA-API przez NVDEC (pakiet `nvidia-vaapi-driver`). Sterowniki 525+
@@ -571,56 +567,85 @@ if command -v luna-email >/dev/null 2>&1; then
     luna-email --daemon >/dev/null 2>&1 &
 fi
 
-# Liczba monitorów zgłoszona przez Selene. Tyle instancji powłoki i pulpitu
-# uruchamiamy, każda z własnym `LUNA_OUTPUT`.
-output_count=1
-if [ -f "$rt/luna-outputs" ]; then
-    n="$(cat "$rt/luna-outputs" 2>/dev/null)"
-    case "$n" in
-        ''|*[!0-9]*) n=1 ;;
-    esac
-    if [ "$n" -ge 1 ]; then output_count="$n"; fi
-fi
+# Powłoka i pulpit są powierzchniami przypiętymi do konkretnego wyjścia. Po
+# hotplug Wayland nie przenosi automatycznie istniejącej powierzchni na nowe
+# wyjście, dlatego trzymamy ich PID-y i odtwarzamy je po zmianie topologii.
+surface_pids=""
+start_luna_surfaces() {
+    output_count=1
+    if [ -f "$rt/luna-outputs" ]; then
+        n="$(cat "$rt/luna-outputs" 2>/dev/null)"
+        case "$n" in
+            ''|*[!0-9]*) n=1 ;;
+        esac
+        if [ "$n" -ge 1 ]; then output_count="$n"; fi
+    fi
 
-# Powłoka Luna (panel, launcher, OSD).
-#
-# Domyślnie **jeden** panel na monitorze głównym (pierwszym) — popupy (kalendarz, Wi‑Fi,
-# głośność) są rysowane w tym samym buforze co pasek, więc mają sens tylko na jednym
-# ekranie. Panel na każdym monitorze (osobna instancja powłoki na wyjście) włączasz
-# jawnie:  LUNA_PANELS=all luna-session
-if command -v luna-shell >/dev/null 2>&1; then
-    if [ "${LUNA_PANELS:-primary}" = "all" ]; then
-        ts "uruchamiam luna-shell x$output_count (panel na każdym monitorze)"
+    if command -v luna-shell >/dev/null 2>&1; then
+        if [ "${LUNA_PANELS:-primary}" = "all" ]; then
+            ts "uruchamiam luna-shell x$output_count (panel na każdym monitorze)"
+            i=0
+            while [ "$i" -lt "$output_count" ]; do
+                LUNA_OUTPUT="$i" luna-shell &
+                surface_pids="$surface_pids $!"
+                i=$((i + 1))
+            done
+        else
+            ts "uruchamiam luna-shell (panel na monitorze głównym)"
+            luna-shell &
+            surface_pids="$surface_pids $!"
+        fi
+    else
+        ts "brak luna-shell w PATH"
+    fi
+
+    if command -v luna-desktop >/dev/null 2>&1; then
+        ts "uruchamiam luna-desktop x$output_count (pulpit na każdym monitorze)"
         i=0
         while [ "$i" -lt "$output_count" ]; do
-            LUNA_OUTPUT="$i" luna-shell &
+            LUNA_OUTPUT="$i" luna-desktop >/dev/null 2>&1 &
+            surface_pids="$surface_pids $!"
             i=$((i + 1))
         done
     else
-        ts "uruchamiam luna-shell (panel na monitorze głównym)"
-        luna-shell &
+        ts "brak luna-desktop w PATH"
     fi
-else
-    ts "brak luna-shell w PATH"
-fi
+}
 
-# Ikony pulpitu (pliki, foldery, skróty `.desktop`). Osobny proces, bo jest
-# powierzchnią warstwową pod oknami — restart pulpitu nie restartuje paska.
-#
-# Uruchamiamy po jednej instancji na monitor. Wcześniej był tylko jeden proces
-# bez `LUNA_OUTPUT`, więc jego powierzchnia trafiała na pierwsze wyjście i na
-# dodatkowych ekranach nie było ani ikon, ani menu po prawym przycisku. Teraz
-# każda instancja dostaje własne wyjście.
-if command -v luna-desktop >/dev/null 2>&1; then
-    ts "uruchamiam luna-desktop x$output_count (pulpit na każdym monitorze)"
-    i=0
-    while [ "$i" -lt "$output_count" ]; do
-        LUNA_OUTPUT="$i" luna-desktop >/dev/null 2>&1 &
-        i=$((i + 1))
+stop_luna_surfaces() {
+    for pid in $surface_pids; do
+        kill "$pid" 2>/dev/null || true
     done
-else
-    ts "brak luna-desktop w PATH"
-fi
+    surface_pids=""
+}
+
+monitor_signature() {
+    if [ -r "$rt/luna-monitors" ]; then
+        tr '\n' ';' < "$rt/luna-monitors"
+    else
+        printf 'unknown\n'
+    fi
+}
+
+start_luna_surfaces
+monitor_signature > "$rt/luna-session-monitor-signature"
+(
+    last_signature=""
+    while kill -0 "$selene_pid" 2>/dev/null; do
+        sleep 2
+        current_signature="$(monitor_signature)"
+        if [ "$current_signature" != "$last_signature" ]; then
+            if [ -n "$last_signature" ]; then
+                ts "zmiana monitorów — odtwarzam panel i pulpity"
+                stop_luna_surfaces
+                start_luna_surfaces
+            fi
+            last_signature="$current_signature"
+            printf '%s\n' "$current_signature" > "$rt/luna-session-monitor-signature"
+        fi
+    done
+) &
+monitor_supervisor_pid=$!
 
 # Powitanie: „Co nowego” i (na obrazie live) skrót do instalatora.
 #

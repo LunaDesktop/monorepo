@@ -1,7 +1,7 @@
-//! `Expander` — rozwijana sekcja (GTK4): nagłówek z tytułem i chevronem, pod nim treść.
+//! `Expander` — collapsible section (GTK4): header with title and chevron, content below.
 //!
-//! Widget immediate: trzyma stan rozwinięcia i tytuł. Aplikacja rysuje treść w prostokącie
-//! [`Expander::content_rect`] (zerowej wysokości, gdy zwinięty).
+//! Immediate widget: holds the expanded state and title. The application draws content in the rect
+//! [`Expander::content_rect`] (zero height when collapsed).
 
 use libluna_core::style::weight;
 use libluna_core::{Point, Rect, Theme};
@@ -9,7 +9,7 @@ use libluna_core::{Point, Rect, Theme};
 use crate::ctx::PaintCtx;
 use crate::icon;
 
-/// Rozwijana sekcja.
+/// Collapsible section.
 #[derive(Debug, Clone, Default)]
 pub struct Expander {
     title: String,
@@ -42,7 +42,7 @@ impl Expander {
         self.expanded = expanded;
     }
 
-    /// Przełącza rozwinięcie; zwraca nowy stan.
+    /// Toggles expansion; returns the new state.
     pub fn toggle(&mut self) -> bool {
         self.expanded = !self.expanded;
         self.expanded
@@ -56,12 +56,12 @@ impl Expander {
         theme.metrics.button.height
     }
 
-    /// Nagłówek (górna część `rect`).
+    /// Header (top part of `rect`).
     pub fn header_rect(&self, rect: Rect, theme: &Theme) -> Rect {
         Rect::from_xywh(rect.x(), rect.y(), rect.width(), self.header_height(theme))
     }
 
-    /// Treść pod nagłówkiem; zerowej wysokości, gdy zwinięty.
+    /// Content below the header; zero height when collapsed.
     pub fn content_rect(&self, rect: Rect, theme: &Theme) -> Rect {
         let hdr = self.header_rect(rect, theme);
         let h = if self.expanded {
@@ -72,14 +72,14 @@ impl Expander {
         Rect::from_xywh(rect.x(), hdr.bottom(), rect.width(), h)
     }
 
-    /// Kwadrat chevronu po lewej stronie nagłówka.
+    /// Chevron square on the left side of the header.
     pub fn chevron_rect(&self, rect: Rect, theme: &Theme) -> Rect {
         let hdr = self.header_rect(rect, theme);
         let s = theme.metrics.button.chevron * 2.0;
         Rect::from_xywh(hdr.x() + theme.spacing.sm, hdr.center().y - s / 2.0, s, s)
     }
 
-    /// Obsługuje klik w nagłówek (przełącza rozwinięcie).
+    /// Handles a click on the header (toggles expansion).
     pub fn click_at(&mut self, rect: Rect, theme: &Theme, p: Point) -> bool {
         if self.header_rect(rect, theme).contains(p) {
             self.toggle();

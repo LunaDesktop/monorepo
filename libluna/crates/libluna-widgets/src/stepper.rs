@@ -1,21 +1,21 @@
-//! `Stepper` — krokowy wybór liczby: `[ − ]  wartość  [ + ]`.
+//! `Stepper` — stepwise number selection: `[ − ]  value  [ + ]`.
 //!
-//! Widget immediate: trzyma wartość w zakresie `[min, max]` i krok. Aplikacja woła
-//! [`Stepper::paint`] oraz [`Stepper::click_at`] (albo [`Stepper::inc`] / [`Stepper::dec`]).
+//! Immediate widget: it holds a value in the range `[min, max]` and a step. The application calls
+//! [`Stepper::paint`] and [`Stepper::click_at`] (or [`Stepper::inc`] / [`Stepper::dec`]).
 
 use libluna_core::style::weight;
 use libluna_core::{Point, Rect, Theme};
 
 use crate::ctx::PaintCtx;
 
-/// Która strona krokowca.
+/// Which side of the stepper.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StepperSide {
     Minus,
     Plus,
 }
 
-/// Krokowiec.
+/// Stepper.
 #[derive(Debug, Clone, Copy)]
 pub struct Stepper {
     value: i64,
@@ -77,7 +77,7 @@ impl Stepper {
         theme.metrics.stepper.width
     }
 
-    /// Prostokąt przycisku `−`/`+`.
+/// Rectangle of the `−`/`+` button.
     pub fn side_rect(&self, rect: Rect, theme: &Theme, side: StepperSide) -> Rect {
         let b = theme.metrics.stepper.button.clamp(0.0, rect.height());
         let y = rect.center().y - b / 2.0;
@@ -87,14 +87,14 @@ impl Stepper {
         }
     }
 
-    /// Która strona jest pod punktem `p`.
+/// Which side is under point `p`.
     pub fn side_at(&self, rect: Rect, theme: &Theme, p: Point) -> Option<StepperSide> {
         [StepperSide::Minus, StepperSide::Plus]
             .into_iter()
             .find(|&side| self.side_rect(rect, theme, side).contains(p))
     }
 
-    /// Obsługuje klik: zmienia wartość. Zwraca `true`, jeśli trafiono w przycisk.
+/// Handles a click: changes the value. Returns `true` if a button was hit.
     pub fn click_at(&mut self, rect: Rect, theme: &Theme, p: Point) -> bool {
         match self.side_at(rect, theme, p) {
             Some(StepperSide::Minus) => {

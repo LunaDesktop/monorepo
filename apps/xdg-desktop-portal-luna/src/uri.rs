@@ -6,7 +6,8 @@
 //! dlatego kodujemy surowe bajty `OsStr`, a nie `str`.
 
 use std::os::unix::ffi::OsStrExt;
-use std::path::Path;
+use std::os::unix::ffi::OsStringExt;
+use std::path::{Path, PathBuf};
 
 /// Zamienia ścieżkę absolutną na URI `file://`.
 pub fn path_to_uri(path: &Path) -> String {
@@ -24,6 +25,37 @@ pub fn path_to_uri(path: &Path) -> String {
         }
     }
     uri
+}
+
+/// Zamienia URI `file://` na ścieżkę lokalną (z dekodowaniem procentowym).
+pub fn uri_to_path(uri: &str) -> Option<PathBuf> {
+    let rest = uri.strip_prefix("file://")?;
+    let rest = rest.strip_prefix("localhost").unwrap_or(rest);
+    if !rest.starts_with('/') {
+        return None;
+    }
+    let bytes = percent_decode(rest.as_bytes())?;
+    Some(PathBuf::from(std::ffi::OsString::from_vec(bytes)))
+}
+
+fn percent_decode(input: &[u8]) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(input.len());
+    let mut index = 0;
+    while index < input.len() {
+        if input[index] == b'%' {
+            if index + 2 >= input.len() {
+                return None;
+            }
+            let high = (input[index + 1] as char).to_digit(16)?;
+            let low = (input[index + 2] as char).to_digit(16)?;
+            out.push((high * 16 + low) as u8);
+            index += 3;
+        } else {
+            out.push(input[index]);
+            index += 1;
+        }
+    }
+    Some(out)
 }
 
 #[cfg(test)]
@@ -53,6 +85,20 @@ mod tests {
             path_to_uri(&PathBuf::from("/tmp/a#b?c&d")),
             "file:///tmp/a%23b%3Fc%26d"
         );
+    }
+
+    #[test]
+    fn uri_to_path_decodes_percent_encoding() {
+        assert_eq!(
+            uri_to_path("file:///tmp/za%C5%BC%C3%B3%C5%82%C4%87%20g%C4%99%C5%9Bl%C4%85.txt"),
+            Some(PathBuf::from("/tmp/zażółć gęślą.txt"))
+        );
+        assert_eq!(
+            uri_to_path("file://localhost/a%23b%3Fc"),
+            Some(PathBuf::from("/a#b?c"))
+        );
+        assert!(uri_to_path("https://example.com/a").is_none());
+        assert!(uri_to_path("file:///bad%2").is_none());
     }
 
     #[test]

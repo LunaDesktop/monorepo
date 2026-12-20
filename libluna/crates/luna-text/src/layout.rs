@@ -1,5 +1,5 @@
-//! Układ akapitu: itemizacja (bidi + skrypt), shaping z fallbackiem, zawijanie
-//! i porządek wizualny (UBA L2) linia po linii.
+//! Paragraph layout: itemization (bidi + script), shaping with fallback, wrapping
+//! and visual order (UBA L2) line by line.
 
 use harfrust::Direction;
 use unicode_bidi::BidiInfo;
@@ -9,21 +9,21 @@ use unicode_segmentation::UnicodeSegmentation;
 
 use crate::font::{FontFace, Glyph};
 
-/// Jedna linia po ułożeniu (glify w kolejności wizualnej).
+/// One laid-out line (glyphs in visual order).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Line {
     pub glyphs: Vec<Glyph>,
-    /// Szerokość linii w pikselach (suma `advance`).
+    /// Line width in pixels (sum of `advance`).
     pub width: f32,
 }
 
-/// Akapit po ułożeniu.
+/// A laid-out paragraph.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Paragraph {
     pub lines: Vec<Line>,
 }
 
-/// Pasmo tekstu o jednym poziomie bidi i jednym skrypcie.
+/// A text run with a single bidi level and a single script.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Run {
     start: usize,
@@ -32,10 +32,10 @@ struct Run {
     script: UScript,
 }
 
-/// Układa tekst (może zawierać `\n`) w linie o szerokości `max_width`.
+/// Lays out text (may contain `\n`) into lines of width `max_width`.
 ///
-/// `chain` to łańcuch fallbacków: pierwszy krój, który ma wszystkie znaki
-/// przebiegu, wygrywa. `max_width <= 0` wyłącza zawijanie.
+/// `chain` is the fallback chain: the first face that has all the characters
+/// of the run wins. `max_width <= 0` disables wrapping.
 pub fn layout(text: &str, chain: &[FontFace], px: f32, max_width: f32) -> Paragraph {
     let mut paragraph = Paragraph::default();
     if chain.is_empty() || px <= 0.0 {
@@ -129,10 +129,10 @@ fn layout_line(text: &str, chain: &[&FontFace], px: f32, max_width: f32, out: &m
     }
 }
 
-/// Kształtuje jedną linię tekstu (bez zawijania) i zwraca glify w kolejności wizualnej.
+/// Shapes a single line of text (without wrapping) and returns glyphs in visual order.
 ///
-/// Używane przez `TextEngine` w libLunie: pomiar i rysowanie muszą opierać się
-/// na tym samym shapingu, inaczej ligatury i kerning rozjeżdżają układ.
+/// Used by `TextEngine` in libLuna: measuring and drawing must be based
+/// on the same shaping, otherwise ligatures and kerning drift the layout.
 ///
 /// Shapes one line (no wrapping) and returns visual-order glyphs. `measure` and
 /// drawing must share this path, or ligatures/kerning drift apart.
@@ -141,10 +141,10 @@ pub fn shape_line(text: &str, chain: &[FontFace], px: f32) -> Vec<Glyph> {
     shape_line_refs(text, &chain, px)
 }
 
-/// Jak [`shape_line`], ale przyjmuje referencje do twarzy.
+/// Like [`shape_line`], but takes face references.
 ///
-/// Dzięki temu `TextEngine` trzyma fonty raz i buduje łańcuch bez klonowania
-/// bajtów — kolejność referencji wyznacza indeks `Glyph::face`.
+/// This lets `TextEngine` keep fonts in one place and build the chain without cloning
+/// bytes — reference order defines the `Glyph::face` index.
 ///
 /// Same as [`shape_line`], but takes face references so the caller can keep
 /// fonts in one place; reference order defines `Glyph::face`.
@@ -155,13 +155,13 @@ pub fn shape_line_refs(text: &str, chain: &[&FontFace], px: f32) -> Vec<Glyph> {
     reorder(glyphs)
 }
 
-/// Shaping przebiegów z fallbackiem per klaster grafemowy.
+/// Shaping runs with per-grapheme-cluster fallback.
 ///
-/// Najpierw próbujemy jednej twarzy na cały przebieg (szybka ścieżka, pełne
-/// ligatury i kerning). Dopiero gdy żadna twarz nie pokrywa wszystkiego,
-/// dzielimy przebieg na grafy i grupujemy sąsiednie grafy o tej samej twarzy —
-/// dzięki temu „Aa😀Bb” nie trafia w całości do fontu bez emoji, a łacina
-/// zachowuje kerning wewnątrz swojej grupy.
+/// First we try a single face for the whole run (fast path, full
+/// ligatures and kerning). Only when no face covers everything do we
+/// split the run into graphemes and group adjacent graphemes with the same face —
+/// so "Aa😀Bb" does not go entirely to a font without emoji, and Latin
+/// keeps its kerning within its group.
 ///
 /// Shape runs with per-grapheme-cluster fallback. The whole-run fast path keeps
 /// ligatures/kerning intact; only mixed coverage falls back group by group.
@@ -184,7 +184,7 @@ fn shape_runs(text: &str, runs: &[Run], chain: &[&FontFace], px: f32) -> Vec<Gly
     glyphs
 }
 
-/// Shaping jednego przebiegu: jedna twarz, albo fallback per grafem.
+/// Shaping a single run: one face, or per-grapheme fallback.
 fn shape_run(text: &str, chain: &[&FontFace], px: f32, direction: Direction) -> Vec<Glyph> {
     if text.is_empty() || chain.is_empty() {
         return Vec::new();
@@ -263,10 +263,10 @@ fn shape_run(text: &str, chain: &[&FontFace], px: f32, direction: Direction) -> 
     out
 }
 
-/// Pierwsza twarz pokrywająca cały graf (albo ta z najmniejszą liczbą braków).
+/// The first face covering the entire grapheme (or the one with the fewest missing glyphs).
 ///
-/// Dla grafemów emoji preferujemy twarz **kolorową**, nawet jeśli primary ma
-/// monochromatyczny glif (np. DejaVu ma 😀, ale bez koloru).
+/// For emoji graphemes we prefer a **color** face, even if the primary has
+/// a monochrome glyph (e.g. DejaVu has 😀, but without color).
 fn best_face_for(text: &str, chain: &[&FontFace], px: f32, direction: Direction) -> usize {
     let prefer_color = is_emoji_grapheme(text);
     let mut best = (0usize, usize::MAX);
@@ -287,8 +287,8 @@ fn best_face_for(text: &str, chain: &[&FontFace], px: f32, direction: Direction)
     covered.unwrap_or(best.0)
 }
 
-/// Heurystyka: grafem ma prezentację emoji (zakresy Unicode + VS16/keycap).
-/// VS15 (`U+FE0E`) wymusza prezentację tekstową, więc wtedy zostaje primary.
+/// Heuristic: the grapheme has emoji presentation (Unicode ranges + VS16/keycap).
+/// VS15 (`U+FE0E`) forces text presentation, so the primary stays in that case.
 fn is_emoji_grapheme(grapheme: &str) -> bool {
     if grapheme.chars().any(|ch| ch == '\u{FE0E}') {
         return false;
@@ -302,7 +302,7 @@ fn is_emoji_grapheme(grapheme: &str) -> bool {
     })
 }
 
-/// Ustawia indeks twarzy i przesuwa klastry o początek podprzebiegu.
+/// Sets the face index and shifts clusters by the sub-run start offset.
 ///
 /// Sets the face index and shifts clusters by the sub-run start offset.
 fn with_face(mut glyphs: Vec<Glyph>, face: usize, offset: usize) -> Vec<Glyph> {
@@ -314,7 +314,7 @@ fn with_face(mut glyphs: Vec<Glyph>, face: usize, offset: usize) -> Vec<Glyph> {
     glyphs
 }
 
-/// Dzieli tekst na przebiegi o stałym poziomie bidi i skrypcie.
+/// Splits text into runs with a constant bidi level and script.
 fn itemize(text: &str, bidi: &BidiInfo<'_>) -> Vec<Run> {
     let mut runs: Vec<Run> = Vec::new();
     for (index, ch) in text.char_indices() {
@@ -353,7 +353,7 @@ fn itemize(text: &str, bidi: &BidiInfo<'_>) -> Vec<Run> {
     runs
 }
 
-/// Pary `(klaster, narastająca szerokość)` posortowane po klastrze.
+/// Pairs of `(cluster, cumulative width)` sorted by cluster.
 fn advance_prefix(glyphs: &[Glyph]) -> Vec<(u32, f32)> {
     let mut pairs: Vec<(u32, f32)> = glyphs
         .iter()
@@ -368,7 +368,7 @@ fn advance_prefix(glyphs: &[Glyph]) -> Vec<(u32, f32)> {
     pairs
 }
 
-/// Szerokość tekstu przed bajtem `byte`.
+/// Width of the text before byte `byte`.
 fn width_before(prefix: &[(u32, f32)], byte: usize) -> f32 {
     let index = prefix.partition_point(|(cluster, _)| (*cluster as usize) < byte);
     if index == 0 {
@@ -378,10 +378,10 @@ fn width_before(prefix: &[(u32, f32)], byte: usize) -> f32 {
     }
 }
 
-/// Porządek wizualny UBA L2 dla przebiegów o różnych poziomach.
+/// UBA L2 visual order for runs with different levels.
 ///
-/// Harfrust zwraca glify przebiegu RTL już w kolejności wizualnej, więc
-/// odwracamy **przebiegi** (grupy o stałym poziomie), nie pojedyncze glify.
+/// Harfrust returns RTL run glyphs already in visual order, so
+/// we reverse the **runs** (groups with a constant level), not individual glyphs.
 fn reorder(glyphs: Vec<Glyph>) -> Vec<Glyph> {
     let mut groups: Vec<(u8, Vec<Glyph>)> = Vec::new();
     for glyph in glyphs {
@@ -442,7 +442,7 @@ mod tests {
             .collect()
     }
 
-    /// Łańcuch z emoji-fontem (jeśli jest w systemie).
+    /// Chain with an emoji font (if one is installed in the system).
     fn chain_with_emoji() -> Option<Vec<FontFace>> {
         let mut chain = system_chain();
         if chain.is_empty() {

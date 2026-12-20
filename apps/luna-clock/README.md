@@ -18,7 +18,7 @@ cargo run --bin preview         # zrzuty do ../../docs/images/clock-*.png
 - **Zegar** — duży czas lokalny (12/24 h, sekundy), data, strefa, najbliższe
   wydarzenie dnia, kilka zegarów światowych (strefy IANA z DST).
 - **Minutnik** — dowolne godziny/minuty/sekundy, presety, start/pauza/reset,
-  pasek postępu i powiadomienie o końcu.
+  pasek postępu, powiadomienie i dźwięk o końcu (przełącznik „Dźwięk minutnika”).
 - **Stoper** — start/pauza, okrążenia z międzyczasem, reset.
 - **Kalendarz** — miesiąc z kropkami wydarzeń i świąt, dodawanie/edycja/usuwanie
   wydarzeń, wydarzenia całodniowe i minutowe, import/eksport `.ics`.

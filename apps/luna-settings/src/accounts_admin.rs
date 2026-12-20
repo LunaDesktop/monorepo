@@ -46,12 +46,12 @@ impl AccountTask {
 /// uruchamiany jako root przez `sudo`, więc musi być niepodmienialny przez
 /// zwykłego użytkownika.
 pub fn helper_path() -> Option<PathBuf> {
-    libluna_core::trusted::trusted_root_helper("luna-accounts")
+    libluna_services::trusted::trusted_root_helper("luna-accounts")
 }
 
 /// Zaufana ścieżka `sudo` (setuid root, bez zapisu dla grupy/innych).
 fn sudo_path() -> Result<PathBuf, String> {
-    libluna_core::trusted::trusted_setuid_program("sudo").ok_or_else(|| {
+    libluna_services::trusted::trusted_setuid_program("sudo").ok_or_else(|| {
         "Brak zaufanego sudo — nie można zmienić konta bez uprawnień administratora".to_owned()
     })
 }
@@ -66,7 +66,7 @@ fn authenticate(admin_password: &str) -> Result<(), String> {
     let sudo = sudo_path()?;
     let mut child = Command::new(sudo)
         .args(["-S", "-p", "", "-v"])
-        .env("PATH", libluna_core::trusted::SAFE_PATH)
+        .env("PATH", libluna_services::trusted::SAFE_PATH)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
@@ -116,7 +116,7 @@ pub fn run_with_password(
         .arg("-n")
         .arg("-p")
         .arg("")
-        .env("PATH", libluna_core::trusted::SAFE_PATH)
+        .env("PATH", libluna_services::trusted::SAFE_PATH)
         .arg("--")
         .arg(&helper)
         .args(task.helper_args())

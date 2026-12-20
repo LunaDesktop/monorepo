@@ -11,8 +11,7 @@ use libluna_core::style::weight;
 use libluna_core::{
     ButtonState, Color, Event, IconTheme, Insets, KeyEvent, Point, PointerButton, Rect, Size, Theme,
 };
-use libluna_i18n::{tr, tr_args};
-use libluna_render::{Scene, TextEngine};
+use libluna_render::{Scene, TextLayout};
 use libluna_widgets::{
     is_activate_key, paint_focus_ring, paint_icon, paint_icon_themed, Banner, Button,
     ButtonVariant, CheckButton, ControlsSide, HeaderBar, IconName, PaintCtx, ScrollDrag,
@@ -73,7 +72,7 @@ pub enum NewsRow {
 }
 
 /// Oblicza układ dla bieżącego stanu i rozmiaru okna.
-pub fn layout(app: &App, size: Size, theme: &Theme, text: &TextEngine) -> Layout {
+pub fn layout(app: &App, size: Size, theme: &Theme, text: &dyn TextLayout) -> Layout {
     let header = Rect::from_xywh(
         0.0,
         0.0,
@@ -128,7 +127,13 @@ pub fn layout(app: &App, size: Size, theme: &Theme, text: &TextEngine) -> Layout
     let news_heading = Rect::from_xywh(content.x(), y, width, SECTION_H);
     y = news_heading.bottom() + 10.0;
     let news_pad = theme.spacing.lg;
-    let rows = news_rows(&app.notes, theme, text, (width - 2.0 * news_pad).max(80.0));
+    let rows = news_rows(
+        app,
+        &app.notes,
+        theme,
+        text,
+        (width - 2.0 * news_pad).max(80.0),
+    );
     let news_h = 2.0 * news_pad + news_height(&rows, theme);
     let news = Rect::from_xywh(content.x(), y, width, news_h);
     y = news.bottom() + PAD;
@@ -138,7 +143,7 @@ pub fn layout(app: &App, size: Size, theme: &Theme, text: &TextEngine) -> Layout
     let offset = app.scroll.offset().min(max_offset);
 
     // Checkbox w stopce — zawsze z marginesem od prawej krawędzi (PAD).
-    let check_label = tr("Don't show again at login");
+    let check_label = app.tr("Don't show again at login");
     let check_w = theme.metrics.check.size
         + theme.metrics.check.gap
         + text
@@ -185,7 +190,7 @@ pub fn layout(app: &App, size: Size, theme: &Theme, text: &TextEngine) -> Layout
         );
         actions.push((action, rect));
     }
-    let report_widget = report_banner();
+    let report_widget = report_banner(app);
     if let Some(button) = report_widget
         .rects(report, theme, text)
         .actions
@@ -216,22 +221,18 @@ pub fn layout(app: &App, size: Size, theme: &Theme, text: &TextEngine) -> Layout
 }
 
 fn live_banner(app: &App) -> Banner {
-    let system = libluna_core::os_name();
-    let banner = Banner::new(tr_args(
+    let system = libluna_services::os::name();
+    Banner::new(app.tr_args(
         "You're running the {system} live image",
         &[("system", &system)],
     ))
-    .description(tr(
-        "Nothing is written to your disk until you confirm in the installer.",
-    ))
-    .action(tr_args("Install {system}", &[("system", &system)]));
-    let _ = app;
-    banner
+    .description(app.tr("Nothing is written to your disk until you confirm in the installer."))
+    .action(app.tr_args("Install {system}", &[("system", &system)]))
 }
 
 /// Zawija tekst do zadanej szerokości (bez dzielenia słów).
 pub fn wrap_text(
-    text: &TextEngine,
+    text: &dyn TextLayout,
     input: &str,
     size: f64,
     weight: u16,
@@ -265,12 +266,18 @@ pub fn wrap_text(
 }
 
 /// Przygotowuje wiersze „Co nowego” dla wszystkich wydań.
-pub fn news_rows(notes: &Notes, theme: &Theme, text: &TextEngine, width: f64) -> Vec<NewsRow> {
+pub fn news_rows(
+    app: &App,
+    notes: &Notes,
+    theme: &Theme,
+    text: &dyn TextLayout,
+    width: f64,
+) -> Vec<NewsRow> {
     let body = theme.typography.body;
     let mut rows = Vec::new();
     for release in &notes.releases {
         rows.push(NewsRow::Heading {
-            version: release.version_display(),
+            version: release.version_display(app),
             date: release.date.clone(),
         });
         for item in &release.items {
@@ -301,9 +308,9 @@ fn news_height(rows: &[NewsRow], theme: &Theme) -> f64 {
 }
 
 impl Release {
-    fn version_display(&self) -> String {
+    fn version_display(&self, app: &App) -> String {
         if self.version.is_empty() {
-            tr("Highlights").to_owned()
+            app.tr("Highlights")
         } else {
             self.version.clone()
         }
@@ -311,14 +318,14 @@ impl Release {
 }
 
 /// Rysuje całe okno.
-pub fn paint(app: &App, scene: &mut Scene, size: Size, theme: &Theme, text: &TextEngine) {
+pub fn paint(app: &App, scene: &mut Scene, size: Size, theme: &Theme, text: &dyn TextLayout) {
     let lay = layout(app, size, theme, text);
     let mut ctx = PaintCtx::new(scene, theme, text);
     let colors = theme.colors;
     ctx.scene.fill_rect(Rect::from_size(size), colors.window_bg);
 
     let header = HeaderBar::new()
-        .title(tr("Welcome to Luna"))
+        .title(app.tr("Welcome to Luna"))
         .controls(ControlsSide::Right);
     let hover_control = app
         .pointer
@@ -330,29 +337,31 @@ pub fn paint(app: &App, scene: &mut Scene, size: Size, theme: &Theme, text: &Tex
     paint_hero(app, &mut ctx, lay.hero, lay.wide);
 
     if let (Some(area), true) = (lay.banner, app.live.live) {
-        let focused = lay
+        let index = lay
             .actions
             .iter()
-            .position(|(action, _)| *action == Action::Install)
-            .is_some_and(|index| app.focus.is_focused(index));
-        paint_live_banner(app, &mut ctx, area, focused);
+            .position(|(action, _)| *action == Action::Install);
+        let focused = index.is_some_and(|index| app.focus.is_focused(index));
+        let hovered = index.is_some_and(|index| app.hover == Some(index));
+        paint_live_banner(app, &mut ctx, area, focused, hovered);
     }
 
-    section_heading(&mut ctx, lay.quick_heading, &tr("Get started"));
+    section_heading(&mut ctx, lay.quick_heading, &app.tr("Get started"));
     paint_tiles(app, &mut ctx, &lay);
 
-    let report_focused = lay
+    let report_index = lay
         .actions
         .iter()
-        .position(|(action, _)| *action == Action::Diagnostics)
-        .is_some_and(|index| app.focus.is_focused(index));
-    paint_report_banner(app, &mut ctx, lay.report, report_focused);
+        .position(|(action, _)| *action == Action::Diagnostics);
+    let report_focused = report_index.is_some_and(|index| app.focus.is_focused(index));
+    let report_hovered = report_index.is_some_and(|index| app.hover == Some(index));
+    paint_report_banner(app, &mut ctx, lay.report, report_focused, report_hovered);
 
-    section_heading(&mut ctx, lay.news_heading, &tr("What's new"));
+    section_heading(&mut ctx, lay.news_heading, &app.tr("What's new"));
     paint_news(app, &mut ctx, lay.news);
 
     if let Some(error) = &app.error {
-        paint_error_banner(&mut ctx, error, lay.viewport);
+        paint_error_banner(app, &mut ctx, error, lay.viewport);
     }
 
     ctx.scene.pop_clip();
@@ -423,7 +432,7 @@ fn paint_hero(app: &App, ctx: &mut PaintCtx, area: Rect, wide: bool) {
     ctx.label_left(
         text_x,
         y,
-        &tr("Welcome to Luna"),
+        &app.tr("Welcome to Luna"),
         title_size,
         weight::BOLD,
         colors.text,
@@ -440,14 +449,15 @@ fn paint_hero(app: &App, ctx: &mut PaintCtx, area: Rect, wide: bool) {
         colors.accent,
     ) + 8.0;
     let mode = if app.live.live {
-        tr("live image")
+        app.tr("live image")
     } else {
-        tr("installed system")
+        app.tr("installed system")
     };
     let _ = pill(ctx, x, y, &mode, colors.shade, colors.dim_text);
 
     y += 24.0 + 12.0;
-    let intro = tr("A calm, fast desktop built on libLuna. See what's new, then start exploring.");
+    let intro =
+        app.tr("A calm, fast desktop built on libLuna. See what's new, then start exploring.");
     let lines = wrap_text(
         ctx.text,
         &intro,
@@ -469,35 +479,35 @@ fn paint_hero(app: &App, ctx: &mut PaintCtx, area: Rect, wide: bool) {
 }
 
 /// Karta „Pomóż ulepszyć Lunę” — czysta informacja z jednym skrótem.
-fn report_banner() -> Banner {
-    Banner::new(tr("Help improve Luna"))
-        .description(tr(
+fn report_banner(app: &App) -> Banner {
+    Banner::new(app.tr("Help improve Luna"))
+        .description(app.tr(
             "Optional diagnostics — you review everything first; nothing is sent automatically.",
         ))
-        .action(tr("Review in Settings"))
+        .action(app.tr("Review in Settings"))
 }
 
-fn paint_report_banner(app: &App, ctx: &mut PaintCtx, area: Rect, focused: bool) {
-    let banner = report_banner();
+fn paint_report_banner(app: &App, ctx: &mut PaintCtx, area: Rect, focused: bool, hovered: bool) {
+    let banner = report_banner(app);
     banner.paint(ctx, area);
     let rects = banner.rects(area, ctx.theme, ctx.text);
     if let Some(button_rect) = rects.actions.first().copied() {
-        let mut button = Button::new(tr("Review in Settings"));
-        button.set_hovered(app.hover == Some(Action::Diagnostics));
+        let mut button = Button::new(app.tr("Review in Settings"));
+        button.set_hovered(hovered);
         button.set_focused(focused);
         button.paint(ctx, button_rect);
     }
 }
 
-fn paint_live_banner(app: &App, ctx: &mut PaintCtx, area: Rect, focused: bool) {
+fn paint_live_banner(app: &App, ctx: &mut PaintCtx, area: Rect, focused: bool, hovered: bool) {
     let banner = live_banner(app);
     banner.paint(ctx, area);
     let rects = banner.rects(area, ctx.theme, ctx.text);
     if let Some(button_rect) = rects.actions.first().copied() {
-        let system = libluna_core::os_name();
-        let mut button = Button::new(tr_args("Install {system}", &[("system", &system)]))
+        let system = libluna_services::os::name();
+        let mut button = Button::new(app.tr_args("Install {system}", &[("system", &system)]))
             .variant(ButtonVariant::Suggested);
-        button.set_hovered(app.hover == Some(Action::Install));
+        button.set_hovered(hovered);
         button.set_focused(focused);
         button.paint(ctx, button_rect);
     }
@@ -539,12 +549,12 @@ fn paint_tiles(app: &App, ctx: &mut PaintCtx, lay: &Layout) {
         else {
             continue;
         };
-        let focused = lay
+        let position = lay
             .actions
             .iter()
-            .position(|(candidate, _)| *candidate == action)
-            .is_some_and(|index| app.focus.is_focused(index));
-        let hovered = app.hover == Some(action);
+            .position(|(candidate, _)| *candidate == action);
+        let focused = position.is_some_and(|index| app.focus.is_focused(index));
+        let hovered = position.is_some_and(|index| app.hover == Some(index));
         ctx.scene.fill_rounded_rect(rect, radius, colors.card_bg);
         if hovered {
             ctx.scene.fill_rounded_rect(rect, radius, colors.shade);
@@ -573,7 +583,7 @@ fn paint_tiles(app: &App, ctx: &mut PaintCtx, lay: &Layout) {
 
         let text_x = icon_rect.right() + 12.0;
         let max_text = (rect.right() - 36.0 - text_x).max(48.0);
-        let title = fit_text(ctx, &action.label(), body.size, weight::MEDIUM, max_text);
+        let title = fit_text(ctx, &action.label(app), body.size, weight::MEDIUM, max_text);
         ctx.label_left(
             text_x,
             rect.center().y - 9.0,
@@ -584,7 +594,7 @@ fn paint_tiles(app: &App, ctx: &mut PaintCtx, lay: &Layout) {
         );
         let subtitle = fit_text(
             ctx,
-            &tile_subtitle(action),
+            &tile_subtitle(app, action),
             caption.size,
             weight::NORMAL,
             max_text,
@@ -609,11 +619,11 @@ fn paint_tiles(app: &App, ctx: &mut PaintCtx, lay: &Layout) {
     }
 }
 
-fn tile_subtitle(action: Action) -> String {
+fn tile_subtitle(app: &App, action: Action) -> String {
     match action {
-        Action::Store => tr("Install and update software"),
-        Action::Settings => tr("Themes, network and accounts"),
-        Action::Docs => tr("Guides and API reference"),
+        Action::Store => app.tr("Install and update software"),
+        Action::Settings => app.tr("Themes, network and accounts"),
+        Action::Docs => app.tr("Guides and API reference"),
         _ => String::new(),
     }
 }
@@ -626,7 +636,7 @@ fn paint_news(app: &App, ctx: &mut PaintCtx, area: Rect) {
     let pad = theme.spacing.lg;
     let content = area.deflate(Insets::splat(pad));
     let width = (content.width()).max(80.0);
-    let rows = news_rows(&app.notes, &theme, ctx.text, width);
+    let rows = news_rows(app, &app.notes, &theme, ctx.text, width);
     let body = theme.typography.body;
     let caption = theme.typography.caption;
 
@@ -685,7 +695,7 @@ fn paint_news(app: &App, ctx: &mut PaintCtx, area: Rect) {
     }
 }
 
-fn paint_error_banner(ctx: &mut PaintCtx, message: &str, viewport: Rect) {
+fn paint_error_banner(app: &App, ctx: &mut PaintCtx, message: &str, viewport: Rect) {
     let width = viewport.width().min(720.0) - 32.0;
     let area = Rect::from_xywh(
         viewport.center().x - width / 2.0,
@@ -693,7 +703,7 @@ fn paint_error_banner(ctx: &mut PaintCtx, message: &str, viewport: Rect) {
         width,
         52.0,
     );
-    Banner::new(tr("Something went wrong"))
+    Banner::new(app.tr("Something went wrong"))
         .kind(libluna_widgets::BannerKind::Error)
         .description(message)
         .paint(ctx, area);
@@ -715,11 +725,11 @@ fn paint_footer(
         colors.border,
     );
     let mode = if app.live.live {
-        tr("live image")
+        app.tr("live image")
     } else {
-        tr("installed system")
+        app.tr("installed system")
     };
-    let label = tr_args(
+    let label = app.tr_args(
         "Luna {version} · {mode}",
         &[("version", &app.version), ("mode", &mode)],
     );
@@ -753,14 +763,14 @@ fn paint_footer(
         );
     }
 
-    let mut check = CheckButton::new(tr("Don't show again at login"));
+    let mut check = CheckButton::new(app.tr("Don't show again at login"));
     check.set_checked(app.dont_show_again.checked());
     check.set_hovered(app.dont_show_again_hovered);
     check.set_focused(app.focus.is_focused(autostart_index));
     check.paint(ctx, autostart);
 
     // Podpowiedź o Esc — tylko jeśli nie nachodzi na wersję systemu.
-    let hint = tr("Press Esc to close");
+    let hint = app.tr("Press Esc to close");
     let hint_w = ctx.measure(&hint, caption.size, weight::NORMAL);
     let hint_right = autostart.x() - theme.spacing.lg;
     if hint_right - hint_w > area.x() + PAD + label_w + theme.spacing.lg {
@@ -840,7 +850,7 @@ pub fn handle_events(
     events: &[Event],
     size: Size,
     theme: &Theme,
-    text: &TextEngine,
+    text: &dyn TextLayout,
 ) {
     let lay = layout(app, size, theme, text);
     app.scroll.configure(lay.viewport, lay.content_height);
@@ -917,11 +927,10 @@ fn handle_click(app: &mut App, lay: &Layout, theme: &Theme, point: Point) {
     }
 }
 
-fn hit_action(lay: &Layout, point: Point) -> Option<Action> {
+fn hit_action(lay: &Layout, point: Point) -> Option<usize> {
     lay.actions
         .iter()
-        .find(|(_, rect)| rect.contains(point))
-        .map(|(action, _)| *action)
+        .position(|(_, rect)| rect.contains(point))
 }
 
 fn handle_key(app: &mut App, lay: &Layout, key: &KeyEvent) {
@@ -1002,6 +1011,7 @@ mod tests {
     use super::*;
     use crate::live::LiveEnvironment;
     use crate::news::Notes;
+    use libluna_render::TextEngine;
 
     fn app(live: bool) -> App {
         let notes = Notes::parse("## 0.0.8 — 2026-11-05\n- Nowość\n");

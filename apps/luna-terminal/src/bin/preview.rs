@@ -7,6 +7,7 @@ use std::error::Error;
 use std::time::{Duration, Instant};
 
 use libluna_core::{Color, Size, Theme};
+use libluna_i18n::LunaI18n;
 use libluna_render::{Scene, SoftwareRenderer, TextEngine};
 use luna_terminal::app::EggState;
 use luna_terminal::prefs::Prefs;
@@ -40,6 +41,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let text = TextEngine::mono();
     let size = Size::new(W as f64, H as f64);
     let prefs = Prefs::default();
+    let i18n = luna_terminal::i18n::new("pl");
     let tabs = vec!["luna".to_owned(), "testy".to_owned(), "htop".to_owned()];
     let lay = ui::layout(size, &theme, &text, FONT, tabs.len());
 
@@ -65,6 +67,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         font_size: FONT,
         prefs: &prefs,
         egg: None,
+        i18n: &i18n,
         search: None,
     };
 
@@ -78,7 +81,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     println!("saved docs/images/luna-terminal.png ({W}x{H})");
 
     // Ten sam kadr z otwartym oknem Ustawień (dokumentacja kolorystyki).
-    ui::paint_settings(&mut scene, &theme, &text, size, &prefs, None);
+    ui::paint_settings(&mut scene, &theme, &text, size, &prefs, None, &i18n);
     renderer.draw(&scene, 1.0, Color::from_rgba8(0x10, 0x12, 0x18, 0xff));
     let png = renderer.encode_png().ok_or("failed to encode PNG")?;
     std::fs::write("docs/images/luna-terminal-settings.png", png)?;
@@ -117,6 +120,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         font_size: FONT,
         prefs: &prefs,
         egg: Some(&egg),
+        i18n: &i18n,
         search: None,
     };
     let mut scene = Scene::new();

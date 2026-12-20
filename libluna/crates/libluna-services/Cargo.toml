@@ -1,0 +1,11 @@
+[package]
+name = "libluna-services"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+description = "Usługi systemowe Luny i libLuny: konta, drukarki, zaufane programy, nazwa systemu."
+
+[dependencies]
+libluna-core.workspace = true

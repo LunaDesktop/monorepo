@@ -12,17 +12,19 @@
 //! Bezpieczeństwo: narzędzia widzą wyłącznie pliki wewnątrz katalogu projektu,
 //! a zapis do pliku otwartego z niezapisanymi zmianami jest odrzucany.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
+use std::rc::Rc;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::Instant;
 
 use libluna_core::style::weight;
 use libluna_core::{ButtonState, Color, Event, KeyEvent, Point, PointerButton, Rect, Size, Theme};
-use libluna_i18n::tr;
-use libluna_render::TextEngine;
+use libluna_i18n::LunaI18n;
+use libluna_render::TextLayout;
 use libluna_widgets::{
-    clipboard_command, Button, ButtonVariant, Entry, PaintCtx, TextClipboardCommand,
+    clipboard_command, Button, ButtonVariant, Entry, PaintCtx, Surface, TextClipboardCommand,
 };
 
 use crate::app::App;
@@ -84,6 +86,7 @@ enum ChatEvent {
 
 /// Stan panelu czatu.
 pub struct Chat {
+    i18n: Rc<RefCell<LunaI18n>>,
     pub visible: bool,
     pub focused: bool,
     pub input: Entry,
@@ -131,10 +134,15 @@ impl Default for Chat {
 
 impl Chat {
     pub fn new(visible: bool) -> Self {
-        let mut input = Entry::new(tr("Ask about the project…"));
+        Self::with_i18n(visible, Rc::new(RefCell::new(crate::i18n::new("en"))))
+    }
+
+    pub fn with_i18n(visible: bool, i18n: Rc<RefCell<LunaI18n>>) -> Self {
+        let mut input = Entry::new(i18n.borrow().tr("Ask about the project…").to_owned());
         input.set_focused(false);
         input.set_blinking(true);
         Self {
+            i18n,
             visible,
             focused: false,
             input,
@@ -252,7 +260,7 @@ pub fn open_model_picker(app: &mut App) {
         app.chat.models_error = None;
         app.chat.models_sig = signature;
     }
-    let mut query = Entry::new(tr("Search…"));
+    let mut query = Entry::new(app.tr("Search…"));
     query.set_focused(true);
     query.set_blinking(true);
     app.chat.picker = Some(Picker {
@@ -289,7 +297,7 @@ fn apply_model(app: &mut App, model: &str) {
     match plugin.save_values(&values) {
         Ok(()) => {
             app.chat.models_error = None;
-            app.chat.status = Some(format!("{}: {}", tr("Model"), model));
+            app.chat.status = Some(format!("{}: {}", app.tr("Model"), model));
         }
         Err(error) => app.chat.models_error = Some(error),
     }
@@ -299,7 +307,7 @@ fn apply_model(app: &mut App, model: &str) {
 /// Włącza/wyłącza panel. Gdy nie ma wtyczki czatu, otwiera menedżer wtyczek.
 pub fn toggle(app: &mut App) {
     if !available(app) {
-        app.plugin_ui.status = Some(tr("Install a plugin that declares `chat = true`"));
+        app.plugin_ui.status = Some(app.tr("Install a plugin that declares `chat = true`"));
         app.open_plugins();
         return;
     }
@@ -335,7 +343,8 @@ pub fn send(app: &mut App) {
         return;
     }
     let Some(index) = plugin_index(app) else {
-        app.chat.push(Role::Note, tr("No AI plugin is installed."));
+        app.chat
+            .push(Role::Note, app.tr("No AI plugin is installed."));
         return;
     };
     let Some(plugin) = app.plugins.plugins.get(index).cloned() else {
@@ -357,7 +366,7 @@ pub fn send(app: &mut App) {
             Role::Note,
             format!(
                 "{}: {}",
-                tr("This plugin needs a key: open Plugins → Settings"),
+                app.tr("This plugin needs a key: open Plugins → Settings"),
                 setting.label
             ),
         );
@@ -367,7 +376,7 @@ pub fn send(app: &mut App) {
     app.chat.input.clear();
     app.chat.caret_anchor = Instant::now();
     app.chat.push(Role::User, text.clone());
-    app.chat.status = Some(tr("The plugin is working…"));
+    app.chat.status = Some(app.tr("The plugin is working…"));
     app.chat.busy = true;
 
     let turn = Turn {
@@ -380,11 +389,12 @@ pub fn send(app: &mut App) {
         open: open_documents(app),
         messages: app.chat.messages.clone(),
     };
+    let i18n = app.chat.i18n.borrow().clone();
     let (sender, receiver) = mpsc::channel();
     std::thread::spawn(move || {
         let mut turn = turn;
         turn.inline = inline_files(&turn.root, turn.active.as_ref());
-        run_turn(turn, sender);
+        run_turn(turn, sender, i18n);
     });
     app.chat.job = Some(receiver);
 }
@@ -405,7 +415,7 @@ pub fn poll(app: &mut App) {
             Err(TryRecvError::Empty) => app.chat.models_job = Some(job),
             Err(TryRecvError::Disconnected) => {
                 app.chat.models_loading = false;
-                app.chat.models_error = Some(tr("Models ended without a result"));
+                app.chat.models_error = Some(app.tr("Models ended without a result"));
             }
         }
     }
@@ -428,7 +438,7 @@ pub fn poll(app: &mut App) {
                 app.workspace.refresh();
                 app.status = Some(format!(
                     "{}: {}",
-                    tr("Files updated by the assistant"),
+                    app.tr("Files updated by the assistant"),
                     written.len()
                 ));
             }
@@ -443,7 +453,7 @@ pub fn poll(app: &mut App) {
             app.chat.busy = false;
             app.chat.status = None;
             app.chat
-                .push(Role::Note, tr("The plugin stopped without a result."));
+                .push(Role::Note, app.tr("The plugin stopped without a result."));
         }
     }
 }
@@ -525,7 +535,7 @@ impl Turn {
 }
 
 /// Odpytuje wtyczkę krok po kroku, wykonując narzędzia, aż dostanie odpowiedź.
-fn run_turn(turn: Turn, sender: mpsc::Sender<ChatEvent>) {
+fn run_turn(turn: Turn, sender: mpsc::Sender<ChatEvent>, i18n: LunaI18n) {
     let mut history = turn.messages.clone();
     let mut written: Vec<PathBuf> = Vec::new();
     for step in 0..MAX_STEPS {
@@ -542,7 +552,7 @@ fn run_turn(turn: Turn, sender: mpsc::Sender<ChatEvent>) {
         let parsed = Reply::parse(&reply);
         if parsed.tool_calls.is_empty() {
             let text = if parsed.text.trim().is_empty() {
-                tr("The model did not return an answer.")
+                i18n.tr("The model did not return an answer.").to_owned()
             } else {
                 parsed.text
             };
@@ -579,7 +589,7 @@ fn run_turn(turn: Turn, sender: mpsc::Sender<ChatEvent>) {
                 text: format!(
                     "{}\n\n{}",
                     parsed.text,
-                    tr("The agent reached the step limit — ask it to continue.")
+                    i18n.tr("The agent reached the step limit — ask it to continue.")
                 ),
                 written,
             });
@@ -1090,7 +1100,7 @@ pub fn paint(app: &mut App, ctx: &mut PaintCtx, lay: &Layout) {
         colors.border,
     );
 
-    let title = plugin_name(app).unwrap_or_else(|| tr("AI Assistant"));
+    let title = plugin_name(app).unwrap_or_else(|| app.tr("AI Assistant"));
     ctx.label_left(
         lay.chat_header.x(),
         lay.chat_header.center().y,
@@ -1111,7 +1121,7 @@ pub fn paint(app: &mut App, ctx: &mut PaintCtx, lay: &Layout) {
     app.chat.hover_model = pointer.is_some_and(|p| lay.chat_model.contains(p));
     app.chat.hover_send = pointer.is_some_and(|p| lay.chat_send.contains(p));
 
-    let mut clear = Button::new(tr("Clear"));
+    let mut clear = Button::new(app.tr("Clear"));
     clear.set_hovered(app.chat.hover_clear);
     clear.paint(ctx, lay.chat_clear);
     // Zębatka — ustawienia wtyczki bez wychodzenia z czatu.
@@ -1130,7 +1140,7 @@ pub fn paint(app: &mut App, ctx: &mut PaintCtx, lay: &Layout) {
     close.paint(ctx, lay.chat_close);
 
     // Selektor modelu (jak w czacie Zed/VS Code) — pełna szerokość pod nagłówkiem.
-    let model = current_model(app).unwrap_or_else(|| tr("Default model"));
+    let model = current_model(app).unwrap_or_else(|| app.tr("Default model"));
     let model_rect = lay.chat_model;
     ctx.scene.fill_rounded_rect(
         model_rect,
@@ -1143,7 +1153,7 @@ pub fn paint(app: &mut App, ctx: &mut PaintCtx, lay: &Layout) {
     );
     ctx.scene
         .stroke_rounded_rect(model_rect, theme.radius.small, 1.0, colors.border);
-    let label = format!("{}: {}", tr("Model"), model);
+    let label = format!("{}: {}", app.tr("Model"), model);
     ctx.label_left(
         model_rect.x() + 10.0,
         model_rect.center().y,
@@ -1182,7 +1192,7 @@ pub fn paint(app: &mut App, ctx: &mut PaintCtx, lay: &Layout) {
     let mut input = app.chat.input.clone();
     input.set_focused(app.chat.focused);
     input.paint(ctx, lay.chat_input);
-    let mut send = Button::new(tr("Send")).variant(ButtonVariant::Suggested);
+    let mut send = Button::new(app.tr("Send")).variant(ButtonVariant::Suggested);
     send.set_hovered(app.chat.hover_send && !app.chat.busy);
     send.paint(ctx, lay.chat_send);
 
@@ -1209,9 +1219,9 @@ pub fn paint(app: &mut App, ctx: &mut PaintCtx, lay: &Layout) {
         );
     } else if app.chat.messages.is_empty() {
         let hint = if available(app) {
-            tr("Ask the assistant about the project.")
+            app.tr("Ask the assistant about the project.")
         } else {
-            tr("Install an AI plugin (Plugins…) to chat about the project.")
+            app.tr("Install an AI plugin (Plugins…) to chat about the project.")
         };
         let lines = wrap(
             ctx,
@@ -1251,13 +1261,13 @@ fn paint_messages(app: &mut App, ctx: &mut PaintCtx, lay: &Layout) {
     let mut total = 0.0;
     for message in &app.chat.messages {
         let (label, color) = match message.role {
-            Role::User => (tr("You"), colors.accent),
+            Role::User => (app.tr("You"), colors.accent),
             Role::Assistant => (
-                plugin_name(app).unwrap_or_else(|| tr("Assistant")),
+                plugin_name(app).unwrap_or_else(|| app.tr("Assistant")),
                 colors.text,
             ),
-            Role::Tool => (tr("Tool"), colors.dim_text),
-            Role::Note => (tr("Editor"), colors.warning),
+            Role::Tool => (app.tr("Tool"), colors.dim_text),
+            Role::Note => (app.tr("Editor"), colors.warning),
         };
         let lines = wrap(ctx, &message.text, width, body);
         let height = caption * LINE_GAP + lines.len() as f64 * line_h + 8.0;
@@ -1408,10 +1418,7 @@ fn paint_picker(app: &mut App, ctx: &mut PaintCtx, lay: &Layout) {
         return;
     };
     let card = picker_rect(lay);
-    ctx.scene
-        .fill_rounded_rect(card, theme.radius.medium, colors.card_bg);
-    ctx.scene
-        .stroke_rounded_rect(card, theme.radius.medium, 1.0, colors.border);
+    Surface::card().paint(ctx, card);
 
     let search = picker_search(card);
     let mut query = picker.query.clone();
@@ -1426,7 +1433,7 @@ fn paint_picker(app: &mut App, ctx: &mut PaintCtx, lay: &Layout) {
         ctx.label_left(
             list.x() + 8.0,
             list.y() + 18.0,
-            &tr("Loading models…"),
+            &app.tr("Loading models…"),
             theme.typography.caption.size,
             weight::NORMAL,
             colors.dim_text,
@@ -1452,7 +1459,7 @@ fn paint_picker(app: &mut App, ctx: &mut PaintCtx, lay: &Layout) {
         ctx.label_left(
             list.x() + 8.0,
             list.y() + 18.0,
-            &tr("No models available"),
+            &app.tr("No models available"),
             theme.typography.caption.size,
             weight::NORMAL,
             colors.dim_text,
@@ -1640,7 +1647,7 @@ pub fn handle_events(
     event: &Event,
     lay: &Layout,
     theme: &Theme,
-    _text: &TextEngine,
+    _text: &dyn TextLayout,
 ) -> bool {
     if !app.chat.visible || !available(app) {
         return false;
@@ -1971,7 +1978,7 @@ esac
             }],
         };
         let (sender, receiver) = mpsc::channel();
-        run_turn(turn, sender);
+        run_turn(turn, sender, crate::i18n::new("en"));
         let mut reply = None;
         while let Ok(event) = receiver.recv() {
             if let ChatEvent::Reply { text, written } = event {

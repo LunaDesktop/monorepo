@@ -1,16 +1,16 @@
-//! `InfoBar` — pasek informacyjny (odpowiednik GTK4 `GtkInfoBar`).
+//! `InfoBar` — information bar (counterpart of GTK4 `GtkInfoBar`).
 //!
-//! W odróżnieniu od libadwaitowej karty [`Banner`](crate::Banner), `InfoBar` ma cztery
-//! rodzaje (info/pytanie/ostrzeżenie/błąd), opcjonalny przycisk zamknięcia oraz dowolną
-//! liczbę przycisków akcji — jak w GTK4.
+//! Unlike the libadwaita [`Banner`](crate::Banner) card, `InfoBar` has four
+//! types (info/question/warning/error), an optional close button, and any
+//! number of action buttons — like in GTK4.
 
 use libluna_core::style::weight;
 use libluna_core::{Color, Insets, Point, Rect, Theme};
-use libluna_render::TextEngine;
+use libluna_render::TextLayout;
 
 use crate::ctx::PaintCtx;
 
-/// Rodzaj paska (kolor ikony i paska po lewej).
+/// Bar type (color of the icon and left bar).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum InfoBarKind {
     #[default]
@@ -20,7 +20,7 @@ pub enum InfoBarKind {
     Error,
 }
 
-/// Pasek informacyjny.
+/// Information bar.
 #[derive(Debug, Clone, Default)]
 pub struct InfoBar {
     kind: InfoBarKind,
@@ -29,7 +29,7 @@ pub struct InfoBar {
     show_close: bool,
 }
 
-/// Rozmieszczenie elementów paska.
+/// Layout of the bar's elements.
 #[derive(Debug, Clone, PartialEq)]
 pub struct InfoBarRects {
     pub icon: Rect,
@@ -63,7 +63,7 @@ impl InfoBar {
         self
     }
 
-    /// Kolor rodzaju.
+    /// Type color.
     pub fn color(&self, theme: &Theme) -> Color {
         match self.kind {
             InfoBarKind::Info => theme.colors.accent,
@@ -73,7 +73,7 @@ impl InfoBar {
         }
     }
 
-    /// Symbol rodzaju rysowany fontem interfejsu.
+    /// Type symbol drawn with the interface font.
     pub fn glyph(&self) -> &'static str {
         match self.kind {
             InfoBarKind::Info => "●",
@@ -87,7 +87,7 @@ impl InfoBar {
         theme.metrics.banner.min_height
     }
 
-    pub fn rects(&self, area: Rect, theme: &Theme, text: &TextEngine) -> InfoBarRects {
+    pub fn rects(&self, area: Rect, theme: &Theme, text: &dyn TextLayout) -> InfoBarRects {
         let m = theme.metrics.banner;
         let body = theme.typography.body.size;
         let inner = area.deflate(Insets::splat(m.pad));
@@ -135,12 +135,12 @@ impl InfoBar {
         }
     }
 
-    /// Indeks akcji pod punktem `p`.
+    /// Index of the action at point `p`.
     pub fn action_at(
         &self,
         area: Rect,
         theme: &Theme,
-        text: &TextEngine,
+        text: &dyn TextLayout,
         p: Point,
     ) -> Option<usize> {
         self.rects(area, theme, text)
@@ -149,8 +149,8 @@ impl InfoBar {
             .position(|r| r.contains(p))
     }
 
-    /// Czy kliknięto przycisk zamknięcia.
-    pub fn close_at(&self, area: Rect, theme: &Theme, text: &TextEngine, p: Point) -> bool {
+    /// Whether the close button was clicked.
+    pub fn close_at(&self, area: Rect, theme: &Theme, text: &dyn TextLayout, p: Point) -> bool {
         self.rects(area, theme, text)
             .close
             .map(|r| r.contains(p))

@@ -1,14 +1,14 @@
-//! `ColumnView` — tabela z kolumnami i wierszami (GTK4).
+//! `ColumnView` — table with columns and rows (GTK4).
 //!
-//! Widget immediate: trzyma definicje kolumn, liczbę wierszy i wybór. Rysuje nagłówek
-//! i siatkę; **treść komórek** rysuje aplikacja w prostokątach z [`ColumnView::cell_rect`].
+//! Immediate widget: it holds column definitions, row count and selection. It draws the header
+//! and grid; the application draws **cell content** in rectangles from [`ColumnView::cell_rect`].
 
 use libluna_core::style::weight;
 use libluna_core::{Point, Rect, Theme};
 
 use crate::ctx::PaintCtx;
 
-/// Definicja kolumny: tytuł i waga szerokości (udziały normalizowane do szerokości tabeli).
+/// Column definition: title and width weight (shares normalized to the table width).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Column {
     pub title: String,
@@ -23,14 +23,14 @@ impl Column {
         }
     }
 
-    /// Ustawia wagę szerokości kolumny.
+/// Sets the column width weight.
     pub fn weight(mut self, weight: f64) -> Self {
         self.weight = weight.max(0.0);
         self
     }
 }
 
-/// Tabela (widok kolumnowy).
+/// Table (column view).
 #[derive(Debug, Clone, Default)]
 pub struct ColumnView {
     columns: Vec<Column>,
@@ -84,7 +84,7 @@ impl ColumnView {
         theme.typography.body.line_height + theme.spacing.md
     }
 
-    /// Granice kolumn (współrzędna `x` i szerokość) rozłożone wg wag.
+/// Column boundaries (`x` coordinate and width) laid out by weights.
     fn spans(&self, rect: Rect) -> Vec<(f64, f64)> {
         let total: f64 = self.columns.iter().map(|c| c.weight).sum();
         if total <= 0.0 || self.columns.is_empty() {
@@ -102,7 +102,7 @@ impl ColumnView {
             .collect()
     }
 
-    /// Prostokąty nagłówków kolumn.
+/// Column header rectangles.
     pub fn header_cells(&self, rect: Rect, theme: &Theme) -> Vec<Rect> {
         let h = self.header_height(theme);
         self.spans(rect)
@@ -111,7 +111,7 @@ impl ColumnView {
             .collect()
     }
 
-    /// Obszar wierszy (pod nagłówkiem).
+/// Rows area (below the header).
     pub fn rows_rect(&self, rect: Rect, theme: &Theme) -> Rect {
         let h = self.header_height(theme);
         Rect::from_xywh(
@@ -122,14 +122,14 @@ impl ColumnView {
         )
     }
 
-    /// Prostokąt wiersza `index`.
+/// Rectangle of row `index`.
     pub fn row_rect(&self, rect: Rect, theme: &Theme, index: usize) -> Rect {
         let area = self.rows_rect(rect, theme);
         let rh = self.row_height(theme);
         Rect::from_xywh(area.x(), area.y() + index as f64 * rh, area.width(), rh)
     }
 
-    /// Prostokąt komórki `(row, col)`.
+/// Rectangle of cell `(row, col)`.
     pub fn cell_rect(&self, rect: Rect, theme: &Theme, row: usize, col: usize) -> Rect {
         let r = self.row_rect(rect, theme, row);
         match self.spans(rect).get(col) {
@@ -138,7 +138,7 @@ impl ColumnView {
         }
     }
 
-    /// Indeks wiersza pod punktem `p` (tylko w obszarze wierszy).
+/// Index of the row under point `p` (only in the rows area).
     pub fn row_at(&self, rect: Rect, theme: &Theme, p: Point) -> Option<usize> {
         let area = self.rows_rect(rect, theme);
         if !area.contains(p) {
@@ -156,7 +156,7 @@ impl ColumnView {
         }
     }
 
-    /// Rysuje nagłówek (tło, tytuły, separator dolny i pionowe) oraz zaznaczony wiersz.
+/// Draws the header (background, titles, bottom and vertical separators) and the selected row.
     pub fn paint(&self, ctx: &mut PaintCtx, rect: Rect) {
         let theme = *ctx.theme;
         let header = self.header_cells(rect, &theme);

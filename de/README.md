@@ -276,13 +276,10 @@ sudo ./scripts/install.sh --prefix /usr                        # instalacja syst
 ```
 
 Pliki sesji: `de/session/luna-session` (launcher) i `de/session/selene.desktop`
-(`share/wayland-sessions`). Domyślnie działa ścieżka **CPU** — stabilna: X11, układ
-monitorów i brak migotania. Obok instalowana jest sesja **„Luna (eksperymentalna
-GPU)”**: `de/session/luna-session-gpu` ustawia `LUNA_GPU=1` + `selene-gpu.desktop`.
-Selene ogłasza wtedy `zwp_linux_dmabuf_v1` i komponuje bufory klientów sprzętowo,
-ale ścieżka GPU nie jest jeszcze dopracowana na NVIDII (sterownik odrzuca
-zero-copy, a układ monitorów wymaga sprawdzenia) — dlatego jest opcją, nie
-domyślnym wyborem.
+(`share/wayland-sessions`). W menu logowania jest jedna sesja **„Luna”**: domyślnie
+`LUNA_GPU=1`, więc Selene ogłasza `zwp_linux_dmabuf_v1` i komponuje bufory klientów
+sprzętowo. Gdy EGL/dmabuf jest niedostępny lub sterownik odrzuci bufor, kompozytor
+automatycznie spada do ścieżki CPU. Do diagnostyki można wyłączyć GPU: `LUNA_GPU=0 luna-session`.
 Ikona sesji (`Icon=luna`) to `assets/branding/luna.svg` — instalator kładzie
 go w `share/icons/hicolor/scalable/apps` oraz rasteryzuje (rsvg-convert) do PNG w rozmiarach
 16–256 i `share/pixmaps`, więc greeter pokaże go nawet bez obsługi SVG.

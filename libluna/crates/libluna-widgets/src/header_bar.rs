@@ -1,8 +1,8 @@
-//! `HeaderBar` — pasek tytułu okna (CSD): tło, tytuł, kontrolki okna i obszar na treść.
+//! `HeaderBar` — window title bar (CSD): background, title, window controls and a content area.
 //!
-//! Widget immediate: liczy rozkład ([`HeaderBar::controls_layout`]), rysuje
-//! ([`HeaderBar::paint`]) i podpowiada trafienia ([`HeaderBar::control_at`]). Aplikacja
-//! wypełnia zwrócony `content` własnymi widgetami (np. przełącznik paska bocznego, menu).
+//! Immediate widget: computes layout ([`HeaderBar::controls_layout`]), draws
+//! ([`HeaderBar::paint`]) and reports hits ([`HeaderBar::control_at`]). The application
+//! fills the returned `content` with its own widgets (e.g. sidebar toggle, menu).
 
 use libluna_core::style::weight;
 use libluna_core::{Color, DecorationsStyle, Insets, Point, Rect, Theme};
@@ -10,7 +10,7 @@ use libluna_core::{Color, DecorationsStyle, Insets, Point, Rect, Theme};
 use crate::ctx::PaintCtx;
 use crate::icon;
 
-/// Kontrolka okna.
+/// Window control.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WindowControl {
     Minimize,
@@ -18,7 +18,7 @@ pub enum WindowControl {
     Close,
 }
 
-/// Po której stronie rysować kontrolki okna.
+/// Which side to draw the window controls on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ControlsSide {
     Left,
@@ -27,7 +27,7 @@ pub enum ControlsSide {
     None,
 }
 
-/// Wyrównanie tytułu.
+/// Title alignment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum TitleAlign {
     #[default]
@@ -35,30 +35,30 @@ pub enum TitleAlign {
     Start,
 }
 
-/// Rozkład paska: prostokąty kontrolek i wolny obszar na treść.
+/// Bar layout: control rectangles and free area for content.
 #[derive(Debug, Clone, Copy)]
 pub struct ControlsLayout {
     pub minimize: Option<Rect>,
     pub maximize: Option<Rect>,
     pub close: Option<Rect>,
-    /// Wolny obszar (między krawędzią a kontrolkami) na własne widgety aplikacji.
+    /// Free area (between the edge and the controls) for the application's own widgets.
     pub content: Rect,
 }
 
-/// Kolory przycisków w stylu „Colorful” (spójne z ramką SSD Selene).
+/// “Colorful” style button colors (consistent with the Selene SSD frame).
 const COLOR_MIN: Color = Color::rgba(0.93, 0.71, 0.28, 1.0);
 const COLOR_MAX: Color = Color::rgba(0.48, 0.64, 0.97, 1.0);
 const COLOR_CLOSE: Color = Color::rgba(0.85, 0.36, 0.42, 1.0);
 
-/// Pasek tytułu (HeaderBar).
+/// Title bar (HeaderBar).
 #[derive(Debug, Clone, Default)]
 pub struct HeaderBar {
     title: Option<String>,
     title_align: TitleAlign,
     controls: ControlsSide,
-    /// Opcjonalne barwy dobrane do okna: `(tło, tekst/ikony)`.
+    /// Optional colors matched to the window: `(background, text/icons)`.
     tint: Option<(Color, Color)>,
-    /// Wymuszony wygląd przycisków (np. kompozytor rysujący SSD).
+    /// Forced button appearance (e.g. a compositor drawing SSD).
     decorations: Option<DecorationsStyle>,
 }
 
@@ -73,7 +73,7 @@ impl HeaderBar {
         }
     }
 
-    /// Nadpisuje barwy paska (np. kolorem dobranym do treści okna).
+    /// Overrides the bar colors (e.g. with a color matched to window content).
     pub fn tinted(mut self, bg: Color, fg: Color) -> Self {
         self.tint = Some((bg, fg));
         self
@@ -94,19 +94,19 @@ impl HeaderBar {
         self
     }
 
-    /// Wymusza wygląd przycisków (np. gdy kompozytor rysuje SSD i sam wybrał styl).
-    /// Bez tego `paint` bierze preferencję z `window.conf` i styl z motywu.
+    /// Forces the button appearance (e.g. when the compositor draws SSD and chose the style itself).
+    /// Without this, `paint` takes the preference from `window.conf` and the style from the theme.
     pub fn decorations(mut self, style: DecorationsStyle) -> Self {
         self.decorations = Some(style);
         self
     }
 
-    /// Wysokość paska (z tokenów motywu — component metrics).
+    /// Bar height (from theme tokens — component metrics).
     pub fn height(&self, theme: &Theme) -> f64 {
         theme.metrics.headerbar.height
     }
 
-    /// Rozkłada kontrolki i wolny obszar w prostokącie paska.
+    /// Lays out controls and the free area in the bar rectangle.
     pub fn controls_layout(&self, rect: Rect, theme: &Theme) -> ControlsLayout {
         let metrics = theme.metrics.headerbar;
         let pad = theme.spacing.sm;
@@ -160,7 +160,7 @@ impl HeaderBar {
         }
     }
 
-    /// Która kontrolka okna jest pod punktem `p` (albo `None`).
+    /// Which window control is under point `p` (or `None`).
     pub fn control_at(&self, rect: Rect, theme: &Theme, p: Point) -> Option<WindowControl> {
         let layout = self.controls_layout(rect, theme);
         for (control, hit) in [
@@ -175,7 +175,7 @@ impl HeaderBar {
         None
     }
 
-    /// Rysuje tło, tytuł i kontrolki okna. `hovered` podświetla wskazaną kontrolkę.
+    /// Draws the background, title and window controls. `hovered` highlights the indicated control.
     pub fn paint(&self, ctx: &mut PaintCtx, rect: Rect, hovered: Option<WindowControl>) {
         let theme = *ctx.theme;
         let colors = theme.colors;

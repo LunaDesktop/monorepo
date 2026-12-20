@@ -9,7 +9,7 @@
 # Nie instaluje niczego systemowo, więc działa też bez roota (`--user`).
 
 pkgname: luna-package
-pkgver: '0.0.9'
+pkgver: '0.1.0'
 pkgrel: '1'
 pkgdesc: 'Uniwersalny launcher paczek (deb, rpm, Arch, AppImage, pag) z sandboxem bubblewrap'
 url: 'https://git.paganlinux.eu/luna.git'

@@ -1,14 +1,14 @@
-//! `Statusbar` — pasek stanu (GTK4): komunikat po lewej, informacje po prawej.
+//! `Statusbar` — status bar (GTK4): message on the left, info on the right.
 //!
-//! Widget immediate: trzyma dwa napisy (lewy komunikat i prawy opis), liczy geometrię
-//! i rysuje tło z górną krawędzią. Aplikacja wpisuje tam np. „Gotowy” i liczbę elementów.
+//! Immediate widget: holds two strings (left message and right description), computes geometry
+//! and draws a background with a top edge. The application puts e.g. "Ready" and the item count there.
 
 use libluna_core::style::weight;
 use libluna_core::{Rect, Theme};
 
 use crate::ctx::PaintCtx;
 
-/// Pasek stanu.
+/// Status bar.
 #[derive(Debug, Clone, Default)]
 pub struct Statusbar {
     message: String,
@@ -40,7 +40,7 @@ impl Statusbar {
         theme.typography.caption.line_height + theme.spacing.xs * 2.0
     }
 
-    /// Prostokąty: `[lewy komunikat, prawy opis]` wewnątrz `rect`.
+    /// Rects: `[left message, right description]` inside `rect`.
     pub fn parts(&self, rect: Rect, theme: &Theme) -> [Rect; 2] {
         let pad = theme.spacing.md;
         let h = rect.height();

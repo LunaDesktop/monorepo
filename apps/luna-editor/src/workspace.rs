@@ -4,8 +4,12 @@
 //! katalogu, rozwinięciu folderu albo zapisie pliku. Limit wpisów chroni UI
 //! przed ogromnymi repozytoriami.
 
+use std::cell::RefCell;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+use libluna_i18n::LunaI18n;
 
 use crate::syntax::Language;
 
@@ -57,6 +61,7 @@ impl Preview {
 /// Stan panelu workspace.
 #[derive(Debug, Clone)]
 pub struct Workspace {
+    i18n: Rc<RefCell<LunaI18n>>,
     pub visible: bool,
     pub root: PathBuf,
     pub expanded: HashSet<PathBuf>,
@@ -72,7 +77,12 @@ pub struct Workspace {
 
 impl Workspace {
     pub fn new(root: PathBuf) -> Self {
+        Self::with_i18n(root, Rc::new(RefCell::new(crate::i18n::new("en"))))
+    }
+
+    pub fn with_i18n(root: PathBuf, i18n: Rc<RefCell<LunaI18n>>) -> Self {
         let mut workspace = Self {
+            i18n,
             visible: true,
             root: root.clone(),
             expanded: HashSet::new(),
@@ -186,7 +196,8 @@ impl Workspace {
 
     /// Zaznacza plik i buduje podgląd.
     pub fn select(&mut self, path: PathBuf) {
-        self.preview = Some(preview_of(&path));
+        let preview = preview_of(&path, &self.i18n.borrow());
+        self.preview = Some(preview);
         self.selected = Some(path);
     }
 
@@ -241,7 +252,8 @@ impl Workspace {
         self.rebuild();
         if let Some(selected) = self.selected.clone() {
             if selected.exists() {
-                self.preview = Some(preview_of(&selected));
+                let preview = preview_of(&selected, &self.i18n.borrow());
+                self.preview = Some(preview);
             } else {
                 self.selected = None;
                 self.preview = None;
@@ -259,7 +271,7 @@ impl Workspace {
     }
 }
 
-fn preview_of(path: &Path) -> Preview {
+fn preview_of(path: &Path, i18n: &LunaI18n) -> Preview {
     let name = path
         .file_name()
         .and_then(|name| name.to_str())
@@ -292,7 +304,7 @@ fn preview_of(path: &Path) -> Preview {
             language,
             size,
             lines: Vec::new(),
-            error: Some(libluna_i18n::tr("File is too large to preview")),
+            error: Some(i18n.tr("File is too large to preview").to_owned()),
         };
     }
     let bytes = match std::fs::read(path) {
@@ -317,7 +329,7 @@ fn preview_of(path: &Path) -> Preview {
             language,
             size,
             lines: Vec::new(),
-            error: Some(libluna_i18n::tr("Binary file")),
+            error: Some(i18n.tr("Binary file").to_owned()),
         };
     }
     let text = String::from_utf8_lossy(&bytes);

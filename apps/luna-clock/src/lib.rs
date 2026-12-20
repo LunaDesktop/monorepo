@@ -9,6 +9,7 @@ pub use libluna_core::holidays;
 pub mod prefs;
 pub mod remind;
 pub mod store;
+pub mod subs;
 pub mod time;
 pub mod ui;
 
@@ -18,3 +19,5 @@ use std::error::Error;
 pub fn run_clock() -> Result<(), Box<dyn Error>> {
     app::run()
 }
+
+pub mod i18n;

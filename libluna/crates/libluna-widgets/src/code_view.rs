@@ -1,15 +1,17 @@
-//! `CodeView` — wielolinijkowy edytor tekstu z podświetlaniem składni.
+//! `CodeView` — multiline text editor with syntax highlighting.
 //!
-//! Uzupełnia [`TextView`](crate::TextView) o to, czego potrzebuje edytor kodu:
-//! kolorowane fragmenty ([`Span`]), gutter z numerami linii, podświetlenie
-//! bieżącej linii, przewijanie w obu osiach oraz trafianie kursorem w tekst.
+//! It extends [`TextView`](crate::TextView) with what a code editor needs:
+//! colored fragments ([`Span`]), a gutter with line numbers, highlighting of
+//! the current line, scrolling in both axes, and cursor hit-testing in text.
 //!
-//! Widget jest „immediate”: trzyma stan (tekst, kursor, zaznaczenie, spany),
-//! a aplikacja woła `paint` i metody edycyjne. Sam nie zna żadnego języka —
-//! podświetlanie dostarcza aplikacja (np. `luna-editor`).
+//! The widget is “immediate”: it holds state (text, cursor, selection, spans),
+//! and the application calls `paint` and editing methods. It does not know any language —
+//! highlighting is supplied by the application (e.g. `luna-editor`).
 
 use libluna_core::style::weight;
 use libluna_core::{Color, Point, Rect, Theme};
+use libluna_render::TextLayout;
+#[cfg(test)]
 use libluna_render::TextEngine;
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -20,10 +22,10 @@ use crate::display::Orientation;
 use crate::scrollbar::Scrollbar;
 use crate::word::{self, WordMode};
 
-/// Pełny cykl migania kursora (pół na widoczny, pół na ukryty).
+/// Full cursor blink cycle (half visible, half hidden).
 const BLINK_CYCLE: Duration = Duration::from_millis(1200);
 
-/// Rodzaj fragmentu tekstu do pokolorowania.
+/// Kind of text fragment to color.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TokenKind {
     Plain,
@@ -38,7 +40,7 @@ pub enum TokenKind {
     Variable,
 }
 
-/// Zakres bajtowy w tekście i jego rodzaj.
+/// Byte range in the text and its kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Span {
     pub start: usize,
@@ -52,7 +54,7 @@ impl Span {
     }
 }
 
-/// Kolor tokenu dla motywu.
+/// Token color for the theme.
 pub fn token_color(kind: TokenKind, theme: &Theme) -> Color {
     match kind {
         TokenKind::Plain => theme.colors.text,
@@ -68,13 +70,13 @@ pub fn token_color(kind: TokenKind, theme: &Theme) -> Color {
     }
 }
 
-/// Pole tekstowe edytora kodu.
+/// Code editor text field.
 #[derive(Debug, Clone)]
 pub struct CodeView {
     text: String,
     cursor: usize,
     anchor: Option<usize>,
-    /// Lewy górny narożnik zaznaczenia prostokątnego (linia, kolumna grafu).
+    /// Top-left corner of a rectangular selection (line, grapheme column).
     ///
     /// Top-left corner of a rectangular (column) selection: (line, grapheme column).
     rect_anchor: Option<(usize, usize)>,
@@ -82,15 +84,15 @@ pub struct CodeView {
     spans: Vec<Span>,
     vertical: Scrollbar,
     horizontal: Scrollbar,
-    /// Szerokość tabulatora w kolumnach.
+    /// Tab width in columns.
     tab_width: usize,
-    /// Początki linii (bajty); zawsze zawiera 0.
+    /// Line starts (bytes); always contains 0.
     starts: Vec<usize>,
-    /// Najdłuższa linia w znakach (do zakresu przewijania poziomego).
+    /// Longest line in characters (for horizontal scroll range).
     max_chars: usize,
-    /// Początek bieżącej fazy migania kursora.
+    /// Start of the current cursor blink phase.
     blink_anchor: Instant,
-    /// Stan z poprzedniej klatki — zmiana tekstu/kursora/fokusu resetuje miganie.
+    /// State from the previous frame — a text/cursor/focus change resets blinking.
     last_cursor: usize,
     last_text_len: usize,
     last_focused: bool,
@@ -118,15 +120,15 @@ impl Default for CodeView {
     }
 }
 
-/// Geometria wnętrza pola dla danego prostokąta i motywu.
+/// Geometry of the field interior for a given rectangle and theme.
 #[derive(Debug, Clone, Copy)]
 pub struct CodeMetrics {
-    /// Obszar tekstu (bez guttera i pasków przewijania).
+    /// Text area (without gutter and scrollbars).
     pub text_area: Rect,
-    /// Kolumna numerów linii.
+    /// Line number column.
     pub gutter: Rect,
     pub line_height: f64,
-    /// Szerokość znaku monospace.
+    /// Monospace character width.
     pub char_width: f64,
 }
 
@@ -177,8 +179,8 @@ impl CodeView {
         self.rect_anchor = None;
     }
 
-    /// Zaznaczenie jako `(start, end)` w kolejności tekstu. Dla prostokąta zwraca
-    /// prostokąt otaczający (do zwijania kursora przy ruchu).
+    /// Selection as `(start, end)` in text order. For a rectangle it returns
+    /// the bounding rectangle (to collapse the cursor when moving).
     ///
     /// Selection as `(start, end)`. A rectangle yields its bounding box so arrow
     /// keys can collapse it.
@@ -200,8 +202,8 @@ impl CodeView {
         self.selection().is_some()
     }
 
-    /// Zaznaczenie prostokątne: `(pierwsza linia, lewa kolumna, ostatnia linia, prawa kolumna)`.
-    /// `None`, gdy brak albo szerokość zero.
+    /// Rectangular selection: `(first line, left column, last line, right column)`.
+    /// `None` when absent or width is zero.
     ///
     /// Rectangular selection: `(first line, left column, last line, right column)`.
     pub fn rect_selection(&self) -> Option<(usize, usize, usize, usize)> {
@@ -213,7 +215,7 @@ impl CodeView {
         (left < right).then_some((first, left, last, right))
     }
 
-    /// Ustawia lewy górny narożnik prostokąta (Alt+klik).
+    /// Sets the rectangle's top-left corner (Alt+click).
     ///
     /// Sets the rectangle's anchor corner (Alt+click).
     pub fn set_rect_anchor(&mut self, index: usize) {
@@ -224,7 +226,7 @@ impl CodeView {
         self.rect_anchor = Some((line, column));
     }
 
-    /// Przesuwa przeciwny narożnik prostokąta (Alt+przeciąganie).
+    /// Moves the opposite corner of the rectangle (Alt+drag).
     ///
     /// Moves the opposite rectangle corner (Alt+drag).
     pub fn extend_rect_to(&mut self, index: usize) {
@@ -253,7 +255,7 @@ impl CodeView {
         self.selection().map(|(start, end)| &self.text[start..end])
     }
 
-    /// Zaznaczony tekst do schowka — dla prostokąta linie łączone `\n`.
+    /// Selected text for the clipboard — for a rectangle, lines are joined with `\n`.
     ///
     /// Selected text for the clipboard; a rectangle joins its line slices with `\n`.
     pub fn selection_text(&self) -> Option<String> {
@@ -270,7 +272,7 @@ impl CodeView {
         )
     }
 
-    /// Zakresy bajtowe zaznaczenia — jeden dla zwykłego, wiele dla prostokąta.
+    /// Byte ranges of the selection — one for a normal selection, several for a rectangle.
     ///
     /// Byte ranges of the selection: one for a normal selection, several for a rectangle.
     fn selection_ranges(&self) -> Vec<(usize, usize)> {
@@ -292,9 +294,9 @@ impl CodeView {
         }
     }
 
-    /// Usuwa prostokąt albo zamienia go na `insert` jako **jedną** zmianę
-    /// otaczającego regionu — dzięki temu undo pozostaje jednym krokiem.
-    /// Zwraca `(start, usunięte, wstawione)` do zapisu undo.
+    /// Deletes the rectangle or replaces it with `insert` as **one** change
+    /// to the surrounding region — thanks to this, undo remains one step.
+    /// Returns `(start, removed, inserted)` for the undo record.
     ///
     /// Deletes the rectangle or replaces it with `insert` as a single edit over the
     /// bounding region, so undo stays one step. Returns `(start, removed, inserted)`.
@@ -345,7 +347,7 @@ impl CodeView {
         self.tab_width
     }
 
-    /// Ustawia spany podświetlania (sortuje, przycina do tekstu i usuwa nakładanie).
+    /// Sets highlighting spans (sorts, trims to text and removes overlap).
     pub fn set_spans(&mut self, spans: Vec<Span>) {
         let mut spans: Vec<Span> = spans
             .into_iter()
@@ -375,12 +377,12 @@ impl CodeView {
         &self.spans
     }
 
-    /// Liczba linii (tekst kończący się `\n` ma dodatkową, pustą linię).
+    /// Number of lines (text ending with `\n` has an extra, empty line).
     pub fn line_count(&self) -> usize {
         self.starts.len()
     }
 
-    /// `(linia, kolumna)` 1-based do paska statusu.
+    /// 1-based `(line, column)` for the status bar.
     pub fn line_col(&self) -> (usize, usize) {
         let line = self.cursor_line();
         let start = self.starts[line];
@@ -392,7 +394,7 @@ impl CodeView {
         self.starts.get(line).copied().unwrap_or(self.text.len())
     }
 
-    /// Koniec linii bez znaku `\n`.
+    /// End of the line without the `\n` character.
     pub fn line_end(&self, line: usize) -> usize {
         match self.starts.get(line + 1) {
             Some(&next) => next.saturating_sub(1),
@@ -411,7 +413,7 @@ impl CodeView {
         self.rect_anchor = None;
     }
 
-    /// Zamienia zakres na nowy tekst (jedna operacja — podstawa undo/redo).
+    /// Replaces the range with new text (one operation — the basis of undo/redo).
     pub fn replace_range(&mut self, start: usize, end: usize, insert: &str) {
         let start = clamp_boundary(&self.text, start.min(end));
         let end = clamp_boundary(&self.text, start.max(end));
@@ -512,7 +514,7 @@ impl CodeView {
         self.move_to(position, select);
     }
 
-    /// Ruch o token w lewo (Ctrl+←), z `shift` rozciąga zaznaczenie.
+    /// Token-wise move left (Ctrl+←), with `shift` it extends the selection.
     ///
     /// Token-wise move left (Ctrl+←); `shift` extends the selection.
     pub fn move_word_left(&mut self, select: bool) {
@@ -526,7 +528,7 @@ impl CodeView {
         self.move_to(position, select);
     }
 
-    /// Ruch o token w prawo (Ctrl+→).
+    /// Token-wise move right (Ctrl+→).
     pub fn move_word_right(&mut self, select: bool) {
         if !select {
             if let Some((_, end)) = self.selection() {
@@ -538,7 +540,7 @@ impl CodeView {
         self.move_to(position, select);
     }
 
-    /// Usuwa token przed kursorem (Ctrl+Backspace).
+    /// Deletes the token before the cursor (Ctrl+Backspace).
     pub fn delete_word_backward(&mut self) {
         if self.rect_selection().is_some() {
             self.replace_rect("");
@@ -554,7 +556,7 @@ impl CodeView {
         }
     }
 
-    /// Usuwa token za kursorem (Ctrl+Delete).
+    /// Deletes the token after the cursor (Ctrl+Delete).
     pub fn delete_word_forward(&mut self) {
         if self.rect_selection().is_some() {
             self.replace_rect("");
@@ -570,7 +572,7 @@ impl CodeView {
         }
     }
 
-    /// Zaznacza token pod indeksem bajtowym (dwuklik).
+    /// Selects the token at the byte index (double click).
     ///
     /// Selects the token at `index` (double click).
     pub fn select_word_at(&mut self, index: usize) -> bool {
@@ -584,12 +586,12 @@ impl CodeView {
         }
     }
 
-    /// Start tokenu poprzedzającego kursor (podstawa Ctrl+Backspace).
+    /// Start of the token preceding the cursor (basis for Ctrl+Backspace).
     pub fn word_start_before_cursor(&self) -> usize {
         word::prev_word_boundary(&self.text, self.cursor, WordMode::Token)
     }
 
-    /// Koniec tokenu za kursorem (podstawa Ctrl+Delete).
+    /// End of the token after the cursor (basis for Ctrl+Delete).
     pub fn word_end_after_cursor(&self) -> usize {
         word::next_word_boundary(&self.text, self.cursor, WordMode::Token)
     }
@@ -647,7 +649,7 @@ impl CodeView {
         self.move_to(self.text.len(), select);
     }
 
-    /// Indeks bajtowy początku bieżącej linii.
+    /// Byte index of the start of the current line.
     pub fn cursor_line(&self) -> usize {
         match self.starts.binary_search(&self.cursor) {
             Ok(line) => line,
@@ -655,7 +657,7 @@ impl CodeView {
         }
     }
 
-    /// Numer linii (0-based) zawierającej dany indeks bajtowy.
+    /// 0-based line number containing the given byte index.
     ///
     /// 0-based line number containing `index`.
     pub fn line_of(&self, index: usize) -> usize {
@@ -673,7 +675,7 @@ impl CodeView {
 
     // ── Geometria i przewijanie ─────────────────────────────────────────────
 
-    pub fn metrics(&self, rect: Rect, theme: &Theme, text: &TextEngine) -> CodeMetrics {
+    pub fn metrics(&self, rect: Rect, theme: &Theme, text: &dyn TextLayout) -> CodeMetrics {
         let pad = theme.spacing.sm;
         let line_height = theme.typography.body.line_height;
         let size = theme.typography.body.size;
@@ -714,7 +716,7 @@ impl CodeView {
         (width, height)
     }
 
-    fn update_bounds(&mut self, rect: Rect, theme: &Theme, text: &TextEngine) -> CodeMetrics {
+    fn update_bounds(&mut self, rect: Rect, theme: &Theme, text: &dyn TextLayout) -> CodeMetrics {
         let metrics = self.metrics(rect, theme, text);
         let (width, height) = self.content_size(theme, &metrics);
         self.vertical.adjustment_mut().set_bounds(
@@ -742,8 +744,8 @@ impl CodeView {
         self.vertical.adjustment_mut().set_value(offset);
     }
 
-    /// Przewija o `dx`/`dy` pikseli (rolka, Shift+rolka).
-    pub fn scroll(&mut self, dx: f64, dy: f64, rect: Rect, theme: &Theme, text: &TextEngine) {
+    /// Scrolls by `dx`/`dy` pixels (wheel, Shift+wheel).
+    pub fn scroll(&mut self, dx: f64, dy: f64, rect: Rect, theme: &Theme, text: &dyn TextLayout) {
         self.update_bounds(rect, theme, text);
         if dx != 0.0 {
             self.horizontal.on_scroll(dx, rect);
@@ -753,8 +755,8 @@ impl CodeView {
         }
     }
 
-    /// Przewija tak, żeby kursor był widoczny (po edycji lub ruchu).
-    pub fn ensure_cursor_visible(&mut self, rect: Rect, theme: &Theme, text: &TextEngine) {
+    /// Scrolls so that the cursor is visible (after editing or moving).
+    pub fn ensure_cursor_visible(&mut self, rect: Rect, theme: &Theme, text: &dyn TextLayout) {
         let metrics = self.update_bounds(rect, theme, text);
         let line = self.cursor_line();
         let top = line as f64 * metrics.line_height;
@@ -781,7 +783,7 @@ impl CodeView {
         }
     }
 
-    /// Ustawia podświetlenie pasków, gdy kursor jest nad nimi.
+    /// Sets scrollbar highlighting when the cursor is over them.
     pub fn set_scroll_hover(&mut self, rect: Rect, theme: &Theme, point: Option<Point>) {
         let point = point.unwrap_or(Point::new(-1.0, -1.0));
         self.vertical
@@ -790,7 +792,7 @@ impl CodeView {
             .set_hovered(self.horizontal.thumb_at(rect, theme, point));
     }
 
-    /// Rozpoczyna przeciąganie paska; `true`, gdy klik trafił w pasek.
+    /// Starts dragging a scrollbar; `true` when the click hit a scrollbar.
     pub fn begin_scroll_drag(&mut self, rect: Rect, theme: &Theme, point: Point) -> bool {
         if self.vertical.begin_drag(point, rect, theme) {
             return true;
@@ -812,8 +814,8 @@ impl CodeView {
         self.vertical.is_dragging() || self.horizontal.is_dragging()
     }
 
-    /// Indeks bajtowy pod punktem (klik myszą).
-    pub fn index_at(&self, rect: Rect, theme: &Theme, text: &TextEngine, point: Point) -> usize {
+    /// Byte index under the point (mouse click).
+    pub fn index_at(&self, rect: Rect, theme: &Theme, text: &dyn TextLayout, point: Point) -> usize {
         let metrics = self.metrics(rect, theme, text);
         if point.y < metrics.text_area.y() {
             return 0;
@@ -845,8 +847,8 @@ impl CodeView {
         end
     }
 
-    /// Linia pod punktem (0-based) — przydatne do kliknięcia w gutter.
-    pub fn line_at(&self, rect: Rect, theme: &Theme, text: &TextEngine, point: Point) -> usize {
+    /// Line under the point (0-based) — useful for clicking in the gutter.
+    pub fn line_at(&self, rect: Rect, theme: &Theme, text: &dyn TextLayout, point: Point) -> usize {
         let metrics = self.metrics(rect, theme, text);
         let line = (((point.y - metrics.text_area.y()) + self.vertical_offset())
             / metrics.line_height)
@@ -864,10 +866,9 @@ impl CodeView {
         let body = theme.typography.body;
         let caption = theme.typography.caption;
 
-        // Płaska, zaokrąglona powierzchnia — bez ramki, żeby panel nie wyglądał
-        // jak uniesiona karta. Zaokrąglenie zostaje, spójne z resztą libLuny.
-        ctx.scene
-            .fill_rounded_rect(rect, theme.radius.medium, colors.view_bg);
+        // Płaska powierzchnia edytora — bez ramki i zaokrągleń, jak w nowoczesnych
+        // edytorach kodu; obszar tekstu łączy się z paskiem zakładek.
+        ctx.scene.fill_rect(rect, colors.view_bg);
 
         ctx.scene
             .fill_rect(metrics.gutter, colors.shade.scale_alpha(0.35));
@@ -1131,7 +1132,7 @@ impl CodeView {
         );
     }
 
-    /// Czy kursor ma być widoczny w danej chwili (faza migania).
+    /// Whether the cursor should be visible at a given moment (blink phase).
     fn blink_visible_at(&self, now: Instant) -> bool {
         let cycle = BLINK_CYCLE.as_millis();
         now.duration_since(self.blink_anchor).as_millis() % cycle < cycle / 2
@@ -1161,12 +1162,12 @@ impl CodeView {
     }
 }
 
-/// Zamienia tabulatory na spacje (do pomiaru i rysowania).
+/// Replaces tabs with spaces (for measuring and drawing).
 fn expand_tabs(text: &str, tab_width: usize) -> String {
     expand_tabs_from(text, 0, tab_width)
 }
 
-/// Jak [`expand_tabs`], ale liczy kolumny od `start_column` (kolejne fragmenty linii).
+/// Like [`expand_tabs`], but counts columns from `start_column` (successive line fragments).
 fn expand_tabs_from(text: &str, start_column: usize, tab_width: usize) -> String {
     let tab_width = tab_width.max(1);
     let mut out = String::with_capacity(text.len());

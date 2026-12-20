@@ -13,7 +13,7 @@ widgety / aplikacje
         │  Renderer::draw(scene, scale, background)
         ▼
 ┌───────────────────────┐
-│  SoftwareRenderer     │  ← CPU: tiny-skia + fontdue, bufor RGBA8888
+│  SoftwareRenderer     │  ← CPU: tiny-skia + FreeType/fontdue, bufor RGBA8888
 │  (backend CPU)        │     gotowy do wl_shm
 └───────────────────────┘
 ┌───────────────────────┐
@@ -28,10 +28,14 @@ widgety / aplikacje
 Kontrakt backendu to `libluna_render::Renderer` (`renderer.rs`):
 
 - `name()`, `resize()`, `width()`, `height()`,
-- `draw(&Scene, scale, background)`,
+- `draw(&Scene, scale, background)` / `draw_damage(...)`,
 - `data() -> &[u8]` (RGBA8888),
 - `encode_png()`,
-- `text_engine()`.
+- `text_layout() -> &dyn TextLayout`.
+
+Kontrakt nie wymienia `TextEngine`; rasteryzacja glifów (FreeType z hintingiem przez
+`dlopen`, fallback `fontdue`) i atlas GPU są prywatnymi szczegółami backendu
+(`libluna-render/src/glyph.rs`, `gpu.rs`).
 
 `libluna-platform` trzyma `Box<dyn Renderer>`, więc podmiana backendu nie wymaga
 zmian w widgetach ani aplikacjach. Backend GPU (`GpuRenderer`, `LUNA_GPU=1`)
@@ -134,6 +138,30 @@ Present (2 ms) i `wait_flip` (4 ms) zostają bez zmian.
 Dodatkowo: PNG 1920×1080 ≈ **13,6 ms**, 2,2 MiB; `VmHWM` procesu benchmarku
 ≈ **52 MiB** (fonty, cache glifów, bufor 1920×1080).
 
+### Kolejna tura optymalizacji (po stabilizacji motywów)
+
+Pomiary `render_bench --iters 8 --width 1920 1080`, CPU, release:
+
+| Scena | Przed (ms) | Po (ms) |
+|---|---:|---:|
+| `rects` | 5,0 | **2,3** |
+| `rounded` | 29,1 | **20,8** |
+| `text` | 21,7 | **2,0** |
+| `clip` | 7,6 | **4,9** |
+| `icons` | 8,2 | **8,1** |
+| `mixed` | 39,7 | **27,1** |
+
+- tekst: `ShapeCache` 256 → 2048 wpisów, glify w `Arc` (brak kopiowania
+  bitmapy co klatkę), blend glifów całkowitoliczbowy + zawężony prostokąt
+  rysowania,
+- zaokrąglone kształty: analityczne wypełnianie spanami + SDF tylko na
+  krawędziach/narożnikach (`fast_rounded_fill`), obrys SDF tylko w pasie
+  obwódki z 1-D pokryciem prostych boków (`fast_rounded_stroke`),
+- jednolite kolory: LUT `div255` dla stałego alpha i pomijanie kanału alfa
+  na nieprzezroczystym tle (`fast_solid_rect`, `fill_full_row`).
+
+Szczegółowy raport z audytu: [`docs/performance-report.md`](performance-report.md).
+
 Wnioski:
 
 - **`FillRect` przez `Pixmap::fill_rect`** (bez budowania `Path`) dało `rects`
@@ -187,8 +215,13 @@ Dlatego kolejność to **damage → mniej komend → ewentualnie GPU**.
 - [x] **Culling i brak clipu na krawędziach** — okna poza monitorem nie budują maski
       (≈2 ms/szt. na klatkę), a okno na całą szerokość wyjścia nie dostaje
       zaokrąglonego clipu (narożniki i tak leżą na krawędzi ekranu).
+- [x] **Analityczne zaokrąglone kształty** — wypełnienie spanami + SDF na
+      krawędziach (`fast_rounded_fill`) i obrys z 1-D pokryciem prostych boków
+      (`fast_rounded_stroke`): `rounded` 29,1 → 20,8 ms, `clip` 7,6 → 4,9 ms.
+- [x] **Szybki tekst** — `ShapeCache` 2048 wpisów, glify w `Arc`, blend
+      całkowitoliczbowy z zawężonym prostokątem: `text` 21,7 → **2,0 ms**.
 - [ ] **Cache rastrowy kształtów** (np. 9-slice dla kart/przycisków) — to dopiero
-      zaatakuje dominujący koszt rasteryzacji zaokrągleń.
+      zaatakuje dominujący koszt rasteryzacji unikalnych zaokrągleń.
 - [ ] **Cache masek clipu** — maska pełnego bufora budowana jest co klatkę dla
       każdego przyciętego okna (~1–2 ms); bounded mask + własne blity mogą to usunąć.
 - [x] **Sonda GPU** (`examples/gpu_probe`): EGL surfaceless + GLES2, pomiar

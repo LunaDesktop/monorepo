@@ -1,15 +1,15 @@
-//! `SearchEntry` — pole wyszukiwania (lupka, tekst, kursor, „×” czyszczenia).
+//! `SearchEntry` — search field (magnifier, text, cursor, clear “×”).
 //!
-//! Cienka nakładka na [`Entry`]: pole tekstowe z ikoną lupy i przyciskiem czyszczenia.
-//! Cała logika edycji żyje w [`Entry`]; tutaj delegujemy, zachowując dawny interfejs.
+//! A thin wrapper around [`Entry`]: a text field with a magnifier icon and a clear button.
+//! All editing logic lives in [`Entry`]; here we delegate, preserving the old interface.
 
 use libluna_core::{Point, Rect, Theme};
-use libluna_render::TextEngine;
+use libluna_render::TextLayout;
 
 use crate::ctx::PaintCtx;
 use crate::entry::{Entry, EntryIcon};
 
-/// Pole wyszukiwania.
+/// Search field.
 #[derive(Debug, Clone, Default)]
 pub struct SearchEntry {
     entry: Entry,
@@ -24,19 +24,19 @@ impl SearchEntry {
         }
     }
 
-    /// Zapamiętuje wciśnięcie w polu wyszukiwania.
+    /// Records a press in the search field.
     ///
-    /// Klik nadal ustawia kursor; dopiero ruch powyżej progu przesuwa okno.
+    /// A click still sets the cursor; only movement above the threshold moves the window.
     pub fn begin_drag(&mut self, origin: Point) {
         self.entry.begin_drag(origin);
     }
 
-    /// Zwraca `true`, gdy gest należy potraktować jako przeciąganie okna.
+    /// Returns `true` when the gesture should be treated as a window drag.
     pub fn take_window_drag(&mut self, position: Point, threshold: f64) -> bool {
         self.entry.take_window_drag(position, threshold)
     }
 
-    /// Anuluje kandydata na przeciąganie.
+    /// Cancels the drag candidate.
     pub fn cancel_drag(&mut self) {
         self.entry.cancel_drag();
     }
@@ -73,12 +73,12 @@ impl SearchEntry {
         self.entry.set_hover_clear(hovered);
     }
 
-    /// Ustawia kursor na podstawie kliknięcia w pole wyszukiwania.
+    /// Sets the cursor based on a click in the search field.
     pub fn place_cursor(
         &mut self,
         rect: Rect,
         theme: &Theme,
-        text: &TextEngine,
+        text: &dyn TextLayout,
         p: Point,
         extend: bool,
     ) -> bool {
@@ -137,7 +137,7 @@ impl SearchEntry {
         self.entry.clear_at(rect, theme, p)
     }
 
-    /// Zakres zaznaczenia `(start, end)` w bajtach (albo `None`).
+    /// Selection range `(start, end)` in bytes (or `None`).
     pub fn selection(&self) -> Option<(usize, usize)> {
         self.entry.selection()
     }
@@ -162,17 +162,17 @@ impl SearchEntry {
         self.entry.clear_selection();
     }
 
-    /// Zwraca zaznaczenie do schowka aplikacji.
+    /// Returns the selection to the application clipboard.
     pub fn copy(&self) -> Option<String> {
         self.entry.copy()
     }
 
-    /// Wycina zaznaczenie.
+    /// Cuts the selection.
     pub fn cut(&mut self) -> Option<String> {
         self.entry.cut()
     }
 
-    /// Wkleja tekst (zastępuje zaznaczenie).
+    /// Pastes text (replaces the selection).
     pub fn paste(&mut self, s: &str) {
         self.entry.paste(s);
     }

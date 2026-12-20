@@ -8,6 +8,8 @@
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::mpsc::{channel, Receiver, Sender};
 
+use libluna_i18n::LunaI18n;
+
 use crate::backends::{self, OpKind, WorkerSettings};
 use crate::config::RepoConfig;
 use crate::model::{BackendKind, RawPackage};
@@ -383,6 +385,19 @@ impl JobRunner {
             rx,
             settings: WorkerSettings::new(privilege),
         }
+    }
+
+    pub fn with_i18n(privilege: crate::config::Privilege, i18n: &LunaI18n) -> Self {
+        let (tx, rx) = channel();
+        Self {
+            tx,
+            rx,
+            settings: WorkerSettings::with_i18n(privilege, i18n),
+        }
+    }
+
+    pub fn set_i18n(&mut self, i18n: &LunaI18n) {
+        self.settings.set_i18n(i18n);
     }
 
     pub fn spawn(&self, job: Job) {

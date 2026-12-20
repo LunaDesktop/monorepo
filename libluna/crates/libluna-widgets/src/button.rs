@@ -1,31 +1,33 @@
-//! `Button` — przycisk z etykietą (warianty: domyślny, płaski, sugerowany, destrukcyjny).
+//! `Button` — button with a label (variants: default, flat, suggested, destructive).
 //!
-//! Widget immediate: trzyma wygląd (etykieta, wariant, stan), a aplikacja wywołuje
-//! [`Button::paint`] i [`Button::click_at`].
+//! Immediate widget: holds the appearance (label, variant, state), and the application calls
+//! [`Button::paint`] and [`Button::click_at`].
 
 use libluna_core::style::{weight, ColorScheme};
 use libluna_core::{Color, Point, Rect, Theme};
+use libluna_render::TextLayout;
+#[cfg(test)]
 use libluna_render::TextEngine;
 
 use crate::ctx::PaintCtx;
 use crate::focus::paint_focus_ring;
 use crate::icon;
 
-/// Wariant wizualny przycisku.
+/// Visual variant of the button.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ButtonVariant {
-    /// Tło „shade” (jak przyciski w HeaderBarze).
+    /// "shade" background (like buttons in a HeaderBar).
     #[default]
     Default,
-    /// Bez tła; tło pojawia się przy najechaniu/wciśnięciu.
+    /// No background; background appears on hover/press.
     Flat,
-    /// Sugerowana akcja (akcent).
+    /// Suggested action (accent).
     Suggested,
-    /// Akcja destrukcyjna (kolor błędu).
+    /// Destructive action (error color).
     Destructive,
 }
 
-/// Przycisk z etykietą.
+/// Button with a label.
 #[derive(Debug, Clone)]
 pub struct Button {
     label: String,
@@ -55,7 +57,7 @@ impl Button {
         self
     }
 
-    /// Dodaje na końcu wskaźnik rozwijania (chevron) — przyciski menu.
+    /// Adds a dropdown indicator (chevron) at the end — menu buttons.
     pub fn dropdown(mut self, dropdown: bool) -> Self {
         self.dropdown = dropdown;
         self
@@ -74,7 +76,7 @@ impl Button {
         self.pressed = pressed;
     }
 
-    /// Pierścień fokusu (nawigacja `Tab`).
+    /// Focus ring (`Tab` navigation).
     pub fn set_focused(&mut self, focused: bool) {
         self.focused = focused;
     }
@@ -91,8 +93,8 @@ impl Button {
         self.enabled
     }
 
-    /// Szerokość dopasowana do etykiety.
-    pub fn width(&self, text: &TextEngine, theme: &Theme) -> f64 {
+    /// Width fitted to the label.
+    pub fn width(&self, text: &dyn TextLayout, theme: &Theme) -> f64 {
         let m = theme.metrics.button;
         let body = theme.typography.body.size;
         let mut w = m.pad_x * 2.0 + text.measure(&self.label, body, weight::NORMAL).width;
@@ -110,7 +112,7 @@ impl Button {
         rect.contains(p)
     }
 
-    /// Zwraca `true`, jeśli klik trafił w aktywny przycisk.
+    /// Returns `true` if the click hit an active button.
     pub fn click_at(&self, rect: Rect, p: Point) -> bool {
         self.enabled && rect.contains(p)
     }
@@ -120,11 +122,14 @@ impl Button {
         let colors = theme.colors;
         // Spójnie z polami tekstowymi i menu — miękkie, zaokrąglone kontrolki.
         let radius = theme.radius.medium;
-        let strong = self.pressed || self.hovered;
+        let strong = self.enabled && (self.pressed || self.hovered);
         // Warianty kolorowe też muszą reagować na kursor — w przeciwnym razie
         // główne akcje (Zainstaluj/Otwórz) wyglądają martwo pod myszą.
+        // Wyłączone kontrolki są wyraźnie wyblakłe, a nie tylko bez kliknięcia.
         let tinted = |base: Color| {
-            if self.pressed {
+            if !self.enabled {
+                base.scale_alpha(0.35)
+            } else if self.pressed {
                 base.lerp(Color::BLACK, 0.10)
             } else if self.hovered {
                 base.lerp(Color::WHITE, 0.12)
@@ -143,10 +148,20 @@ impl Button {
                     .fill_rounded_rect(rect, radius, tinted(colors.error));
             }
             ButtonVariant::Default => {
-                ctx.scene
-                    .fill_rounded_rect(rect, radius, shade(&colors, strong));
-                ctx.scene
-                    .stroke_rounded_rect(rect, radius, 1.0, colors.border.scale_alpha(0.6));
+                let fill = if self.enabled {
+                    shade(&colors, strong)
+                } else {
+                    colors.shade.scale_alpha(0.5)
+                };
+                ctx.scene.fill_rounded_rect(rect, radius, fill);
+                ctx.scene.stroke_rounded_rect(
+                    rect,
+                    radius,
+                    1.0,
+                    colors
+                        .border
+                        .scale_alpha(if self.enabled { 0.6 } else { 0.3 }),
+                );
             }
             ButtonVariant::Flat => {
                 if strong {
@@ -157,7 +172,13 @@ impl Button {
         }
 
         let fg = match self.variant {
-            ButtonVariant::Suggested | ButtonVariant::Destructive => colors.accent_fg,
+            ButtonVariant::Suggested | ButtonVariant::Destructive => {
+                if self.enabled {
+                    colors.accent_fg
+                } else {
+                    colors.dim_text
+                }
+            }
             _ if self.enabled => colors.text,
             _ => colors.dim_text,
         };

@@ -1,18 +1,18 @@
-//! Tekst **kształtowany**: shaping, bidi i zawijanie przez `luna-text`,
-//! rasteryzacja naszym FreeType'em (po `glyph_id`, z hintingiem).
+//! **Shaped** text: shaping, bidi and wrapping via `luna-text`,
+//! rasterization with our FreeType (by `glyph_id`, with hinting).
 //!
-//! [`crate::text::TextEngine`] rysuje znak po znaku — wystarcza dla interfejsu,
-//! ale nie dla pism złożonych: arabskiego (łączenie liter), dewanagari
-//! (przestawianie znaków), tajskiego (samogłoski przed spółgłoską) czy CJK
-//! (fallback fontu).
+//! [`crate::text::TextEngine`] draws character by character — enough for the interface,
+//! but not for complex scripts: Arabic (letter joining), Devanagari
+//! (character reordering), Thai (vowels before consonants) or CJK
+//! (font fallback).
 //!
-//! Ten moduł nie zmienia kontraktu `TextEngine`. Renderuje **cały akapit do
-//! obrazu** RGBA (premnożonego), który scena rysuje jak każdą inną teksturę —
-//! dzięki temu działa identycznie na backendzie CPU i GPU, bez nowych poleceń
-//! w grafie sceny.
+//! This module does not change the `TextEngine` contract. It renders **the whole paragraph to
+//! an image** (premultiplied RGBA), which the scene draws like any other texture —
+//! thanks to this it works identically on CPU and GPU backends, without new commands
+//! in the scene graph.
 //!
-//! Używany tam, gdzie tekst jest artystyczny i statyczny (np. scena księżycowego
-//! jajka z podziękowaniami w wielu pismach).
+//! Used where text is artistic and static (e.g. the lunar
+//! easter egg thank-you scene in many scripts).
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -24,13 +24,14 @@ use libluna_core::style::weight;
 use libluna_core::Color;
 use luna_text::{layout, FontFace, Glyph};
 
+use crate::glyph::{FtFace, GlyphRaster};
 use crate::scene::ImageData;
-use crate::text::{fc_match, FtFace, GlyphRaster, REGULAR_CANDIDATES};
+use crate::text::{fc_match, REGULAR_CANDIDATES};
 
-/// Kolejne rodziny dobierane przez fontconfig jako fallback dla pism złożonych.
+/// Additional families selected by fontconfig as fallback for complex scripts.
 ///
-/// Każda jest tylko kandydatem — `luna-text` wybiera pierwszą, która pokrywa
-/// cały przebieg (brak `.notdef`).
+/// Each is only a candidate — `luna-text` picks the first one that covers
+/// the whole run (no `.notdef`).
 const FALLBACK_FAMILIES: &[&str] = &[
     "Noto Sans",
     "Noto Sans Arabic",
@@ -44,11 +45,11 @@ const FALLBACK_FAMILIES: &[&str] = &[
     "Noto Color Emoji",
 ];
 
-/// Silnik kształtowania tekstu: łańcuchy fontów per grubość + twarze FreeType.
+/// Text shaping engine: font chains per weight + FreeType faces.
 pub struct ShapedText {
-    /// Łańcuchy fallbacków, budowane leniwie dla każdej grubości.
+    /// Fallback chains, built lazily for each weight.
     chains: RefCell<HashMap<u16, Rc<Vec<FontFace>>>>,
-    /// Otwarte twarze FreeType (klucz: ścieżka pliku).
+    /// Open FreeType faces (key: file path).
     faces: RefCell<HashMap<PathBuf, FtFace>>,
 }
 
@@ -66,7 +67,7 @@ impl ShapedText {
         }
     }
 
-    /// Łańcuch fontów dla danej grubości (budowany raz, potem z cache).
+    /// Font chain for a given weight (built once, then from cache).
     fn chain_for(&self, font_weight: u16) -> Rc<Vec<FontFace>> {
         let mut chains = self.chains.borrow_mut();
         if let Some(chain) = chains.get(&font_weight) {
@@ -77,11 +78,11 @@ impl ShapedText {
         chain
     }
 
-    /// Składa akapit wyśrodkowany w `max_width` i zwraca go jako obraz RGBA
-    /// (premnożony, gotowy dla [`crate::Scene::image`]).
+    /// Composes a paragraph centered in `max_width` and returns it as an RGBA image
+    /// (premultiplied, ready for [`crate::Scene::image`]).
     ///
-    /// Obsługuje zawijanie (także CJK, gdzie nie ma spacji), pisma RTL oraz
-    /// dobór fontu per znak. `None` = pusty tekst albo brak fontów.
+    /// Handles wrapping (including CJK, where there are no spaces), RTL scripts and
+    /// per-character font selection. `None` = empty text or no fonts.
     pub fn render_centered(
         &mut self,
         text: &str,
@@ -152,7 +153,7 @@ impl ShapedText {
         Some(Arc::new(ImageData::new(w, h, rgba).with_sparse(true)))
     }
 
-    /// Rasteryzuje glif w foncie wybranym przez shaping (indeks = `glyph.face`).
+    /// Rasterizes a glyph in the font selected by shaping (index = `glyph.face`).
     fn raster(&self, chain: &[FontFace], glyph: &Glyph, px: f32) -> Option<GlyphRaster> {
         let path = chain.get(glyph.face)?.path()?.to_path_buf();
         let mut faces = self.faces.borrow_mut();
@@ -163,7 +164,7 @@ impl ShapedText {
     }
 }
 
-/// Buduje łańcuch: `sans-serif` w danej grubości, potem fallbacki dla pism złożonych.
+/// Builds the chain: `sans-serif` at the given weight, then fallbacks for complex scripts.
 fn build_chain(font_weight: u16) -> Vec<FontFace> {
     let mut out: Vec<FontFace> = Vec::new();
 
@@ -198,7 +199,7 @@ fn build_chain(font_weight: u16) -> Vec<FontFace> {
     out
 }
 
-/// Dodaje krój, jeśli jeszcze go nie ma (te same pliki wracają z `fc-match`).
+/// Adds a typeface if it is not already present (the same files come back from `fc-match`).
 fn push_face(out: &mut Vec<FontFace>, path: PathBuf) {
     if out.iter().any(|face| face.path() == Some(path.as_path())) {
         return;
@@ -208,9 +209,9 @@ fn push_face(out: &mut Vec<FontFace>, path: PathBuf) {
     }
 }
 
-/// Ścieżka pliku wybrana przez `fc-match` dla wzorca fontconfig.
+/// File path selected by `fc-match` for the fontconfig pattern.
 
-/// Nakłada maskę krycia glifu na bufor premnożony.
+/// Applies a glyph coverage mask to a premultiplied buffer.
 fn composite_mask(
     dst: &mut [u8],
     w: i32,
@@ -248,7 +249,7 @@ fn composite_mask(
     }
 }
 
-/// Nakłada kolorowy glif (premnożone RGBA) na bufor premnożony.
+/// Applies a color glyph (premultiplied RGBA) to a premultiplied buffer.
 fn composite_rgba(
     dst: &mut [u8],
     w: i32,
@@ -287,7 +288,7 @@ fn composite_rgba(
     }
 }
 
-/// „Over” na premnożonym RGBA.
+/// "Over" on premultiplied RGBA.
 #[allow(clippy::too_many_arguments)]
 fn blend(dst: &mut [u8], w: i32, h: i32, x: i32, y: i32, sr: f32, sg: f32, sb: f32, sa: f32) {
     if x < 0 || y < 0 || x >= w || y >= h || sa <= 0.0 {

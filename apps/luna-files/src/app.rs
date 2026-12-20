@@ -1,12 +1,14 @@
 //! Stan aplikacji i pętla klatki (platforma libLuny).
 
+use std::cell::RefCell;
 use std::error::Error;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use libluna_core::{Point, Rect, ThemePreference, ThemeSettings};
-use libluna_i18n::{set_locale, tr, tr_args, Locale};
+use libluna_i18n::LunaI18n;
 use libluna_platform::{run as run_app, AppConfig, Frame};
 use libluna_render::ImageData;
 use libluna_widgets::{
@@ -17,7 +19,7 @@ use libluna_widgets::{
 use crate::model::{format_mtime, human_size, now_secs, DirView, Entry, Kind, SortKey};
 use crate::open_with::OpenWithDialog;
 use crate::ops::{Job, Ops, OpsEvent};
-use crate::places::{self, Mount, Place};
+use crate::places::{self, FormatFs, Mount, Place};
 use crate::prefs::Prefs;
 use crate::{archive, trash, ui};
 
@@ -35,7 +37,13 @@ pub struct EditState {
 
 impl EditState {
     pub fn path(path: &Path) -> Self {
-        let mut entry = TextEntry::new(tr("Path"));
+        let i18n = crate::i18n::new("en");
+        Self::path_with(path, &i18n)
+    }
+
+    /// Edycja ścieżki z podpowiedzią w instancji i18n aplikacji.
+    pub fn path_with(path: &Path, i18n: &LunaI18n) -> Self {
+        let mut entry = TextEntry::new(i18n.tr("Path").to_owned());
         entry.set_text(path.display().to_string());
         entry.set_focused(true);
         entry.select_all();
@@ -48,7 +56,13 @@ impl EditState {
     }
 
     pub fn rename(path: &Path) -> Self {
-        let mut entry = TextEntry::new(tr("Name"));
+        let i18n = crate::i18n::new("en");
+        Self::rename_with(path, &i18n)
+    }
+
+    /// Edycja nazwy z podpowiedzią w instancji i18n aplikacji.
+    pub fn rename_with(path: &Path, i18n: &LunaI18n) -> Self {
+        let mut entry = TextEntry::new(i18n.tr("Name").to_owned());
         entry.set_text(
             path.file_name()
                 .map(|n| n.to_string_lossy().into_owned())
@@ -66,7 +80,13 @@ impl EditState {
 
     /// Wzorcowa zmiana nazwy wielu plików (`%n`, `%f`, `%e`).
     pub fn batch_rename(paths: &[PathBuf]) -> Self {
-        let mut entry = TextEntry::new(tr("Pattern"));
+        let i18n = crate::i18n::new("en");
+        Self::batch_rename_with(paths, &i18n)
+    }
+
+    /// Wzorcowa zmiana nazwy wielu plików z tłumaczeniami aplikacji.
+    pub fn batch_rename_with(paths: &[PathBuf], i18n: &LunaI18n) -> Self {
+        let mut entry = TextEntry::new(i18n.tr("Pattern").to_owned());
         entry.set_text(crate::ops::suggest_pattern(paths));
         entry.set_focused(true);
         entry.select_all();
@@ -124,19 +144,21 @@ pub struct Pane {
 }
 
 impl Pane {
-    fn new(path: PathBuf) -> Self {
-        let dir = DirView::load(&path).unwrap_or_else(|_| {
-            DirView::load(places::home()).unwrap_or_else(|_| DirView::load("/").expect("/"))
+    fn new(path: PathBuf, i18n: Rc<RefCell<LunaI18n>>) -> Self {
+        let dir = DirView::load_with(&path, Rc::clone(&i18n)).unwrap_or_else(|_| {
+            DirView::load_with(places::home(), Rc::clone(&i18n))
+                .unwrap_or_else(|_| DirView::load_with("/", Rc::clone(&i18n)).expect("/"))
         });
         let mut view = ItemView::new(dir.items());
         view.set_mode(libluna_widgets::ViewMode::List);
+        let search_placeholder = i18n.borrow().tr("Search").to_owned();
         Self {
             tabs: vec![dir.path.clone()],
             tab: 0,
             back: Vec::new(),
             forward: Vec::new(),
             edit: None,
-            search: SearchEntry::new(tr("Search")),
+            search: SearchEntry::new(search_placeholder),
             search_active: false,
             preview: false,
             preview_cache: None,
@@ -190,6 +212,20 @@ pub enum SideAction {
     Mount(usize),
 }
 
+/// Rodzaj listy wyboru w Ustawieniach.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsMenuKind {
+    Theme,
+    View,
+    Language,
+}
+
+/// Otwarte menu wyboru w Ustawieniach (motyw / widok / język).
+pub struct SettingsMenu {
+    pub kind: SettingsMenuKind,
+    pub menu: Menu,
+}
+
 /// Co otworzyło menu kontekstowe.
 pub enum MenuTarget {
     Item(PathBuf, bool),
@@ -235,6 +271,8 @@ pub enum MenuCmd {
     Unmount(usize),
     Mount(usize),
     OpenDevice(usize),
+    /// Otwiera potwierdzenie formatowania urządzenia (indeks, system plików).
+    FormatDevice(usize, FormatFs),
     /// Włącza/wyłącza panel podglądu (obraz lub tekst).
     TogglePreview,
     /// Otwiera okno Ustawień.
@@ -306,6 +344,39 @@ impl Clone for Clipboard {
 }
 
 /// Dialog konfliktu nazw (blokuje operację do decyzji użytkownika).
+/// Modal potwierdzenia formatowania nośnika USB.
+pub struct FormatPrompt {
+    pub dialog: AlertDialog,
+    pub dev: String,
+    pub fs: FormatFs,
+    pub label: String,
+}
+
+impl FormatPrompt {
+    pub fn new(mount: &Mount, fs: FormatFs) -> Self {
+        let i18n = crate::i18n::new("en");
+        Self::new_with_i18n(mount, fs, &i18n)
+    }
+
+    pub fn new_with_i18n(mount: &Mount, fs: FormatFs, i18n: &LunaI18n) -> Self {
+        let label = places::sanitize_label(&mount.label, fs);
+        let body = i18n.tr_args(
+            "All data on {label} ({dev}) will be erased. Format as {fs}?",
+            &[("label", &label), ("dev", &mount.dev), ("fs", fs.name())],
+        );
+        let dialog = AlertDialog::new(i18n.tr("Format device").to_owned(), body)
+            .width(520.0)
+            .button(i18n.tr("Format").to_owned())
+            .button(i18n.tr("Cancel").to_owned());
+        Self {
+            dialog,
+            dev: mount.dev.clone(),
+            fs,
+            label,
+        }
+    }
+}
+
 pub struct ConflictPrompt {
     pub dialog: AlertDialog,
     pub src: PathBuf,
@@ -314,26 +385,33 @@ pub struct ConflictPrompt {
 
 impl ConflictPrompt {
     pub fn new(src: PathBuf, dst: PathBuf) -> Self {
+        let i18n = crate::i18n::new("en");
+        Self::new_with_i18n(src, dst, &i18n)
+    }
+
+    pub fn new_with_i18n(src: PathBuf, dst: PathBuf, i18n: &LunaI18n) -> Self {
         let name = src
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let body = tr_args(
+        let body = i18n.tr_args(
             "{name} already exists in the destination.",
             &[("name", &name)],
         );
-        let dialog = AlertDialog::new(tr("File exists"), body)
+        let dialog = AlertDialog::new(i18n.tr("File exists").to_owned(), body)
             .width(520.0)
-            .button(tr("Replace"))
-            .button(tr("Skip"))
-            .button(tr("Rename"))
-            .button(tr("Replace All"));
+            .button(i18n.tr("Replace").to_owned())
+            .button(i18n.tr("Skip").to_owned())
+            .button(i18n.tr("Rename").to_owned())
+            .button(i18n.tr("Replace All").to_owned());
         Self { dialog, src, dst }
     }
 }
 
 /// Cały stan aplikacji.
 pub struct App {
+    /// Instancja tłumaczeń należąca do aplikacji (nie do biblioteki).
+    i18n: Rc<RefCell<LunaI18n>>,
     pub panes: [Pane; 2],
     pub active: usize,
     pub split: bool,
@@ -348,6 +426,8 @@ pub struct App {
     pub conflict: Option<ConflictPrompt>,
     /// Potwierdzenie opróżnienia kosza (modal).
     pub confirm_empty: Option<AlertDialog>,
+    /// Potwierdzenie formatowania wymiennego nośnika (modal).
+    pub confirm_format: Option<FormatPrompt>,
     pub ops: Ops,
     pub op_label: Option<String>,
     pub op_progress: Option<(u64, u64)>,
@@ -390,6 +470,10 @@ pub struct App {
     pub prefs: Prefs,
     /// Okno Ustawień (modal).
     pub settings_open: bool,
+    /// Przeciąganie suwaka powiększenia w Ustawieniach.
+    pub settings_zoom_drag: bool,
+    /// Otwarte menu wyboru (motyw / widok / język) w Ustawieniach.
+    pub settings_menu: Option<SettingsMenu>,
     /// Okno „O aplikacji” (modal).
     pub about: Option<AlertDialog>,
     /// Okno „Otwórz za pomocą…” (modal).
@@ -410,15 +494,25 @@ impl App {
     }
 
     pub fn with_prefs(start: PathBuf, prefs: Prefs) -> Self {
+        Self::with_i18n(start, prefs, Rc::new(RefCell::new(crate::i18n::new("en"))))
+    }
+
+    /// Aplikacja z własną instancją i18n — to aplikacja decyduje o języku.
+    pub fn with_i18n(start: PathBuf, prefs: Prefs, i18n: Rc<RefCell<LunaI18n>>) -> Self {
         let home = places::home();
         let start = if start.is_dir() { start } else { home };
-        let mut panes = [Pane::new(start.clone()), Pane::new(start)];
+        let mut panes = [
+            Pane::new(start.clone(), Rc::clone(&i18n)),
+            Pane::new(start, Rc::clone(&i18n)),
+        ];
         for pane in &mut panes {
             pane.view.set_mode(prefs.view);
             pane.dir.set_show_hidden(prefs.show_hidden);
             pane.sync_view();
         }
+        let ops = Ops::with_i18n(i18n.borrow().clone());
         let mut app = Self {
+            i18n,
             panes,
             active: 0,
             split: false,
@@ -431,7 +525,8 @@ impl App {
             context: None,
             conflict: None,
             confirm_empty: None,
-            ops: Ops::new(),
+            confirm_format: None,
+            ops,
             op_label: None,
             op_progress: None,
             op_current: String::new(),
@@ -458,6 +553,8 @@ impl App {
             controls_hover: None,
             prefs,
             settings_open: false,
+            settings_zoom_drag: false,
+            settings_menu: None,
             about: None,
             open_with: None,
             pending_theme: None,
@@ -471,6 +568,21 @@ impl App {
         app
     }
 
+    /// Instancja tłumaczeń współdzielona z modułami UI.
+    pub fn i18n(&self) -> &Rc<RefCell<LunaI18n>> {
+        &self.i18n
+    }
+
+    /// Tłumaczy klucz w instancji i18n tej aplikacji.
+    pub fn tr(&self, key: &str) -> String {
+        self.i18n.borrow().tr(key).to_owned()
+    }
+
+    /// Tłumaczy klucz z podstawieniem `{argumentów}`.
+    pub fn tr_args(&self, key: &str, args: &[(&str, &str)]) -> String {
+        self.i18n.borrow().tr_args(key, args)
+    }
+
     /// Zapisuje bieżące preferencje (wywoływane po zmianie w Ustawieniach).
     pub fn save_prefs(&self) {
         self.prefs.save();
@@ -479,10 +591,13 @@ impl App {
     /// Ustawia język i odświeża wszystkie napisy zależne od katalogu tłumaczeń.
     pub fn set_language(&mut self, code: &str) {
         self.prefs.language = code.to_owned();
-        let locale = Locale::new(code);
-        set_locale(locale.clone());
-        // Język jest wspólny dla całego środowiska — zapisujemy go też globalnie.
-        let _ = libluna_i18n::save_preferred_locale(&locale);
+        let language = libluna_i18n::Language::new(code);
+        {
+            let mut i18n = self.i18n.borrow_mut();
+            let _ = i18n.save_language(&language);
+        }
+        let ops_i18n = self.i18n.borrow().clone();
+        self.ops.set_i18n(ops_i18n);
         self.rebuild_sidebar();
         self.status = self.status_text();
         self.save_prefs();
@@ -508,18 +623,41 @@ impl App {
         self.save_prefs();
     }
 
+    /// Ustawia powiększenie listy/siatki (70–200%).
+    pub fn set_zoom_percent(&mut self, percent: u16) {
+        let zoom = percent.clamp(crate::prefs::ZOOM_MIN, crate::prefs::ZOOM_MAX);
+        if zoom != self.prefs.zoom {
+            self.prefs.zoom = zoom;
+            self.save_prefs();
+        }
+    }
+
+    /// Zmienia powiększenie o `steps` kroków (Ctrl+kółko myszy / suwak).
+    pub fn zoom_step(&mut self, steps: i32) -> bool {
+        let delta = steps * crate::prefs::ZOOM_STEP as i32;
+        let next = (self.prefs.zoom as i32 + delta)
+            .clamp(crate::prefs::ZOOM_MIN as i32, crate::prefs::ZOOM_MAX as i32)
+            as u16;
+        if next == self.prefs.zoom {
+            return false;
+        }
+        self.prefs.zoom = next;
+        self.save_prefs();
+        let msg = format!("{}: {}%", self.tr("Zoom"), next);
+        self.show_toast(msg);
+        true
+    }
+
     /// Otwiera okno „O aplikacji”.
     pub fn show_about(&mut self) {
         let body = format!(
             "Luna Files {}\n{}\n\n© 2026 Luna Project · GPL-3.0-or-later",
             env!("CARGO_PKG_VERSION"),
-            tr("File manager for the Luna desktop.")
+            self.tr("File manager for the Luna desktop.")
         );
-        self.about = Some(
-            AlertDialog::new(tr("About Files"), body)
-                .width(500.0)
-                .button(tr("Done")),
-        );
+        let title = self.tr("About Files");
+        let done = self.tr("Done");
+        self.about = Some(AlertDialog::new(title, body).width(500.0).button(done));
     }
 
     /// Pokazuje księżycowe jajko, gdy użytkownik nazwie plik sekretnym kodem.
@@ -529,11 +667,9 @@ impl App {
     pub fn show_egg(&mut self) {
         libluna_core::egg::unlock();
         let mut body = String::new();
-        body.push_str(&tr("You found the moon egg"));
+        body.push_str(&self.tr("You found the moon egg"));
         body.push('\n');
-        body.push_str(&tr(
-            "Mokosz watches over your desktop. Five clicks well spent.",
-        ));
+        body.push_str(&self.tr("Mokosz watches over your desktop. Five clicks well spent."));
         body.push_str("\n\n");
         for entry in libluna_core::egg::THANKS.iter().take(3) {
             body.push_str(entry.language);
@@ -541,12 +677,10 @@ impl App {
             body.push_str(&libluna_core::egg::thanks_line(entry));
             body.push_str("\n\n");
         }
-        body.push_str(&tr("Type the code in the Terminal to see all languages."));
-        self.about = Some(
-            AlertDialog::new(tr("Moon egg"), body)
-                .width(560.0)
-                .button(tr("Done")),
-        );
+        body.push_str(&self.tr("Type the code in the Terminal to see all languages."));
+        let title = self.tr("Moon egg");
+        let done = self.tr("Done");
+        self.about = Some(AlertDialog::new(title, body).width(560.0).button(done));
     }
 
     /// Tworzy archiwum ZIP z podanych elementów w katalogu `dir`.
@@ -559,9 +693,9 @@ impl App {
                 .file_stem()
                 .map(|s| s.to_string_lossy().into_owned())
                 .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| tr("Archive"))
+                .unwrap_or_else(|| self.tr("Archive"))
         } else {
-            tr("Archive")
+            self.tr("Archive")
         };
         let dest = archive::unique_path(dir, &base, "zip");
         self.submit(Job::Compress { items, dest });
@@ -570,7 +704,8 @@ impl App {
     /// Wypakowuje archiwum: `here = true` → do katalogu archiwum, inaczej do podkatalogu.
     pub fn extract(&mut self, archive_path: PathBuf, here: bool) {
         if !archive::is_archive(&archive_path) {
-            self.show_toast(tr("Unsupported archive format"));
+            let msg = self.tr("Unsupported archive format");
+            self.show_toast(msg);
             return;
         }
         let Some(parent) = archive_path.parent() else {
@@ -610,7 +745,7 @@ impl App {
             eprintln!("luna-files: navigate {}", path.display());
         }
         let previous = self.panes[pane].dir.path.clone();
-        match DirView::load(&path) {
+        match DirView::load_with(&path, Rc::clone(&self.i18n)) {
             Ok(dir) => {
                 let p = &mut self.panes[pane];
                 p.dir = dir;
@@ -643,10 +778,11 @@ impl App {
     }
 
     pub fn back(&mut self) {
+        let i18n = Rc::clone(&self.i18n);
         let p = &mut self.panes[self.active];
         let Some(prev) = p.back.pop() else { return };
         p.forward.push(p.dir.path.clone());
-        if let Ok(dir) = DirView::load(&prev) {
+        if let Ok(dir) = DirView::load_with(&prev, i18n) {
             p.dir = dir;
             p.tabs[p.tab] = p.dir.path.clone();
             p.sync_view();
@@ -656,12 +792,13 @@ impl App {
     }
 
     pub fn forward(&mut self) {
+        let i18n = Rc::clone(&self.i18n);
         let p = &mut self.panes[self.active];
         let Some(next) = p.forward.pop() else {
             return;
         };
         p.back.push(p.dir.path.clone());
-        if let Ok(dir) = DirView::load(&next) {
+        if let Ok(dir) = DirView::load_with(&next, i18n) {
             p.dir = dir;
             p.tabs[p.tab] = p.dir.path.clone();
             p.sync_view();
@@ -702,7 +839,11 @@ impl App {
         // through `xdg-mime query filetype`, which needs the `file` tool; without
         // it the type is lost and associations are ignored.
         if let Some(app) = crate::open_with::default_app(path) {
-            if crate::open_with::launch(&app, path).is_ok() {
+            let launched = {
+                let i18n = self.i18n.borrow();
+                crate::open_with::launch_with_i18n(&app, path, &i18n).is_ok()
+            };
+            if launched {
                 return;
             }
             // Skojarzenie istnieje, ale nie da się go uruchomić — pokaż wybór.
@@ -721,7 +862,11 @@ impl App {
 
     /// Pokazuje okno wyboru aplikacji dla pliku.
     pub fn show_open_with(&mut self, path: PathBuf) {
-        self.open_with = Some(OpenWithDialog::load(path));
+        let dialog = {
+            let i18n = self.i18n.borrow();
+            OpenWithDialog::load_with_i18n(path, &i18n)
+        };
+        self.open_with = Some(dialog);
     }
 
     /// Otwiera terminal w bieżącym katalogu.
@@ -751,7 +896,8 @@ impl App {
             .any(|t| spawn_terminal(t, &dir_arg)),
         };
         if !spawned {
-            self.show_toast(tr("No terminal emulator found"));
+            let msg = self.tr("No terminal emulator found");
+            self.show_toast(msg);
         }
     }
 
@@ -766,10 +912,11 @@ impl App {
             return;
         }
         {
+            let i18n = Rc::clone(&self.i18n);
             let p = self.pane_mut();
             p.tabs.push(path);
             p.tab = p.tabs.len() - 1;
-            if let Ok(dir) = DirView::load(&p.tabs[p.tab]) {
+            if let Ok(dir) = DirView::load_with(&p.tabs[p.tab], i18n) {
                 p.dir = dir;
                 p.sync_view();
             }
@@ -779,6 +926,7 @@ impl App {
     }
 
     pub fn close_tab(&mut self) {
+        let i18n = Rc::clone(&self.i18n);
         let p = self.pane_mut();
         if p.tabs.len() <= 1 {
             return;
@@ -786,18 +934,19 @@ impl App {
         p.tabs.remove(p.tab);
         p.tab = p.tab.min(p.tabs.len() - 1);
         let path = p.tabs[p.tab].clone();
-        if let Ok(dir) = DirView::load(&path) {
+        if let Ok(dir) = DirView::load_with(&path, i18n) {
             p.dir = dir;
             p.sync_view();
         }
     }
 
     pub fn select_tab(&mut self, index: usize) {
+        let i18n = Rc::clone(&self.i18n);
         let p = self.pane_mut();
         if index < p.tabs.len() {
             p.tab = index;
             let path = p.tabs[index].clone();
-            if let Ok(dir) = DirView::load(&path) {
+            if let Ok(dir) = DirView::load_with(&path, i18n) {
                 p.dir = dir;
                 p.sync_view();
             }
@@ -806,7 +955,8 @@ impl App {
 
     pub fn submit(&mut self, job: Job) {
         if !self.ops.submit(job) {
-            self.show_toast(tr("Another operation is still running"));
+            let msg = self.tr("Another operation is still running");
+            self.show_toast(msg);
         }
     }
 
@@ -845,7 +995,11 @@ impl App {
                     self.op_current = current;
                 }
                 OpsEvent::Conflict { src, dst, .. } => {
-                    self.conflict = Some(ConflictPrompt::new(src, dst));
+                    let prompt = {
+                        let i18n = self.i18n.borrow();
+                        ConflictPrompt::new_with_i18n(src, dst, &i18n)
+                    };
+                    self.conflict = Some(prompt);
                 }
                 OpsEvent::Finished {
                     label,
@@ -872,7 +1026,7 @@ impl App {
                         self.select_path(&path);
                     }
                     let msg = if skipped > 0 {
-                        tr_args(
+                        self.tr_args(
                             "{label}: {n} done, {skipped} skipped",
                             &[
                                 ("label", &label),
@@ -881,7 +1035,7 @@ impl App {
                             ],
                         )
                     } else {
-                        tr_args(
+                        self.tr_args(
                             "{label}: {n} done",
                             &[("label", &label), ("n", &ok.to_string())],
                         )
@@ -917,6 +1071,23 @@ impl App {
         self.ops.cancel();
     }
 
+    /// Otwiera modal potwierdzenia formatowania nośnika (indeks w `mounts`).
+    pub fn request_format(&mut self, index: usize, fs: FormatFs) {
+        let Some(mount) = self.mounts.get(index) else {
+            return;
+        };
+        if !mount.is_formatable() {
+            let msg = self.tr("This device cannot be formatted");
+            self.show_toast(msg);
+            return;
+        }
+        let prompt = {
+            let i18n = self.i18n.borrow();
+            FormatPrompt::new_with_i18n(mount, fs, &i18n)
+        };
+        self.confirm_format = Some(prompt);
+    }
+
     pub fn refresh_devices(&mut self) {
         let mounts = places::devices();
         let changed = mounts.len() != self.mounts.len()
@@ -940,7 +1111,10 @@ impl App {
     }
 
     pub fn rebuild_sidebar(&mut self) {
-        self.places = places::places();
+        let i18n = Rc::clone(&self.i18n);
+        let places = places::places_with(&i18n.borrow());
+        self.places = places;
+        let tr = |key: &str| i18n.borrow().tr(key).to_owned();
         let home = places::home();
         let dirs = places::user_dirs();
         let place_icon = |path: &Path| -> IconName {
@@ -992,19 +1166,26 @@ impl App {
         icons.push(Some(IconName::Archive));
 
         if !self.mounts.is_empty() {
-            entries.push(NavEntry::Section(tr("Devices")));
-            mapping.push(None);
-            icons.push(None);
-            for (i, m) in self.mounts.iter().enumerate() {
+            let push_mount = |entries: &mut Vec<NavEntry>,
+                              actions: &mut Vec<SideAction>,
+                              mapping: &mut Vec<Option<usize>>,
+                              icons: &mut Vec<Option<IconName>>,
+                              i: usize,
+                              m: &Mount| {
                 let label = if m.mounted {
-                    let free = human_size(m.free);
-                    tr_args(
-                        "{name} — {free} free",
-                        &[("name", &m.label), ("free", &free)],
-                    )
+                    if m.total > 0 {
+                        let free = human_size(m.free);
+                        i18n.borrow().tr_args(
+                            "{name} — {free} free",
+                            &[("name", &m.label), ("free", &free)],
+                        )
+                    } else {
+                        m.label.clone()
+                    }
                 } else {
                     let size = human_size(m.size);
-                    tr_args("{name} — {size}", &[("name", &m.label), ("size", &size)])
+                    i18n.borrow()
+                        .tr_args("{name} — {size}", &[("name", &m.label), ("size", &size)])
                 };
                 entries.push(NavEntry::Item(label));
                 actions.push(if m.mounted {
@@ -1013,7 +1194,47 @@ impl App {
                     SideAction::Mount(i)
                 });
                 mapping.push(Some(actions.len() - 1));
-                icons.push(Some(IconName::Archive));
+                icons.push(Some(if places::is_virtual_fs(&m.fs) {
+                    IconName::Globe
+                } else {
+                    IconName::Archive
+                }));
+            };
+            let devices: Vec<usize> = (0..self.mounts.len())
+                .filter(|&i| !places::is_virtual_fs(&self.mounts[i].fs))
+                .collect();
+            let virtuals: Vec<usize> = (0..self.mounts.len())
+                .filter(|&i| places::is_virtual_fs(&self.mounts[i].fs))
+                .collect();
+            if !devices.is_empty() {
+                entries.push(NavEntry::Section(tr("Devices")));
+                mapping.push(None);
+                icons.push(None);
+                for i in devices {
+                    push_mount(
+                        &mut entries,
+                        &mut actions,
+                        &mut mapping,
+                        &mut icons,
+                        i,
+                        &self.mounts[i],
+                    );
+                }
+            }
+            if !virtuals.is_empty() {
+                entries.push(NavEntry::Section(tr("Virtual disks")));
+                mapping.push(None);
+                icons.push(None);
+                for i in virtuals {
+                    push_mount(
+                        &mut entries,
+                        &mut actions,
+                        &mut mapping,
+                        &mut icons,
+                        i,
+                        &self.mounts[i],
+                    );
+                }
             }
         }
 
@@ -1079,13 +1300,11 @@ impl App {
             .map(|d| d.as_secs() as i64);
         if !meta.is_dir() {
             self.pending_properties = None;
-            self.show_toast(properties_message(
-                &name,
-                "File",
-                meta.len(),
-                None,
-                modified,
-            ));
+            let msg = {
+                let i18n = self.i18n.borrow();
+                properties_message(&name, "File", meta.len(), None, modified, &i18n)
+            };
+            self.show_toast(msg);
             self.toast_until = Some(Instant::now() + Duration::from_secs(8));
             return;
         }
@@ -1104,7 +1323,8 @@ impl App {
             modified,
             result: slot,
         });
-        self.show_toast(tr("Calculating folder size…"));
+        let msg = self.tr("Calculating folder size…");
+        self.show_toast(msg);
     }
 
     /// Odbiera wynik obliczeń rozmiaru katalogu (wywoływane co klatkę).
@@ -1123,13 +1343,18 @@ impl App {
         let name = pending.name.clone();
         let modified = pending.modified;
         self.pending_properties = None;
-        self.show_toast(properties_message(
-            &name,
-            "Folder",
-            size.bytes,
-            Some((size.files, size.dirs)),
-            modified,
-        ));
+        let msg = {
+            let i18n = self.i18n.borrow();
+            properties_message(
+                &name,
+                "Folder",
+                size.bytes,
+                Some((size.files, size.dirs)),
+                modified,
+                &i18n,
+            )
+        };
+        self.show_toast(msg);
         self.toast_until = Some(Instant::now() + Duration::from_secs(8));
     }
 
@@ -1138,7 +1363,7 @@ impl App {
         let p = self.pane();
         let visible = p.view.len();
         let selected = p.view.selected_indices().len();
-        let mut text = tr_args("{n} items", &[("n", &visible.to_string())]);
+        let mut text = self.tr_args("{n} items", &[("n", &visible.to_string())]);
         if selected > 0 {
             let n = selected.to_string();
             let visible_entries = p.dir.visible_entries();
@@ -1151,7 +1376,7 @@ impl App {
                 .sum();
             text = format!(
                 "{text} · {}",
-                tr_args(
+                self.tr_args(
                     "{n} selected ({size})",
                     &[("n", &n), ("size", &human_size(size))]
                 )
@@ -1166,7 +1391,7 @@ impl App {
             text = format!(
                 "{text} · {} {} ({}%)",
                 human_size(free),
-                tr("free"),
+                self.tr("free"),
                 pct.round() as i64
             );
         }
@@ -1207,12 +1432,13 @@ fn properties_message(
     bytes: u64,
     items: Option<(u64, u64)>,
     modified: Option<i64>,
+    i18n: &LunaI18n,
 ) -> String {
-    let kind = tr(kind);
+    let kind = i18n.tr(kind).to_owned();
     let size = human_size(bytes);
     let date = format_mtime(modified);
     match items {
-        Some((files, dirs)) => tr_args(
+        Some((files, dirs)) => i18n.tr_args(
             "{name} · {kind} · {size} · {files} files, {dirs} folders · {date}",
             &[
                 ("name", name),
@@ -1223,7 +1449,7 @@ fn properties_message(
                 ("date", &date),
             ],
         ),
-        None => tr_args(
+        None => i18n.tr_args(
             "{name} · {kind} · {size} · {date}",
             &[
                 ("name", name),
@@ -1402,10 +1628,10 @@ pub fn run(title_key: &str, app_id: &str) -> Result<(), Box<dyn Error>> {
     // Język z konfiguracji aplikacji ma pierwszeństwo nad `LANG` — jego wybór
     // w Ustawieniach ma być trwały między uruchomieniami.
     let prefs = Prefs::load();
-    set_locale(libluna_i18n::preferred_locale());
-    libluna_i18n::load_catalogs_from_dirs();
+    let i18n = Rc::new(RefCell::new(crate::i18n::from_config()));
     let title_key = title_key.to_owned();
-    let title = tr(&title_key);
+    let title = i18n.borrow().tr(&title_key).to_owned();
+    let poll_i18n = Rc::clone(&i18n);
 
     let settings = ThemeSettings::load();
     let system_dark = libluna_core::system_dark();
@@ -1418,6 +1644,7 @@ pub fn run(title_key: &str, app_id: &str) -> Result<(), Box<dyn Error>> {
         .unwrap_or_else(places::home);
 
     let config = AppConfig::new(title)
+        .poll(move || poll_i18n.borrow_mut().poll_config())
         .app_id(app_id)
         .initial_size(1120, 720)
         .settings(settings)
@@ -1425,20 +1652,22 @@ pub fn run(title_key: &str, app_id: &str) -> Result<(), Box<dyn Error>> {
         // Esc zamyka menu/podglądy, ale nie całe okno.
         .escape_to_exit(false);
 
-    let mut app = App::with_prefs(start, prefs);
+    let mut app = App::with_i18n(start, prefs, i18n);
     app.status = app.status_text();
     // Język może się zmienić w Ustawieniach w trakcie działania — sidebar ma
     // zapisane etykiety, więc przebudowujemy go po wykryciu nowego katalogu.
-    let mut ui_language = libluna_i18n::locale().language().to_owned();
+    let mut ui_language = app.i18n().borrow().language_code().to_owned();
 
     run_app(config, move |frame: &mut Frame| {
-        let language = libluna_i18n::locale().language().to_owned();
+        let language = app.i18n().borrow().language_code().to_owned();
         if language != ui_language {
             ui_language = language.clone();
             app.prefs.language = language;
             app.save_prefs();
+            let ops_i18n = app.i18n().borrow().clone();
+            app.ops.set_i18n(ops_i18n);
             app.rebuild_sidebar();
-            frame.set_title(tr(&title_key));
+            frame.set_title(app.tr(&title_key));
         }
         let theme = frame.settings().resolve_themed(frame.system_dark());
         app.theme_pref = frame.settings().preference();
@@ -1512,7 +1741,7 @@ pub fn run(title_key: &str, app_id: &str) -> Result<(), Box<dyn Error>> {
 pub fn paint_ctx<'a>(
     scene: &'a mut libluna_render::Scene,
     theme: &'a libluna_core::Theme,
-    text: &'a libluna_render::TextEngine,
+    text: &'a dyn libluna_render::TextLayout,
 ) -> PaintCtx<'a> {
     PaintCtx::new(scene, theme, text)
 }

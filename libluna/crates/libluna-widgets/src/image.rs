@@ -1,15 +1,15 @@
-//! `Image` — obrazek (GTK4) oparty na wbudowanych ikonach wektorowych.
+//! `Image` — image (GTK4) based on built-in vector icons.
 //!
-//! libLuna nie dekoduje plików graficznych (świadomie — bez balastu kodeków); `Image`
-//! pokazuje natomiast zestaw ikon rysowanych wektorowo (folder, plik, lupka, krzyżyk,
-//! hamburger), skalowanych do zadanego rozmiaru.
+//! libLuna does not decode image files (deliberately — no codec baggage); `Image`
+//! instead displays a set of vector-drawn icons (folder, file, magnifier, cross,
+//! hamburger), scaled to the requested size.
 
 use libluna_core::{Rect, Theme};
 
 use crate::ctx::PaintCtx;
 use crate::icon;
 
-/// Zestaw wbudowanych ikon [`Image`].
+/// Set of built-in [`Image`] icons.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ImageIcon {
     #[default]
@@ -20,7 +20,7 @@ pub enum ImageIcon {
     Burger,
 }
 
-/// Obrazek z wbudowanej ikony wektorowej.
+/// Image from a built-in vector icon.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Image {
     icon: ImageIcon,
@@ -65,7 +65,7 @@ impl Image {
         self.size
     }
 
-    /// Kwadrat obrazka wyśrodkowany w `rect` (o boku `min(rect, size)`).
+    /// Image square centered in `rect` (with side `min(rect, size)`).
     pub fn image_rect(&self, rect: Rect) -> Rect {
         let side = self.size.min(rect.width()).min(rect.height()).max(0.0);
         let c = rect.center();
@@ -86,7 +86,7 @@ impl Image {
     }
 }
 
-/// Rozmiar obrazka domyślnie ustawiany przez motyw (bok kwadratu).
+/// Image size set by default from the theme (square side).
 pub fn default_size(theme: &Theme) -> f64 {
     theme.spacing.xl * 3.0
 }

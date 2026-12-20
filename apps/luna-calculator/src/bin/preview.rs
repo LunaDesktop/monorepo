@@ -3,12 +3,14 @@
 //! Uruchom: `cargo run --bin preview`
 //! → `docs/images/calculator-{standard,scientific,menu,history,settings,about}.png`.
 
+use std::cell::RefCell;
 use std::error::Error;
 use std::path::PathBuf;
+use std::rc::Rc;
 
 use libluna_core::{Size, Theme};
-use libluna_i18n::{set_locale, Locale};
-use libluna_render::{Scene, SoftwareRenderer, TextEngine};
+use libluna_i18n::LunaI18n;
+use libluna_render::{TextLayout, Scene, SoftwareRenderer, TextEngine};
 use luna_calculator::app::{App, Mode};
 use luna_calculator::eval::AngleMode;
 use luna_calculator::prefs::Prefs;
@@ -24,13 +26,12 @@ const WIDE: Size = Size {
 };
 
 fn main() -> Result<(), Box<dyn Error>> {
-    set_locale(Locale::new("pl"));
-
+    let i18n = Rc::new(RefCell::new(LunaI18n::new("pl")));
     let text = TextEngine::system();
     let dark = Theme::dark();
     let light = Theme::light();
 
-    let mut standard = App::new();
+    let mut standard = App::with_i18n(Rc::clone(&i18n));
     standard.expression = "2+3×4".to_owned();
     save(
         &mut standard,
@@ -40,7 +41,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         "calculator-standard.png",
     )?;
 
-    standard.open_menu(ui::menu_anchor(STANDARD, &dark, &text));
+    standard.open_menu(ui::menu_anchor(&standard, STANDARD, &dark, &text));
     save(&mut standard, STANDARD, &dark, &text, "calculator-menu.png")?;
 
     standard.history.add("12×8", "96");
@@ -55,7 +56,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         "calculator-history.png",
     )?;
 
-    let mut scientific = App::new();
+    let mut scientific = App::with_i18n(Rc::clone(&i18n));
     scientific.mode = Mode::Scientific;
     scientific.expression = "sin(30)+√(16)".to_owned();
     save(
@@ -66,7 +67,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         "calculator-scientific.png",
     )?;
 
-    let mut narrow = App::new();
+    let mut narrow = App::with_i18n(Rc::clone(&i18n));
     narrow.mode = Mode::Scientific;
     narrow.expression = "sin(30)+√(16)".to_owned();
     save(
@@ -77,10 +78,13 @@ fn main() -> Result<(), Box<dyn Error>> {
         "calculator-scientific-narrow.png",
     )?;
 
-    let mut settings = App::with_prefs(Prefs {
-        angle: AngleMode::Radians,
-        start_mode: Mode::Scientific,
-    });
+    let mut settings = App::with_prefs_and_i18n(
+        Prefs {
+            angle: AngleMode::Radians,
+            start_mode: Mode::Scientific,
+        },
+        Rc::clone(&i18n),
+    );
     settings.settings_open = true;
     save(
         &mut settings,
@@ -90,7 +94,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         "calculator-settings.png",
     )?;
 
-    let mut about = App::new();
+    let mut about = App::with_i18n(i18n);
     about.show_about();
     save(&mut about, WIDE, &light, &text, "calculator-about.png")?;
 
@@ -101,7 +105,7 @@ fn save(
     app: &mut App,
     size: Size,
     theme: &Theme,
-    text: &TextEngine,
+    text: &dyn TextLayout,
     name: &str,
 ) -> Result<(), Box<dyn Error>> {
     let mut scene = Scene::new();

@@ -1,12 +1,12 @@
-//! `Slider` — suwak (zakres 0..1). Przeciąganie obsługuje aplikacja, wołając
-//! [`Slider::value_at`] na zdarzeniach ruchu; widget odpowiada za wygląd i geometrię.
+//! `Slider` — slider (range 0..1). Dragging is handled by the application, calling
+//! [`Slider::value_at`] on motion events; the widget is responsible for appearance and geometry.
 
 use libluna_core::{Color, Insets, Point, Rect, Theme};
 
 use crate::ctx::PaintCtx;
 use crate::focus::paint_focus_ring;
 
-/// Suwak; `rect` oznacza tor (cienki pasek), a uchwyt rysowany jest ponad niego.
+/// Slider; `rect` denotes the track (thin bar), and the handle is drawn above it.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Slider {
     value: f64,
@@ -29,7 +29,7 @@ impl Slider {
         self.value = value.clamp(0.0, 1.0);
     }
 
-    /// Pierścień fokusu (nawigacja `Tab`) rysowany wokół uchwytu.
+    /// Focus ring (`Tab` navigation) drawn around the handle.
     pub fn set_focused(&mut self, focused: bool) {
         self.focused = focused;
     }
@@ -38,7 +38,7 @@ impl Slider {
         self.focused
     }
 
-    /// Wartość dla pozycji wskaźnika (0..1) względem toru.
+    /// Value for the pointer position (0..1) relative to the track.
     pub fn value_at(&self, track: Rect, p: Point) -> f64 {
         if track.width() <= 0.0 {
             return 0.0;
@@ -46,7 +46,7 @@ impl Slider {
         ((p.x - track.x()) / track.width()).clamp(0.0, 1.0)
     }
 
-    /// Czy punkt trafia w obszar suwaka (z tolerancją z metryk motywu).
+    /// Whether the point falls within the slider area (with tolerance from theme metrics).
     pub fn hit(&self, track: Rect, p: Point, theme: &Theme) -> bool {
         let m = theme.metrics.slider;
         let area = track.inflate(Insets::new(m.hit_pad, m.knob_r, m.hit_pad, m.knob_r));
@@ -61,11 +61,11 @@ impl Slider {
             .fill_rounded_rect(track, track.height() / 2.0, colors.shade);
 
         let filled_w = track.width() * self.value;
-        ctx.scene.fill_rounded_rect(
-            Rect::from_xywh(track.x(), track.y(), filled_w, track.height()),
-            track.height() / 2.0,
-            colors.accent,
-        );
+        if filled_w > 0.0 {
+            let filled = Rect::from_xywh(track.x(), track.y(), filled_w, track.height());
+            ctx.scene
+                .fill_rounded_rect(filled, track.height() / 2.0, colors.accent);
+        }
 
         let cy = track.center().y;
         let knob_cx = track.x() + filled_w;

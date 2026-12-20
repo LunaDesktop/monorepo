@@ -6,7 +6,7 @@ license = "GPL-3.0-or-later"
 rust-version = "1.80"
 authors = ["Patryk Szkudlarek / libLuna contributors"]
 description = "Luna Greeter — menedżer logowania dla greetd, zbudowany na libLunie."
-# repository = "https://github.com/mijsys/luna-greeter"
+# repository = "https://github.com/LunaDesktop/luna-greeter"
 
 [workspace]
 resolver = "2"
@@ -24,11 +24,11 @@ name = "luna-greeter-config"
 path = "src/bin/config.rs"
 
 [dependencies]
-libluna-core = { path = "../libluna/crates/libluna-core", version = "0.0.9" }
-libluna-i18n = { path = "../libluna/crates/libluna-i18n", version = "0.0.9" }
-libluna-render = { path = "../libluna/crates/libluna-render", version = "0.0.9" }
-libluna-platform = { path = "../libluna/crates/libluna-platform", version = "0.0.9" }
-libluna-widgets = { path = "../libluna/crates/libluna-widgets", version = "0.0.9" }
+libluna-core = { path = "../libluna/crates/libluna-core", version = "0.1.0" }
+libluna-i18n = { package = "luna-i18n", path = "../luna-i18n", version = "0.0.9" }
+libluna-render = { path = "../libluna/crates/libluna-render", version = "0.1.0" }
+libluna-platform = { path = "../libluna/crates/libluna-platform", version = "0.1.0" }
+libluna-widgets = { path = "../libluna/crates/libluna-widgets", version = "0.1.0" }
 
 libc = "0.2"
 serde = { version = "1.0", features = ["derive"] }
@@ -38,6 +38,7 @@ serde_json = "1.0"
 opt-level = 2
 
 [profile.dev]
+debug = "line-tables-only"
 opt-level = 1
 
 [profile.release]

@@ -1,6 +1,7 @@
 //! Warstwa UI: układ, rysowanie i obsługa wejścia.
 //!
-//! Wszystkie napisy idą przez `libluna_i18n::tr` (klucz = angielski tekst).
+//! Wszystkie napisy idą przez instancję `LunaI18n` należącą do aplikacji
+//! (klucz = angielski tekst).
 
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
@@ -10,7 +11,7 @@ use libluna_core::style::weight;
 use libluna_core::{
     ButtonState, Color, Event, IconTheme, Insets, KeyEvent, Point, PointerButton, Rect, Size, Theme,
 };
-use libluna_render::{Scene, TextEngine};
+use libluna_render::{Scene, TextLayout};
 use libluna_widgets::{
     paint_icon, paint_icon_themed, Button, ButtonVariant, ControlsSide, HeaderBar, IconName,
     MenuButton, PaintCtx, PathBar, ScrollDrag, ToggleButton, WindowControl,
@@ -110,12 +111,12 @@ fn viewer_actions(pdf: bool) -> Vec<ViewerAction> {
     actions
 }
 
-fn viewer_action_label(action: ViewerAction) -> Option<String> {
+fn viewer_action_label(app: &App, action: ViewerAction) -> Option<String> {
     match action {
         ViewerAction::PagePrev => Some("‹".to_owned()),
         ViewerAction::PageNext => Some("›".to_owned()),
         ViewerAction::ZoomOut => Some("−".to_owned()),
-        ViewerAction::Fit => Some(libluna_i18n::tr("Fit")),
+        ViewerAction::Fit => Some(app.tr("Fit")),
         ViewerAction::Actual => Some("1:1".to_owned()),
         ViewerAction::ZoomIn => Some("+".to_owned()),
         ViewerAction::Slideshow | ViewerAction::External => None,
@@ -313,17 +314,17 @@ impl GridMetrics {
     }
 }
 
-fn path_components(path: &Path) -> Vec<(String, PathBuf)> {
+fn path_components(path: &Path, app: &App) -> Vec<(String, PathBuf)> {
     let home = places::home();
     let mut out = Vec::new();
     if path == home {
-        out.push((libluna_i18n::tr("Home"), home));
+        out.push((app.tr("Home"), home));
         return out;
     }
     let (mut base, tail): (PathBuf, Vec<Component<'_>>) = if let Ok(relative) =
         path.strip_prefix(&home)
     {
-        out.push((libluna_i18n::tr("Home"), home.clone()));
+        out.push((app.tr("Home"), home.clone()));
         (home, relative.components().collect())
     } else {
         out.push(("/".to_owned(), PathBuf::from("/")));
@@ -343,7 +344,7 @@ fn path_components(path: &Path) -> Vec<(String, PathBuf)> {
     out
 }
 
-fn ellipsize(s: &str, max_w: f64, size: f64, weight: u16, text: &TextEngine) -> String {
+fn ellipsize(s: &str, max_w: f64, size: f64, weight: u16, text: &dyn TextLayout) -> String {
     if max_w <= 0.0 {
         return String::new();
     }
@@ -368,7 +369,7 @@ fn ellipsize(s: &str, max_w: f64, size: f64, weight: u16, text: &TextEngine) -> 
 // Rysowanie
 // ---------------------------------------------------------------------------
 
-pub fn paint(app: &App, scene: &mut Scene, size: Size, theme: &Theme, text: &TextEngine) {
+pub fn paint(app: &App, scene: &mut Scene, size: Size, theme: &Theme, text: &dyn TextLayout) {
     let lay = layout(app, size, theme);
     let hdr = header_widgets(&lay, theme);
     let mut ctx = PaintCtx::new(scene, theme, text);
@@ -418,7 +419,7 @@ fn paint_header_widgets(ctx: &mut PaintCtx, app: &App, hdr: &HeaderWidgets) {
     back.set_hovered(hovered(hdr.back));
     back.paint(ctx, hdr.back);
 
-    let components = path_components(&app.dir);
+    let components = path_components(&app.dir, app);
     let labels: Vec<String> = components.iter().map(|(label, _)| label.clone()).collect();
     let mut bar = PathBar::new(labels);
     bar.set_hovered(pointer.and_then(|p| bar.index_at(hdr.path, ctx.text, ctx.theme, p)));
@@ -450,10 +451,11 @@ fn paint_sidebar(ctx: &mut PaintCtx, app: &App, lay: &Layout) {
         ctx.theme.colors.border,
     );
     let inner = lay.sidebar.deflate(Insets::new(PAD, 12.0, 0.0, 12.0));
+    let places_label = app.tr("Places");
     ctx.label_left(
         inner.x(),
         inner.y() + 12.0,
-        &libluna_i18n::tr("Places"),
+        &places_label,
         ctx.theme.typography.caption.size,
         weight::BOLD,
         ctx.theme.colors.dim_text,
@@ -546,7 +548,7 @@ fn paint_folders(ctx: &mut PaintCtx, app: &App, lay: &Layout) {
 }
 
 /// Kafelki folderów, które mieszczą się w pasku (od lewej).
-fn folder_chips(app: &App, area: Rect, theme: &Theme, text: &TextEngine) -> Vec<(usize, Rect)> {
+fn folder_chips(app: &App, area: Rect, theme: &Theme, text: &dyn TextLayout) -> Vec<(usize, Rect)> {
     let mut chips = Vec::new();
     let mut x = area.x() + PAD;
     let cap = theme.typography.caption.size;
@@ -569,10 +571,11 @@ fn paint_gallery(ctx: &mut PaintCtx, app: &App, lay: &Layout) {
         let center = g.area.center();
         let icon = Rect::from_xywh(center.x - 32.0, center.y - 70.0, 64.0, 64.0);
         paint_icon(ctx, IconName::Image, icon, ctx.theme.colors.dim_text);
+        let empty_label = app.tr("No media in this folder");
         ctx.label_center(
             center.x,
             center.y + 6.0,
-            &libluna_i18n::tr("No media in this folder"),
+            &empty_label,
             ctx.theme.typography.heading.size,
             weight::BOLD,
             ctx.theme.colors.text,
@@ -758,7 +761,11 @@ fn paint_tile(ctx: &mut PaintCtx, app: &App, index: usize, tile: Rect, g: &GridM
         weight::MEDIUM,
         theme.colors.text,
     );
-    let detail = format!("{} · {}", human_size(item.size), item.kind.label());
+    let detail = format!(
+        "{} · {}",
+        human_size(item.size),
+        app.tr(item.kind.label_key())
+    );
     ctx.label_left(
         tile.x() + 9.0,
         tile.y() + g.thumb_h + 26.0,
@@ -828,20 +835,22 @@ fn paint_details(ctx: &mut PaintCtx, app: &App, rect: Rect) {
         theme.colors.border,
     );
     let inner = rect.deflate(Insets::new(14.0, 14.0, 14.0, 14.0));
+    let details_title = app.tr("Details");
     ctx.label_left(
         inner.x(),
         inner.y() + 10.0,
-        &libluna_i18n::tr("Details"),
+        &details_title,
         theme.typography.heading.size,
         weight::BOLD,
         theme.colors.text,
     );
 
     let Some(item) = app.shown_item() else {
+        let empty_label = app.tr("No media in this folder");
         ctx.label_left(
             inner.x(),
             inner.y() + 42.0,
-            &libluna_i18n::tr("No media in this folder"),
+            &empty_label,
             theme.typography.body.size,
             weight::NORMAL,
             theme.colors.dim_text,
@@ -899,7 +908,7 @@ fn paint_details(ctx: &mut PaintCtx, app: &App, rect: Rect) {
         ctx.label_left(
             inner.x(),
             *y,
-            &libluna_i18n::tr(label),
+            &app.tr(label),
             theme.typography.caption.size,
             weight::NORMAL,
             theme.colors.dim_text,
@@ -921,7 +930,8 @@ fn paint_details(ctx: &mut PaintCtx, app: &App, rect: Rect) {
         );
         *y += 34.0;
     };
-    row("Type", &item.kind.label(), &mut y);
+    let kind_label = app.tr(item.kind.label_key());
+    row("Type", &kind_label, &mut y);
     row("Size", &human_size(item.size), &mut y);
     row(
         "Modified",
@@ -1078,10 +1088,11 @@ fn paint_viewer(ctx: &mut PaintCtx, app: &App, lay: &Layout) {
             ctx.scene.pop_clip();
         }
     } else if app.viewer.loading {
+        let loading = app.tr("Loading…");
         ctx.label_center(
             canvas.center().x,
             canvas.center().y,
-            &libluna_i18n::tr("Loading…"),
+            &loading,
             ctx.theme.typography.body.size,
             weight::NORMAL,
             Color::rgba(1.0, 1.0, 1.0, 0.65),
@@ -1098,7 +1109,7 @@ fn paint_viewer(ctx: &mut PaintCtx, app: &App, lay: &Layout) {
             .get(app.viewer.index)
             .map(|item| item.kind.icon())
             .unwrap_or(IconName::Video);
-        paint_viewer_error(ctx, canvas, error, icon);
+        paint_viewer_error(ctx, app, canvas, error, icon);
     } else if let Some(video) = &app.viewer.video {
         if let Some(frame) = video.frame() {
             draw_contain(ctx, canvas, frame);
@@ -1107,24 +1118,21 @@ fn paint_viewer(ctx: &mut PaintCtx, app: &App, lay: &Layout) {
             .get(app.viewer.index)
             .filter(|item| item.kind == MediaKind::Audio)
         {
-            paint_audio_placeholder(ctx, canvas, item);
+            paint_audio_placeholder(ctx, app, canvas, item);
         } else {
+            let loading = app.tr("Video is loading…");
             ctx.label_center(
                 canvas.center().x,
                 canvas.center().y,
-                &libluna_i18n::tr("Video is loading…"),
+                &loading,
                 ctx.theme.typography.body.size,
                 weight::NORMAL,
                 Color::rgba(1.0, 1.0, 1.0, 0.65),
             );
         }
     } else {
-        paint_viewer_error(
-            ctx,
-            canvas,
-            &libluna_i18n::tr("Cannot show this file"),
-            IconName::Image,
-        );
+        let message = app.tr("Cannot show this file");
+        paint_viewer_error(ctx, app, canvas, &message, IconName::Image);
     }
 
     if let Some(item) = app.items.get(app.viewer.index) {
@@ -1133,7 +1141,7 @@ fn paint_viewer(ctx: &mut PaintCtx, app: &App, lay: &Layout) {
     paint_viewer_controls(ctx, app, canvas);
 }
 
-fn paint_audio_placeholder(ctx: &mut PaintCtx, area: Rect, item: &MediaItem) {
+fn paint_audio_placeholder(ctx: &mut PaintCtx, app: &App, area: Rect, item: &MediaItem) {
     let center = area.center();
     paint_icon(
         ctx,
@@ -1149,10 +1157,11 @@ fn paint_audio_placeholder(ctx: &mut PaintCtx, area: Rect, item: &MediaItem) {
         weight::MEDIUM,
         Color::rgba(1.0, 1.0, 1.0, 0.92),
     );
+    let playback = app.tr("Audio playback");
     ctx.label_center(
         center.x,
         center.y + 30.0,
-        &libluna_i18n::tr("Audio playback"),
+        &playback,
         ctx.theme.typography.caption.size,
         weight::NORMAL,
         Color::rgba(1.0, 1.0, 1.0, 0.55),
@@ -1169,7 +1178,7 @@ fn draw_contain(ctx: &mut PaintCtx, area: Rect, image: &Arc<libluna_render::Imag
     ctx.scene.pop_clip();
 }
 
-fn paint_viewer_error(ctx: &mut PaintCtx, area: Rect, error: &str, icon: IconName) {
+fn paint_viewer_error(ctx: &mut PaintCtx, app: &App, area: Rect, error: &str, icon: IconName) {
     let center = area.center();
     paint_icon(
         ctx,
@@ -1177,15 +1186,16 @@ fn paint_viewer_error(ctx: &mut PaintCtx, area: Rect, error: &str, icon: IconNam
         Rect::from_xywh(center.x - 26.0, center.y - 74.0, 52.0, 52.0),
         Color::rgba(1.0, 1.0, 1.0, 0.5),
     );
+    let title = app.tr("Cannot show this file");
     ctx.label_center(
         center.x,
         center.y + 2.0,
-        &libluna_i18n::tr("Cannot show this file"),
+        &title,
         ctx.theme.typography.heading.size,
         weight::BOLD,
         Color::from_rgba8(0xff, 0xff, 0xff, 0xff),
     );
-    let message = libluna_i18n::tr(error);
+    let message = app.tr(error);
     ctx.label_center(
         center.x,
         center.y + 28.0,
@@ -1241,12 +1251,7 @@ fn paint_viewer_overlay(
     let info = if let Some(spec) = app.video_spec() {
         spec.summary()
     } else if let Some(pdf) = app.viewer.pdf {
-        let pages = format!(
-            "{} {} / {}",
-            libluna_i18n::tr("Page"),
-            pdf.page + 1,
-            pdf.pages
-        );
+        let pages = format!("{} {} / {}", app.tr("Page"), pdf.page + 1, pdf.pages);
         match app.image_dimensions() {
             Some((w, h)) => format!("{pages} · {w} × {h}"),
             None => pages,
@@ -1277,7 +1282,7 @@ fn paint_viewer_overlay(
     }
 }
 
-fn viewer_ui(app: &App, canvas: Rect, theme: &Theme, text: &TextEngine) -> ViewerUi {
+fn viewer_ui(app: &App, canvas: Rect, theme: &Theme, text: &dyn TextLayout) -> ViewerUi {
     let mut ui = ViewerUi {
         prev: None,
         next: None,
@@ -1341,7 +1346,7 @@ fn viewer_ui(app: &App, canvas: Rect, theme: &Theme, text: &TextEngine) -> Viewe
         let gap = 4.0;
         let widths: Vec<f64> = actions
             .iter()
-            .map(|action| match viewer_action_label(*action) {
+            .map(|action| match viewer_action_label(app, *action) {
                 Some(label) => (text.measure(&label, cap, weight::MEDIUM).width + 20.0).max(32.0),
                 None => 32.0,
             })
@@ -1403,7 +1408,7 @@ fn paint_viewer_controls(ctx: &mut PaintCtx, app: &App, canvas: Rect) {
             let active = *action == ViewerAction::Slideshow && app.viewer.slideshow;
             let enabled = viewer_action_enabled(app, *action);
             let icon = viewer_action_icon(*action, app.viewer.slideshow);
-            let label = viewer_action_label(*action);
+            let label = viewer_action_label(app, *action);
             if (hovered && enabled) || active {
                 ctx.scene.fill_rounded_rect(
                     *rect,
@@ -1500,7 +1505,7 @@ pub fn handle_events(
     events: &[Event],
     size: Size,
     theme: &Theme,
-    text: &TextEngine,
+    text: &dyn TextLayout,
 ) {
     let lay = layout(app, size, theme);
     let hdr = header_widgets(&lay, theme);
@@ -1681,7 +1686,7 @@ fn on_left_press(
     lay: &Layout,
     hdr: &HeaderWidgets,
     theme: &Theme,
-    text: &TextEngine,
+    text: &dyn TextLayout,
 ) {
     // Pasek tytułu: kontrolki okna, widgety w `content`, na końcu przeciąganie.
     if lay.header.contains(p) {
@@ -1713,7 +1718,7 @@ fn on_left_press(
             return;
         }
         if hdr.path.contains(p) {
-            let components = path_components(&app.dir);
+            let components = path_components(&app.dir, app);
             let labels: Vec<String> = components.iter().map(|(label, _)| label.clone()).collect();
             let bar = PathBar::new(labels);
             if let Some(index) = bar.index_at(hdr.path, text, theme, p) {
@@ -1938,7 +1943,7 @@ fn on_key(
     lay: &Layout,
     _size: Size,
     theme: &Theme,
-    text: &TextEngine,
+    text: &dyn TextLayout,
 ) {
     let _ = theme;
     let _ = text;
@@ -2095,7 +2100,7 @@ mod tests {
     use super::*;
     use crate::app::{App, Mode};
     use crate::prefs::Prefs;
-    use libluna_render::ImageData;
+    use libluna_render::{ImageData, TextEngine};
 
     fn temp_dir(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
@@ -2255,10 +2260,13 @@ mod tests {
 
     #[test]
     fn breadcrumbs_start_at_home() {
+        let dir = temp_dir("breadcrumbs");
+        let app = App::new(dir.clone(), None, Prefs::default());
         let path = places::home().join("Obrazy").join("2026");
-        let components = path_components(&path);
-        assert_eq!(components[0].0, libluna_i18n::tr("Home"));
+        let components = path_components(&path, &app);
+        assert_eq!(components[0].0, app.tr("Home"));
         assert_eq!(components[0].1, places::home());
         assert_eq!(components.last().unwrap().1, path);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

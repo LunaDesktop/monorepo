@@ -2,15 +2,24 @@
 
 Natywny backend portali XDG dla środowiska **Luna** — bez GTK i bez GNOME.
 Proces zarejestrowany na sesyjnej magistrali jako
-`org.freedesktop.impl.portal.desktop.luna` obsługuje dziś dwa interfejsy:
+`org.freedesktop.impl.portal.desktop.luna` obsługuje dziś:
 
 | Interfejs | Metody | Stan |
 | --- | --- | --- |
-| `org.freedesktop.impl.portal.FileChooser` | `OpenFile`, `SaveFile` | okno na libLunie |
-| `org.freedesktop.impl.portal.Settings` | `Read`, `ReadAll` | motyw (`color-scheme`) i akcent (`accent-color`) |
+| `FileChooser` | `OpenFile`, `SaveFile`, `SaveFiles` | okno na libLunie, filtry glob/MIME, podgląd |
+| `AppChooser` | `ChooseApplication`, `UpdateChoices` | natywne okno wyboru aplikacji |
+| `Access` | `AccessDialog` | natywne okno zgody Deny/Grant |
+| `Settings` | `Read`, `ReadAll`, `SettingChanged` | motyw, akcent, kontrast i ograniczenie animacji |
+| `Wallpaper` | `SetWallpaperURI` | zapis tapety do `wallpaper.conf` |
+| `Email` | `ComposeEmail` | uruchomienie `luna-email` z gotowym szkicem |
+| `Account` | `GetUserInformation` | zgoda użytkownika, login, nazwa i awatar |
+| `Lockdown` | właściwości | blokady sesji w pamięci |
+| `Inhibit` | `Inhibit`, `CreateMonitor` | uchwyt blokady przez `Request.Close` |
+| `Notification` | `AddNotification`, `RemoveNotification` | przekazanie do `org.freedesktop.Notifications` wraz z akcjami i ikonami |
+| `Print` | `PreparePrint`, `Print` | okno wyboru drukarki CUPS, token i zlecenie `lp` |
+| `DynamicLauncher` | `PrepareInstall`, `RequestInstallToken` | potwierdzenie instalacji skrótu przez okno zgody |
 
-`SaveFiles` zwraca „nieobsługiwane” (2), a pozostałe interfejsy (Notification,
-AppChooser, Print, Access…) są celowo wyłączone w `luna-portals.conf`.
+Pozostałe interfejsy spoza tej listy są celowo wyłączone w `luna-portals.conf`.
 
 ## Dlaczego osobny backend
 
@@ -28,8 +37,9 @@ z tego samego `theme.conf`, którego używa powłoka i Ustawienia Luny.
   je anulować (`Close`); `Close` budzi pętlę GUI przez `WakeHandle` (bez
   odpytywania co klatkę).
 - Wynik to lista URI `file://…` (kodowanie procentowe bajtów ścieżki).
-- `Settings` czyta `ThemeSettings::load()` przy każdym wywołaniu, więc zmiana
-  motywu jest widoczna bez restartu portalu.
+- `Settings` czyta `ThemeSettings::load()` i `AccessibilitySettings::load()` przy
+  każdym wywołaniu, a obserwator plików emituje `SettingChanged`, więc zmiana
+  motywu lub dostępności jest widoczna bez restartu portalu.
 
 ## Wybór backendu
 
@@ -83,11 +93,7 @@ katalog, który systemd naprawdę przeszukuje) oraz plik aktywacji D-Bus w
 
 ## Droga dalej
 
-Kolejne interfejsy do dodania (w tej kolejności): `Access` (wymagany m.in. przez
-Screenshot), `Notification`, `AppChooser`, `Inhibit`, `Lockdown`,
-`DynamicLauncher`, `Print`, `Email`, `Account`, `Wallpaper`. Do tego warto
-dodać:
+Kolejne ulepszenia, które warto dodać:
 
-- obserwator `theme.conf` i sygnał `SettingChanged`,
-- `SaveFiles`, filtry MIME (dziś obsługiwane są wzorce glob),
-- osadzanie okna w oknie aplikacji (`xdg-foreign`, `parent_window`).
+- osadzanie okna w oknie aplikacji (`xdg-foreign`, `parent_window`),
+- opcje zadania druku (liczba kopii, zakres stron) w oknie `Print`.

@@ -1,21 +1,23 @@
-//! `PathBar` — pasek ścieżki (okruszki): `Domowy › Dokumenty › Projekty ▾`.
+//! `PathBar` — path bar (breadcrumbs): `Home › Documents › Projects ▾`.
 //!
-//! Widget immediate: trzyma listę elementów ścieżki (etykiety podaje aplikacja, już
-//! przetłumaczone). Aplikacja woła [`PathBar::paint`] oraz [`PathBar::index_at`] /
-//! [`PathBar::click_at`] i sama decyduje o nawigacji. Gdy ścieżka nie mieści się w szerokości,
-//! środkowe elementy zastępuje wielokropek `…` (zostaje początek i bieżący katalog).
+//! Immediate widget: holds the list of path elements (labels are supplied by the application, already
+//! translated). The application calls [`PathBar::paint`] and [`PathBar::index_at`] /
+//! [`PathBar::click_at`] and decides navigation itself. When the path does not fit in the width,
+//! middle elements are replaced with an ellipsis `…` (the beginning and current directory remain).
 
 use libluna_core::style::weight;
 use libluna_core::{Point, Rect, Theme};
+use libluna_render::TextLayout;
+#[cfg(test)]
 use libluna_render::TextEngine;
 
 use crate::ctx::PaintCtx;
 use crate::icon;
 
-/// Rozpiętość separatora „›” i wskaźnika „▾”.
+/// Span of the separator “›” and indicator “▾”.
 const CHEVRON: f64 = 8.0;
 
-/// Pasek ścieżki.
+/// Path bar.
 #[derive(Debug, Clone, Default)]
 pub struct PathBar {
     components: Vec<String>,
@@ -23,7 +25,7 @@ pub struct PathBar {
 }
 
 impl PathBar {
-    /// Tworzy pasek z listy etykiet (ostatnia to bieżący katalog).
+    /// Creates a bar from a list of labels (the last is the current directory).
     pub fn new<I, S>(components: I) -> Self
     where
         I: IntoIterator<Item = S>,
@@ -47,12 +49,12 @@ impl PathBar {
         self.components.is_empty()
     }
 
-    /// Dokłada element na końcu (np. po wejściu do katalogu).
+    /// Appends an element at the end (e.g., after entering a directory).
     pub fn push(&mut self, label: impl Into<String>) {
         self.components.push(label.into());
     }
 
-    /// Skraca ścieżkę do `len` elementów (nawigacja „w górę”).
+    /// Shortens the path to `len` elements (“up” navigation).
     pub fn truncate(&mut self, len: usize) {
         self.components.truncate(len);
         if self.hovered.is_some_and(|h| h >= self.components.len()) {
@@ -60,7 +62,7 @@ impl PathBar {
         }
     }
 
-    /// Indeks bieżącego katalogu (ostatni element) albo `None` dla pustego paska.
+    /// Index of the current directory (last element) or `None` for an empty bar.
     pub fn active(&self) -> Option<usize> {
         self.components.len().checked_sub(1)
     }
@@ -69,12 +71,12 @@ impl PathBar {
         self.hovered = hovered;
     }
 
-    /// Wysokość paska (z tokenów motywu).
+    /// Bar height (from theme tokens).
     pub fn height(&self, theme: &Theme) -> f64 {
         theme.metrics.pathbar.height
     }
 
-    fn seg_width(&self, index: usize, text: &TextEngine, theme: &Theme) -> f64 {
+    fn seg_width(&self, index: usize, text: &dyn TextLayout, theme: &Theme) -> f64 {
         let m = theme.metrics.pathbar;
         let body = theme.typography.body.size;
         let mut w = text
@@ -87,11 +89,11 @@ impl PathBar {
         w
     }
 
-    /// Prostokąty widocznych elementów; `None` oznacza wielokropek `…`.
+    /// Rectangles of visible elements; `None` denotes an ellipsis `…`.
     pub fn segments(
         &self,
         rect: Rect,
-        text: &TextEngine,
+        text: &dyn TextLayout,
         theme: &Theme,
     ) -> Vec<(Option<usize>, Rect)> {
         let m = theme.metrics.pathbar;
@@ -146,11 +148,11 @@ impl PathBar {
         out
     }
 
-    /// Indeks elementu pod punktem `p` (wielokropek i separatory zwracają `None`).
+    /// Index of the element at point `p` (ellipsis and separators return `None`).
     pub fn index_at(
         &self,
         rect: Rect,
-        text: &TextEngine,
+        text: &dyn TextLayout,
         theme: &Theme,
         p: Point,
     ) -> Option<usize> {
@@ -160,18 +162,18 @@ impl PathBar {
             .and_then(|(pick, _)| pick)
     }
 
-    /// Obsługuje klik: zwraca indeks wybranego elementu (nawigację robi aplikacja).
+    /// Handles a click: returns the index of the selected element (the application performs navigation).
     pub fn click_at(
         &self,
         rect: Rect,
-        text: &TextEngine,
+        text: &dyn TextLayout,
         theme: &Theme,
         p: Point,
     ) -> Option<usize> {
         self.index_at(rect, text, theme, p)
     }
 
-    /// Rysuje pasek ścieżki w prostokącie `rect`.
+    /// Draws the path bar in rectangle `rect`.
     pub fn paint(&self, ctx: &mut PaintCtx, rect: Rect) {
         let theme = *ctx.theme;
         let m = theme.metrics.pathbar;

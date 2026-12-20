@@ -15,6 +15,8 @@ use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
 
+use libluna_i18n::LunaI18n;
+
 use crate::plan::InstallPlan;
 
 /// Zdarzenie z procesu instalacji.
@@ -135,20 +137,21 @@ pub fn build_command(
 }
 
 /// Uruchamia instalację. Hasło trafia do `stdin` procesu.
-pub fn start(plan: &InstallPlan) -> Result<Job, String> {
+pub fn start(plan: &InstallPlan, i18n: &LunaI18n) -> Result<Job, String> {
     let backend = locate_backend().ok_or_else(|| {
-        libluna_i18n::tr(
+        i18n.tr(
             "Installation backend not found (luna-install-backend). Run this on the live image.",
         )
+        .to_owned()
     })?;
     // `pkexec` wymaga ścieżki bezwzględnej do programu.
     let backend = std::fs::canonicalize(&backend).unwrap_or(backend);
     let root = unsafe { libc::geteuid() } == 0;
     let pkexec = in_path("pkexec");
     if !root && !pkexec {
-        return Err(libluna_i18n::tr(
-            "pkexec was not found — the installer needs authorization to write to the disk.",
-        ));
+        return Err(i18n
+            .tr("pkexec was not found — the installer needs authorization to write to the disk.")
+            .to_owned());
     }
 
     let spawn = build_command(&backend, plan, root, pkexec, is_executable(&backend));
@@ -159,7 +162,7 @@ pub fn start(plan: &InstallPlan) -> Result<Job, String> {
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|err| {
-            libluna_i18n::tr_args(
+            i18n.tr_args(
                 "Could not start the installation backend: {error}",
                 &[("error", &err.to_string())],
             )
@@ -197,6 +200,7 @@ pub fn start(plan: &InstallPlan) -> Result<Job, String> {
     });
 
     let pid = Some(child.id());
+    let worker_i18n = i18n.clone();
     thread::spawn(move || {
         let status = child.wait();
         if let Some(handle) = out_reader {
@@ -207,11 +211,11 @@ pub fn start(plan: &InstallPlan) -> Result<Job, String> {
         }
         let result = match status {
             Ok(status) if status.success() => Ok(()),
-            Ok(status) => Err(libluna_i18n::tr_args(
+            Ok(status) => Err(worker_i18n.tr_args(
                 "The installer finished with an error (exit code {code}).",
                 &[("code", &status.code().unwrap_or(-1).to_string())],
             )),
-            Err(err) => Err(libluna_i18n::tr_args(
+            Err(err) => Err(worker_i18n.tr_args(
                 "Lost contact with the installer: {error}",
                 &[("error", &err.to_string())],
             )),

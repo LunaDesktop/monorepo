@@ -1,8 +1,8 @@
-//! `SpinButton` — pole liczbowe z edycją tekstową i przyciskami `▲`/`▼` (GTK4, w duchu libLuny).
+//! `SpinButton` — numeric field with text editing and `▲`/`▼` buttons (GTK4, libLuna style).
 //!
-//! Standalone wariant liczbowy: tekst edytuje [`Entry`], a strzałki po prawej zwiększają/
-//! zmniejszają wartość o krok. Wartość zmienia się dopiero po zatwierdzeniu edycji
-//! ([`SpinButton::commit`], np. na `Enter` albo utratę fokusu).
+//! Standalone numeric variant: text is edited by [`Entry`], and the arrows on the right increase/
+//! decrease the value by a step. The value changes only after editing is committed
+//! ([`SpinButton::commit`], e.g. on `Enter` or focus loss).
 
 use libluna_core::{Point, Rect, Theme};
 
@@ -10,14 +10,14 @@ use crate::ctx::PaintCtx;
 use crate::entry::{Entry, TextInput};
 use crate::icon;
 
-/// Strzałka pola liczbowego.
+/// Numeric field arrow.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SpinArrow {
     Up,
     Down,
 }
 
-/// Pole liczbowe.
+/// Numeric field.
 #[derive(Debug, Clone, Default)]
 pub struct SpinButton {
     entry: Entry,
@@ -30,7 +30,7 @@ pub struct SpinButton {
 }
 
 impl SpinButton {
-    /// Pole z wartością w zakresie `min..max`, krokiem 1 i bez miejsc po przecinku.
+/// Field with a value in the range `min..max`, step 1 and no decimal places.
     pub fn new(value: f64, min: f64, max: f64) -> Self {
         let value = value.clamp(min, max);
         let mut entry = Entry::new("");
@@ -51,7 +51,7 @@ impl SpinButton {
         self
     }
 
-    /// Liczba miejsc po przecinku (formatowanie wartości).
+/// Number of decimal places (value formatting).
     pub fn digits(mut self, digits: usize) -> Self {
         self.digits = digits;
         self.entry.set_text(format_number(self.value, digits));
@@ -78,7 +78,7 @@ impl SpinButton {
         self.entry.set_focused(focused);
     }
 
-    /// Ustawia wartość (przyciętą do zakresu) i Odświeża tekst.
+/// Sets the value (clamped to the range) and refreshes the text.
     pub fn set_value(&mut self, value: f64) {
         self.value = value.clamp(self.min, self.max);
         self.entry.set_text(format_number(self.value, self.digits));
@@ -92,7 +92,7 @@ impl SpinButton {
         self.set_value(self.value - self.step);
     }
 
-    /// Zatwierdza edycję tekstową: parsuje wpis i przycina do zakresu.
+/// Commits text editing: parses the entry and clamps to the range.
     pub fn commit(&mut self) {
         match self.entry.text().trim().parse::<f64>() {
             Ok(v) => self.set_value(v),
@@ -104,7 +104,7 @@ impl SpinButton {
         theme.metrics.entry.height
     }
 
-    /// Szerokość kolumny strzałek po prawej.
+/// Width of the arrow column on the right.
     pub fn arrows_width(&self, theme: &Theme, rect: Rect) -> f64 {
         theme
             .metrics
@@ -113,7 +113,7 @@ impl SpinButton {
             .clamp(0.0, (rect.width() * 0.5).max(0.0))
     }
 
-    /// Prostokąt strzałki `Up`/`Down`.
+/// Rectangle of the `Up`/`Down` arrow.
     pub fn arrow_rect(&self, rect: Rect, theme: &Theme, arrow: SpinArrow) -> Rect {
         let w = self.arrows_width(theme, rect);
         let half = rect.height() / 2.0;
@@ -134,7 +134,7 @@ impl SpinButton {
         self.arrows_hover = hover;
     }
 
-    /// Obsługuje klik w strzałkę: zmienia wartość. Zwraca `true`, gdy trafiono.
+/// Handles a click on an arrow: changes the value. Returns `true` when hit.
     pub fn click_at(&mut self, rect: Rect, theme: &Theme, p: Point) -> bool {
         match self.arrow_at(rect, theme, p) {
             Some(SpinArrow::Up) => {

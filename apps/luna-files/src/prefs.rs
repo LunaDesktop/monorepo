@@ -11,20 +11,28 @@ use libluna_widgets::ViewMode;
 /// Języki, które aplikacja potrafi wybrać w Ustawieniach.
 pub const LANGUAGES: [&str; 3] = ["pl", "en", "de"];
 
+/// Zakres powiększenia listy/siatki (procent).
+pub const ZOOM_MIN: u16 = 80;
+pub const ZOOM_MAX: u16 = 200;
+pub const ZOOM_STEP: u16 = 10;
+
 /// Preferencje aplikacji.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Prefs {
     pub language: String,
     pub view: ViewMode,
     pub show_hidden: bool,
+    /// Powiększenie listy/siatki w procentach (80–200, domyślnie 100).
+    pub zoom: u16,
 }
 
 impl Default for Prefs {
     fn default() -> Self {
         Self {
-            language: libluna_i18n::locale().language().to_owned(),
+            language: libluna_i18n::Language::from_env().as_str().to_owned(),
             view: ViewMode::List,
             show_hidden: false,
+            zoom: 100,
         }
     }
 }
@@ -44,6 +52,11 @@ impl Prefs {
         if let Some(path) = config_path() {
             let _ = self.save_to(&path);
         }
+    }
+
+    /// Współczynnik powiększenia (1.0 = 100%).
+    pub fn zoom_factor(&self) -> f64 {
+        self.zoom.clamp(ZOOM_MIN, ZOOM_MAX) as f64 / 100.0
     }
 
     fn load_from(path: &Path) -> Self {
@@ -74,6 +87,11 @@ impl Prefs {
                     };
                 }
                 "show_hidden" => prefs.show_hidden = matches!(value, "1" | "true" | "yes"),
+                "zoom" => {
+                    if let Ok(zoom) = value.parse::<u16>() {
+                        prefs.zoom = zoom.clamp(ZOOM_MIN, ZOOM_MAX);
+                    }
+                }
                 _ => {}
             }
         }
@@ -85,13 +103,14 @@ impl Prefs {
             std::fs::create_dir_all(parent)?;
         }
         let text = format!(
-            "# luna-files\nlanguage={}\nview={}\nshow_hidden={}\n",
+            "# luna-files\nlanguage={}\nview={}\nshow_hidden={}\nzoom={}\n",
             self.language,
             match self.view {
                 ViewMode::List => "list",
                 ViewMode::Grid => "grid",
             },
-            if self.show_hidden { "true" } else { "false" }
+            if self.show_hidden { "true" } else { "false" },
+            self.zoom.clamp(ZOOM_MIN, ZOOM_MAX)
         );
         // Zapis przez plik tymczasowy: przerwany zapis nie zostawia pustej konfiguracji.
         let tmp = path.with_extension("conf.tmp");
@@ -127,13 +146,14 @@ mod tests {
         let path = dir.join("files.conf");
         std::fs::write(
             &path,
-            "# komentarz\nlanguage=de\nview=grid\nshow_hidden=true\nnieznane=1\n",
+            "# komentarz\nlanguage=de\nview=grid\nshow_hidden=true\nzoom=130\nnieznane=1\n",
         )
         .unwrap();
         let prefs = Prefs::load_from(&path);
         assert_eq!(prefs.language, "de");
         assert_eq!(prefs.view, ViewMode::Grid);
         assert!(prefs.show_hidden);
+        assert_eq!(prefs.zoom, 130);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -147,6 +167,7 @@ mod tests {
         assert!(LANGUAGES.contains(&prefs.language.as_str()));
         prefs.language = "pl".to_owned();
         prefs.show_hidden = true;
+        prefs.zoom = 150;
         prefs.save_to(&path).unwrap();
         let again = Prefs::load_from(&path);
         assert_eq!(again, prefs);

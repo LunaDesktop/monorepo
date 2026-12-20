@@ -1,19 +1,19 @@
-//! `MediaControls` — kontrolki odtwarzania (odpowiednik GTK4 `GtkMediaControls`).
+//! `MediaControls` — playback controls (equivalent to GTK4 `GtkMediaControls`).
 //!
-//! Widget immediate: [`MediaControls::rects`] liczy rozmieszczenie (przycisk play/pauza,
-//! tytuł/artysta, pasek postępu z uchwytem, czasy), [`MediaControls::seek_at`] tłumaczy
-//! klik na pozycję 0..1, a [`MediaControls::paint`] rysuje całość.
+//! Immediate widget: [`MediaControls::rects`] computes the layout (play/pause button,
+//! title/artist, progress bar with handle, times), [`MediaControls::seek_at`] maps
+//! clicks to a 0..1 position, and [`MediaControls::paint`] draws everything.
 
 use libluna_core::style::weight;
 use libluna_core::{Insets, Point, Rect, Theme};
-use libluna_render::TextEngine;
+use libluna_render::TextLayout;
 
 use crate::ctx::PaintCtx;
 
-/// Szerokość paska postępu.
+/// Width of the progress bar.
 const SEEK_W: f64 = 180.0;
 
-/// Kontrolki odtwarzania.
+/// Playback controls.
 #[derive(Debug, Clone, Default)]
 pub struct MediaControls {
     playing: bool,
@@ -24,7 +24,7 @@ pub struct MediaControls {
     total: String,
 }
 
-/// Rozmieszczenie elementów.
+/// Layout of elements.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MediaRects {
     pub play: Rect,
@@ -60,7 +60,7 @@ impl MediaControls {
         self.playing = !self.playing;
     }
 
-    /// Pozycja 0..1.
+    /// Position 0..1.
     pub fn position(&self) -> f64 {
         self.position
     }
@@ -86,7 +86,7 @@ impl MediaControls {
         }
     }
 
-    pub fn rects(&self, area: Rect, theme: &Theme, text: &TextEngine) -> MediaRects {
+    pub fn rects(&self, area: Rect, theme: &Theme, text: &dyn TextLayout) -> MediaRects {
         let m = theme.metrics.banner;
         let body = theme.typography.body;
         let caption = theme.typography.caption.size;
@@ -141,13 +141,13 @@ impl MediaControls {
         }
     }
 
-    /// Czy kliknięto przycisk play/pauza.
-    pub fn play_at(&self, area: Rect, theme: &Theme, text: &TextEngine, p: Point) -> bool {
+    /// Whether the play/pause button was clicked.
+    pub fn play_at(&self, area: Rect, theme: &Theme, text: &dyn TextLayout, p: Point) -> bool {
         self.rects(area, theme, text).play.contains(p)
     }
 
-    /// Pozycja 0..1 odpowiadająca kliknięciu na pasku postępu (jeśli trafiono).
-    pub fn seek_at(&self, area: Rect, theme: &Theme, text: &TextEngine, p: Point) -> Option<f64> {
+    /// Position 0..1 corresponding to a click on the progress bar (if hit).
+    pub fn seek_at(&self, area: Rect, theme: &Theme, text: &dyn TextLayout, p: Point) -> Option<f64> {
         let r = self.rects(area, theme, text);
         // Powiększamy obszar pionowo dla wygody klikania.
         let hit = Rect::from_xywh(r.seek.x(), r.seek.center().y - 12.0, r.seek.width(), 24.0);

@@ -1,19 +1,19 @@
-//! `NavList` — menu nawigacji (sekcje + wybieralne pozycje) do panelu bocznego.
+//! `NavList` — navigation menu (sections + selectable items) for a sidebar.
 //!
-//! Widget immediate. Pozycje są wybieralne; nagłówki sekcji pełnią rolę podpisów.
-//! Etykiety podaje aplikacja (już przetłumaczone) — widget nie zna i18n.
+//! Immediate widget. Items are selectable; section headers act as captions.
+//! Labels are provided by the application (already translated) — the widget does not know i18n.
 
 use libluna_core::style::weight;
 use libluna_core::{IconTheme, Point, Rect, Theme};
-use libluna_render::TextEngine;
+use libluna_render::TextLayout;
 
 use crate::ctx::PaintCtx;
 use crate::icon::{paint_icon, paint_icon_themed, IconName};
 
-/// Skraca etykietę do `max_w` z wielokropkiem, z zachowaniem grubości pisma.
+/// Shortens a label to `max_w` with an ellipsis, preserving font weight.
 ///
 /// Shortens a label to `max_w` with an ellipsis, keeping the font weight.
-fn ellipsize_label(text: &str, max_w: f64, size: f64, weight: u16, engine: &TextEngine) -> String {
+fn ellipsize_label(text: &str, max_w: f64, size: f64, weight: u16, engine: &dyn TextLayout) -> String {
     if max_w <= 0.0 || engine.measure(text, size, weight).width <= max_w {
         return text.to_owned();
     }
@@ -31,34 +31,34 @@ fn ellipsize_label(text: &str, max_w: f64, size: f64, weight: u16, engine: &Text
     out
 }
 
-/// Element menu nawigacji.
+/// Navigation menu element.
 #[derive(Debug, Clone)]
 pub enum NavEntry {
-    /// Nagłówek sekcji (nieklikalny).
+/// Section header (not clickable).
     Section(String),
-    /// Pozycja wybieralna.
+/// Selectable item.
     Item(String),
 }
 
-/// Wiersz rozłożony w prostokącie listy (wynik [`NavList::rows`]).
+/// Row laid out in the list rectangle (result of [`NavList::rows`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct NavRow {
-    /// Indeks elementu w [`NavList::entries`].
+/// Index of the element in [`NavList::entries`].
     pub entry: usize,
-    /// Prostokąt wiersza.
+/// Row rectangle.
     pub rect: Rect,
-    /// Czy pozycja jest wybieralna (a więc klikalna).
+/// Whether the item is selectable (and therefore clickable).
     pub selectable: bool,
 }
 
-/// Menu nawigacji.
+/// Navigation menu.
 #[derive(Debug, Clone, Default)]
 pub struct NavList {
     entries: Vec<NavEntry>,
     icons: Vec<Option<IconName>>,
     selected: Option<usize>,
     hovered: Option<usize>,
-    /// Wymuś monochromatyczne ikony (np. w panelach bocznych aplikacji).
+/// Force monochromatic icons (e.g. in application sidebars).
     monochrome: bool,
 }
 
@@ -73,15 +73,15 @@ impl NavList {
         }
     }
 
-    /// Rysuje ikony wierszy jako monochromatyczne symbole, niezależnie od
-    /// globalnego zestawu ikon. Używane przez panele boczne aplikacji.
+/// Draws row icons as monochromatic symbols, regardless of
+/// the global icon set. Used by application sidebars.
     pub fn monochrome(mut self, on: bool) -> Self {
         self.monochrome = on;
         self
     }
 
-    /// Ustawia ikony wierszy (indeks zgodny z [`NavList::entries`]).
-    /// Pozycje bez ikony zachowują kropkę jak dotychczas.
+/// Sets row icons (index matches [`NavList::entries`]).
+/// Items without an icon keep a dot as before.
     pub fn set_icons(&mut self, mut icons: Vec<Option<IconName>>) {
         icons.resize(self.entries.len(), None);
         self.icons = icons;
@@ -91,7 +91,7 @@ impl NavList {
         &self.entries
     }
 
-    /// Indeks wybranej pozycji (albo `None`).
+/// Index of the selected item (or `None`).
     pub fn selected(&self) -> Option<usize> {
         self.selected
     }
@@ -103,7 +103,7 @@ impl NavList {
         }
     }
 
-    /// Ustawia wybór; ignoruje indeksy wskazujące na nagłówki sekcji.
+/// Sets the selection; ignores indices pointing to section headers.
     pub fn set_selected(&mut self, index: Option<usize>) {
         self.selected = match index {
             Some(i) if matches!(self.entries.get(i), Some(NavEntry::Item(_))) => Some(i),
@@ -115,7 +115,7 @@ impl NavList {
         self.hovered = hovered;
     }
 
-    /// Wysokość potrzebna na całą listę (piksele logiczne).
+/// Height needed for the whole list (logical pixels).
     pub fn height(&self, theme: &Theme) -> f64 {
         let m = theme.metrics.nav;
         let body: f64 = self
@@ -129,7 +129,7 @@ impl NavList {
         m.pad_v + body + m.pad_v
     }
 
-    /// Rozkłada wiersze od góry `rect`.
+/// Lays out rows from the top of `rect`.
     pub fn rows(&self, rect: Rect, theme: &Theme) -> Vec<NavRow> {
         let m = theme.metrics.nav;
         let mut rows = Vec::with_capacity(self.entries.len());
@@ -149,7 +149,7 @@ impl NavList {
         rows
     }
 
-    /// Indeks wybieralnej pozycji pod punktem `p` (nagłówki zwracają `None`).
+/// Index of the selectable item under point `p` (headers return `None`).
     pub fn index_at(&self, rect: Rect, p: Point, theme: &Theme) -> Option<usize> {
         self.rows(rect, theme)
             .into_iter()
@@ -157,7 +157,7 @@ impl NavList {
             .map(|row| row.entry)
     }
 
-    /// Obsługuje klik: ustawia wybór. Zwraca `true`, jeśli wybór się zmienił.
+/// Handles a click: sets the selection. Returns `true` if the selection changed.
     pub fn click_at(&mut self, rect: Rect, p: Point, theme: &Theme) -> bool {
         match self.index_at(rect, p, theme) {
             Some(i) if self.selected != Some(i) => {
@@ -168,7 +168,7 @@ impl NavList {
         }
     }
 
-    /// Rysuje listę w prostokącie `rect`.
+/// Draws the list in the rectangle `rect`.
     pub fn paint(&self, ctx: &mut PaintCtx, rect: Rect) {
         let theme = *ctx.theme;
         let radius = theme.radius;
@@ -242,7 +242,7 @@ impl NavList {
         }
     }
 
-    /// Ustawia podświetlenie na podstawie pozycji wskaźnika (wygodne w `PointerMotion`).
+/// Sets highlighting based on the pointer position (convenient in `PointerMotion`).
     pub fn hover_at(&mut self, rect: Rect, p: Option<Point>, theme: &Theme) {
         self.hovered = p.and_then(|p| self.index_at(rect, p, theme));
     }

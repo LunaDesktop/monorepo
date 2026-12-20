@@ -74,8 +74,15 @@ każda rodzina ma własny, stały odcień, a kształt mówi, do czego ikona słu
 | `Play`, `Pause` | sterowanie odtwarzaniem | odtwarzacz |
 | `Refresh` | gruba okrągła strzałka z wyraźnym grocikiem — odświeżanie | paski, listy, przyciski akcji |
 | `Pin` | pinezka | launcher, przypięte aplikacje |
+| `Folder` | kontur katalogu | drzewo projektu, wybór folderu |
+| `Save` | dyskietka | zapis dokumentu |
+| `Undo`, `Redo` | zakrzywione strzałki w lewo/prawo | edytor, pasek narzędzi |
+| `Trash` | kosz na śmieci | usuwanie plików |
+| `Download` | strzałka do tacy | pobieranie, instalacja |
+| `Share` | trzy połączone węzły | udostępnianie |
 
-Kontrolki interfejsu (`Menu`, `Search`, strzałki, `Close`, `Pin`) są zawsze rysowane
+Kontrolki interfejsu (`Menu`, `Search`, strzałki, `Close`, `Pin`, `Folder`, `Save`,
+`Undo`, `Redo`, `Trash`, `Download`, `Share`) są zawsze rysowane
 symbolicznie w kolorze przekazanym przez wywołującego — także w motywie pastelowym —
 żeby nie znikały na tle kart i przycisków.
 

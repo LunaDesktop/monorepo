@@ -101,5 +101,5 @@ Ustawienia pokazują komunikat o brakującym pomocniku — dlatego `luna-account
 musi być w tym samym pakiecie co `luna-shell` (metapakiet zależy od obu).
 Wzorzec plików jest w `scripts/install.sh` (komponent `luna`).
 
-> Uwaga: `pkgver` receptur (`0.0.5`) odpowiada wersji `libluna/Cargo.toml`,
+> Uwaga: `pkgver` receptur (`0.1.0`) odpowiada wersji `libluna/Cargo.toml`,
 > bo z niej `make-tarball.sh` bierze nazwę tarballa (`luna-${pkgver}.tar.gz`).

@@ -51,7 +51,7 @@ język, użytkownicy, sterowniki).
 | **Wygląd i ikony** | jasny/ciemny/auto, akcent, styl z pliku oraz **ikony** (dołączony Luna-Icons, styl wektorowy i zewnętrzne zestawy freedesktop) z podglądem; **tapeta pulpitu** (miniatury + wybór PNG z dysku, zmiana bez wylogowania) | `ThemeSettings`, `theme_file`, `~/.config/luna/icons.conf`, `~/.config/luna/wallpaper.conf` | ✅ |
 | **Ekran logowania** | tapety PNG w **siatce 3×N z miniaturami**, kafel **„Więcej tapet”** (źródła: Obrazy, Tapety systemowe, katalog domowy, **Zaskocz mnie**, przeglądanie dysku), tryb/akcent, zegar greetera; **szkic zmian + „Zastosuj zmiany” + formularz hasła administratora** (`sudo`) | `/etc/luna/greeter.conf`, `luna-greeter-config` | ✅ |
 | **Ekran blokady** | tryb/akcent, zegar, tapeta pulpitu lub jednolite tło oraz **automatyczna blokada po bezczynności** | `~/.config/luna/lock.conf`, `~/.config/luna/idle.conf`, `luna-lock` (bez roota) | ✅ |
-| **Język i region** | wyszukiwany wybór języka, locale (`locale -a`/`SUPPORTED`) i strefy (`zone.tab`/`timedatectl`); zapis `locale.conf` + `region.conf`; język działa **na żywo** we wszystkich aplikacjach Luny; przełącznik NTP | `libluna-i18n`, `libluna-platform`, sesja (`LC_TIME`, `TZ`), `timedatectl` | ✅ |
+| **Język i region** | wyszukiwany wybór języka, locale (`locale -a`/`SUPPORTED`) i strefy (`zone.tab`/`timedatectl`); zapis `locale.conf` + `region.conf`; język działa **na żywo** we wszystkich aplikacjach Luny; przełącznik NTP | `libluna-i18n`, `luna-i18n`, `libluna-platform` (`AppConfig::poll`), sesja (`LC_TIME`, `TZ`), `timedatectl` | ✅ |
 | **Powiadomienia** | DND, pozycja toastów w jednym z czterech rogów, **przycisk „Wyślij test”** (D-Bus), status daemona | `~/.config/luna/notifications.conf`, `luna-shell` | ✅ |
 | **Przestrzenie robocze** | liczba (na żywo przez `luna-control workspace-count`) i nazwy; panel, pulpit oraz podgląd `Super+Tab` aktualizują się od razu; opcjonalne **przełączanie dolnymi rogami** i **podgląd w lewym górnym rogu obszaru roboczego** (to samo co `Super+Tab`); róg działa po **0,5 s przytrzymania**, a rosnąca **poświata w narożniku** pokazuje odliczanie (wjazd po drodze do launchera nic nie otwiera) | `~/.config/luna/workspaces.conf`, Selene (`ext_workspace_v1`, `luna-control workspace-corner` / `workspace-overview-corner`) | ✅ |
 | **Sieć** | Wi‑Fi: skanowanie, łączenie (także z hasłem i sieci ukryte), włączanie/wyłączanie radia, zapisane sieci („Automatyczne łączenie”, „Zapomnij”); przewodowe: DHCP lub statyczny IPv4 z bramą i DNS; flaga połączenia taryfowanego; **VPN**: lista profili, łączenie/rozłączanie, import `.ovpn`/`.conf` | NetworkManager (D-Bus, warstwa `luna::network` i `luna::vpn`); `nmcli` **tylko** do importu pliku | ✅ |
@@ -229,10 +229,14 @@ Legenda: ✅ działa, ◐ tylko odczyt/częściowo, ⏳ zaplanowane.
 - **Sterowniki** są zależne od dystrybucji. Robimy interfejs backendu (np. PaganOS/pacman),
   a nie „uniwersalny instalator sterowników”.
 - **Język** jest wspólny dla całego środowiska i działa **bez restartu** aplikacji:
-  `libluna-platform` obserwuje mtime `~/.config/luna/locale.conf`, przeładowuje katalog
-  `libluna-i18n`, ustawia `LANGUAGE` w procesie i odrysowuje okno. Aplikacje, które
-  cache'ują napisy (sidebar `luna-files`, nawigacja Ustawień, tytuł okna), odświeżają je
-  po wykryciu nowego języka. Nowo uruchamiane procesy dziedziczą `LANGUAGE` z sesji.
+  aplikacje rejestrują w generycznym haku `AppConfig::poll` domknięcie wołające
+  `LunaI18n::poll_config()` na własnej (współdzielonej) instancji albo zgodnościowy
+  `luna_i18n::refresh_from_config()`. Hak sprawdza mtime `~/.config/luna/locale.conf`,
+  przeładowuje katalogi `luna-i18n`, ustawia `LANGUAGE` w procesie i prosi o odrysowanie
+  okna. Aplikacje, które cache'ują napisy (sidebar `luna-files`, nawigacja Ustawień,
+  tytuł okna), odświeżają je po wykryciu nowego języka. Nowo uruchamiane procesy
+  dziedziczą `LANGUAGE` z sesji. Silnik `libluna-i18n` jest czysto instancyjny — libLuna
+  nie ma w sobie polityki tłumaczeń.
   Locale i strefa czasowa są per sesja (`LC_TIME`, `TZ`) — zadziałają po przelogowaniu.
 - **Sieć** ma własną, cienką warstwę `luna::network` (D-Bus), z której korzystają
   **zarówno Ustawienia, jak i panel** (lista sieci, stan radia, łączenie). `Snapshot` z urządzeniami, punktami

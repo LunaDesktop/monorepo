@@ -21,6 +21,57 @@ pub const RELEASE_FILES: &[&str] = &["/etc/luna-release", "/etc/pagan-release", 
 /// Klucze z adresem dokumentacji (kolejność = priorytet).
 pub const DOC_KEYS: &[&str] = &["DOCUMENTATION_URL", "DOC_URL", "DOCS_URL"];
 
+/// Klucze z adresem nowości/notatek wydania (kolejność = priorytet).
+pub const NEWS_KEYS: &[&str] = &[
+    "NEWS_URL",
+    "RELEASE_NOTES_URL",
+    "CHANGELOG_URL",
+    "RELEASE_NOTES",
+];
+
+/// Klucze ze wsparciem projektu (kolejność = priorytet).
+pub const SUPPORT_KEYS: &[&str] = &["SUPPORT_URL", "HELP_URL", "ISSUES_URL"];
+
+/// Klucze ze społecznością (kolejność = priorytet).
+pub const COMMUNITY_KEYS: &[&str] = &["COMMUNITY_URL", "FORUM_URL", "CHAT_URL"];
+
+/// Klucze z materiałami dla deweloperów (kolejność = priorytet).
+pub const DEVELOP_KEYS: &[&str] = &["DEVELOP_URL", "DEVELOPMENT_URL", "SOURCE_URL"];
+
+/// Podstawowe informacje o systemie z pakietu wydania (`os-info`).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct SystemInfo {
+    pub name: String,
+    pub pretty_name: String,
+    pub version: String,
+    pub version_id: String,
+    pub id: String,
+    pub architecture: String,
+    pub session: String,
+}
+
+impl SystemInfo {
+    /// Krótka etykieta w stylu „PaganOS Luna 0.6.0”.
+    pub fn badge(&self) -> String {
+        let version = short_version_text(&self.version_id)
+            .or_else(|| short_version_text(&self.version))
+            .unwrap_or_default();
+        match (self.name.trim().is_empty(), version.is_empty()) {
+            (false, false) => format!("{} {version}", self.name),
+            (false, true) => self.name.clone(),
+            (true, false) => version,
+            (true, true) => "Linux".to_owned(),
+        }
+    }
+
+    /// Wersja skrócona (bez 8-cyfrowego znacznika daty).
+    pub fn short_version(&self) -> String {
+        short_version_text(&self.version_id)
+            .or_else(|| short_version_text(&self.version))
+            .unwrap_or_default()
+    }
+}
+
 /// Domyślna dokumentacja Luny, gdy wydanie nie poda własnego adresu.
 pub const DEFAULT_DOCS: &str = "https://luna.paganlinux.eu/docs/";
 
@@ -86,6 +137,166 @@ pub fn value(keys: &[&str]) -> Option<String> {
 /// Wersja systemu z pakietu wydania (`VERSION_ID` → `VERSION` → `BUILD_ID`).
 pub fn version() -> Option<String> {
     value(&["VERSION_ID", "VERSION", "BUILD_ID"])
+}
+
+/// Nazwa systemu (`NAME` → `PRETTY_NAME` → `ID`).
+pub fn name() -> Option<String> {
+    if let Ok(value) = std::env::var("LUNA_SYSTEM_NAME") {
+        let value = value.trim();
+        if !value.is_empty() {
+            return Some(value.to_owned());
+        }
+    }
+    value(&["NAME", "PRETTY_NAME", "ID"])
+}
+
+/// Pełna nazwa wydania (`PRETTY_NAME` → `NAME`).
+pub fn pretty_name() -> Option<String> {
+    value(&["PRETTY_NAME", "NAME"])
+}
+
+/// Krótka wersja systemu (np. `0.6.0` z `0.6.0.20261120`).
+pub fn short_version() -> Option<String> {
+    version()
+        .map(|v| short_version_text(&v).unwrap_or(v))
+        .filter(|v| !v.is_empty())
+}
+
+/// Buduje informacje o systemie z par `klucz = wartość` (testowalne).
+pub fn info_from(pairs: &[(String, String)]) -> SystemInfo {
+    let pick_any = |keys: &[&str]| pick(pairs, keys).unwrap_or_default();
+    let name = std::env::var("LUNA_SYSTEM_NAME")
+        .ok()
+        .map(|v| v.trim().to_owned())
+        .filter(|v| !v.is_empty())
+        .or_else(|| pick(pairs, &["NAME", "PRETTY_NAME", "ID"]))
+        .unwrap_or_else(|| "Linux".to_owned());
+    let pretty_name = pick(pairs, &["PRETTY_NAME", "NAME"]).unwrap_or_else(|| name.clone());
+    let version_id = pick_any(&["VERSION_ID", "BUILD_ID"]);
+    let version = pick_any(&["VERSION", "VERSION_ID", "BUILD_ID"]);
+    let id = pick_any(&["ID"]);
+    SystemInfo {
+        name,
+        pretty_name,
+        version,
+        version_id,
+        id,
+        architecture: architecture(),
+        session: session_name(),
+    }
+}
+
+/// Informacje o systemie z plików wydania (pierwszy plik z danymi wygrywa).
+pub fn system_info() -> SystemInfo {
+    let mut merged: Vec<(String, String)> = Vec::new();
+    for path in RELEASE_FILES {
+        let Ok(text) = std::fs::read_to_string(path) else {
+            continue;
+        };
+        let pairs = parse_pairs(&text);
+        // Uzupełniamy z kolejnych plików tylko brakujące klucze.
+        for (key, value) in pairs {
+            if !merged
+                .iter()
+                .any(|(existing, _)| existing.eq_ignore_ascii_case(&key))
+            {
+                merged.push((key, value));
+            }
+        }
+    }
+    info_from(&merged)
+}
+
+/// Architektura procesora w czytelnej formie.
+pub fn architecture() -> String {
+    match std::env::consts::ARCH {
+        "x86_64" => "x86_64".to_owned(),
+        "aarch64" => "aarch64".to_owned(),
+        "x86" => "x86".to_owned(),
+        other => other.to_owned(),
+    }
+}
+
+/// Nazwa sesji graficznej (Wayland / X11 / konsola).
+pub fn session_name() -> String {
+    let session_type = std::env::var("XDG_SESSION_TYPE")
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if session_type == "wayland"
+        || std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty())
+    {
+        return "Wayland".to_owned();
+    }
+    if session_type == "x11" || std::env::var_os("DISPLAY").is_some_and(|v| !v.is_empty()) {
+        return "X11".to_owned();
+    }
+    if session_type.is_empty() {
+        "Wayland".to_owned()
+    } else {
+        session_type
+    }
+}
+
+/// Wartość z pierwszego pliku wydania, jeśli wygląda na otwieralny adres/ścieżkę.
+pub fn target_value(keys: &[&str]) -> Option<String> {
+    for path in RELEASE_FILES {
+        let Ok(text) = std::fs::read_to_string(path) else {
+            continue;
+        };
+        let pairs = parse_pairs(&text);
+        for key in keys {
+            if let Some((_, value)) = pairs
+                .iter()
+                .rev()
+                .find(|(candidate, _)| candidate.eq_ignore_ascii_case(key))
+            {
+                if looks_like_target(value) {
+                    return Some(value.clone());
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Adres nowości dystrybucji (opcjonalny — wydanie może go nie podawać).
+pub fn news_url() -> Option<String> {
+    target_value(NEWS_KEYS)
+}
+
+/// Adres wsparcia dystrybucji.
+pub fn support_url() -> Option<String> {
+    target_value(SUPPORT_KEYS)
+}
+
+/// Adres społeczności dystrybucji.
+pub fn community_url() -> Option<String> {
+    target_value(COMMUNITY_KEYS)
+}
+
+/// Adres dla deweloperów dystrybucji.
+pub fn develop_url() -> Option<String> {
+    target_value(DEVELOP_KEYS)
+}
+
+/// Adres głównej strony wydania (`HOME_URL`).
+pub fn home_url() -> Option<String> {
+    target_value(&["HOME_URL"])
+}
+
+fn short_version_text(value: &str) -> Option<String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let parts: Vec<&str> = trimmed.split('.').collect();
+    if parts.len() >= 4 {
+        let last = parts[parts.len() - 1];
+        if last.len() == 8 && last.chars().all(|c| c.is_ascii_digit()) {
+            return Some(parts[..parts.len() - 1].join("."));
+        }
+    }
+    Some(trimmed.to_owned())
 }
 
 /// Źródło dokumentacji z konkretnych par `klucz = wartość` (testowalne).

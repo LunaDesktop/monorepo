@@ -1,14 +1,14 @@
-//! `Card` — karta (powierzchnia podniesiona) z nagłówkiem i obszarem treści.
+//! `Card` — card (raised surface) with a header and content area.
 //!
-//! Widget immediate: rysuje tło, obramowanie, nagłówek i separator, a [`Card::paint`] zwraca
-//! obszar zawartości, w którym aplikacja umieszcza własne wiersze.
+//! Immediate widget: draws the background, border, header and separator, and [`Card::paint`] returns
+//! the content area in which the application places its own rows.
 
 use libluna_core::style::weight;
 use libluna_core::{Rect, Theme};
 
 use crate::ctx::PaintCtx;
 
-/// Karta z nagłówkiem.
+/// Card with a header.
 #[derive(Debug, Clone, Default)]
 pub struct Card {
     title: String,
@@ -25,12 +25,12 @@ impl Card {
         &self.title
     }
 
-    /// Wysokość nagłówka (z metryk).
+    /// Header height (from metrics).
     pub fn header_height(&self, theme: &Theme) -> f64 {
         theme.metrics.card.header
     }
 
-    /// Obszar zawartości (poniżej nagłówka i separatora).
+    /// Content area (below the header and separator).
     pub fn content_rect(&self, rect: Rect, theme: &Theme) -> Rect {
         let h = self.header_height(theme);
         Rect::from_xywh(
@@ -41,7 +41,7 @@ impl Card {
         )
     }
 
-    /// Rysuje kartę; zwraca obszar zawartości.
+    /// Draws the card; returns the content area.
     pub fn paint(&self, ctx: &mut PaintCtx, rect: Rect) -> Rect {
         let theme = *ctx.theme;
         ctx.scene

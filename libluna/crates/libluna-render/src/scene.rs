@@ -1,35 +1,35 @@
-//! Graf sceny — opis tego, co ma zostać narysowane, w pikselach logicznych.
+//! Scene graph — description of what is to be drawn, in logical pixels.
 //!
-//! Scena jest niezależna od backendu: budują ją widgety, a [`crate::SoftwareRenderer`]
-//! (albo przyszły backend GPU) ją rasteryzuje.
+//! The scene is backend-independent: widgets build it, and [`crate::SoftwareRenderer`]
+//! (or a future GPU backend) rasterizes it.
 
 use libluna_core::style::weight;
 use libluna_core::{Color, Point, Rect};
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::sync::Arc;
 
-use crate::text::TextEngine;
+use luna_text::TextLayout;
 
-/// Gotowy obraz (premultiplied RGBA8) — np. skomponowany bufor okna z `wl_shm`.
+/// Ready-made image (premultiplied RGBA8) — e.g. a composed window buffer from `wl_shm`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ImageData {
     pub width: u32,
     pub height: u32,
-    /// Piksele premultiplied RGBA8, dokładnie `width * height * 4` bajtów.
+    /// Premultiplied RGBA8 pixels, exactly `width * height * 4` bytes.
     pub rgba: Vec<u8>,
-    /// Czy obraz jest **rzadki** (dużo w pełni przezroczystych pikseli).
-    /// Renderer używa wtedy blitowania z pomijaniem `alpha == 0` zamiast
-    /// blendowania całego prostokąta — panele i popupy mają >50% pustych pikseli.
+    /// Whether the image is **sparse** (many fully transparent pixels).
+    /// The renderer then uses blitting that skips `alpha == 0` instead of
+    /// blending the entire rectangle — panels and popups have >50% empty pixels.
     pub sparse: bool,
-    /// Czy obraz jest **w pełni nieprzezroczysty** (każdy piksel ma `alpha == 255`).
-    /// Renderer może wtedy skopiować wiersze zamiast blendować piksel po pikselu.
-    /// Ustawiane przez kompozytor dla buforów `Xrgb8888`/`Xbgr8888`.
+    /// Whether the image is **fully opaque** (every pixel has `alpha == 255`).
+    /// The renderer can then copy rows instead of blending pixel by pixel.
+    /// Set by the compositor for `Xrgb8888`/`Xbgr8888` buffers.
     pub opaque: bool,
-    /// Skalowanie **najbliższym sąsiadem** zamiast bilinear.
+    /// **Nearest-neighbor** scaling instead of bilinear.
     ///
-    /// Dla klatek wideo odtwarzanych w czasie rzeczywistym interpolacja bilinear
-    /// potrafi zjeść większość budżetu klatki; lekko ostrzejsze krawędzie są
-    /// lepszym kompromisem niż 18 zamiast 30 fps.
+    /// For video frames played in real time, bilinear interpolation
+    /// can eat most of the frame budget; slightly sharper edges are
+    /// a better tradeoff than 18 instead of 30 fps.
     pub nearest: bool,
 }
 
@@ -45,25 +45,25 @@ impl ImageData {
         }
     }
 
-    /// Oznacza obraz jako rzadki (patrz [`ImageData::sparse`]).
+    /// Marks the image as sparse (see [`ImageData::sparse`]).
     pub fn with_sparse(mut self, sparse: bool) -> Self {
         self.sparse = sparse;
         self
     }
 
-    /// Oznacza obraz jako w pełni nieprzezroczysty (patrz [`ImageData::opaque`]).
+    /// Marks the image as fully opaque (see [`ImageData::opaque`]).
     pub fn with_opaque(mut self, opaque: bool) -> Self {
         self.opaque = opaque;
         self
     }
 
-    /// Skalowanie najbliższym sąsiadem (patrz [`ImageData::nearest`]).
+    /// Nearest-neighbor scaling (see [`ImageData::nearest`]).
     pub fn with_nearest(mut self, nearest: bool) -> Self {
         self.nearest = nearest;
         self
     }
 
-    /// Pusty (przezroczysty) obraz o zadanym rozmiarze.
+    /// Empty (transparent) image of the given size.
     pub fn empty(width: u32, height: u32) -> Self {
         Self {
             width,
@@ -76,16 +76,18 @@ impl ImageData {
     }
 }
 
-/// Pojedynczy fragment tekstu do narysowania.
+/// A single text fragment to draw.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TextRun {
-    /// Lewy-górny róg obszaru tekstu; `origin.y` to linia bazowa pierwszego wiersza.
+    /// Top-left corner of the text area; `origin.y` is the baseline of the first line.
     pub origin: Point,
     pub text: String,
-    /// Rozmiar czcionki w pikselach logicznych.
+    /// Font size in logical pixels.
     pub size: f64,
-    /// Grubość (patrz [`libluna_core::style::weight`]).
+    /// Weight (see [`libluna_core::style::weight`]).
     pub weight: u16,
+    /// Slanted variant (italic/oblique).
+    pub italic: bool,
     pub color: Color,
 }
 
@@ -96,6 +98,7 @@ impl TextRun {
             text: text.into(),
             size,
             weight: weight::NORMAL,
+            italic: false,
             color: Color::BLACK,
         }
     }
@@ -109,12 +112,17 @@ impl TextRun {
         self.weight = weight;
         self
     }
+
+    pub fn with_italic(mut self, italic: bool) -> Self {
+        self.italic = italic;
+        self
+    }
 }
 
-/// Pojedynczy plan bufora `dmabuf` (klient GPU).
+/// A single plane of a `dmabuf` buffer (GPU client).
 ///
-/// Deskryptor jest trzymany przy obrazie, żeby import EGL mógł nastąpić
-/// leniwie (przy pierwszym rysowaniu) i żeby pamięć żyła do końca bufora.
+/// The descriptor is kept with the image so that EGL import can happen
+/// lazily (on first draw) and so that the memory lives until the end of the buffer.
 pub struct DmabufPlane {
     pub fd: OwnedFd,
     pub offset: u32,
@@ -139,18 +147,18 @@ impl PartialEq for DmabufPlane {
     }
 }
 
-/// Bufor `dmabuf` klienta (GPU) — import robi backend\.
+/// Client (GPU) `dmabuf` buffer — import is done by the backend\.
 ///
-/// Scena tylko opisuje bufor; `GpuRenderer` tworzy z niego `EGLImage` przy
-/// pierwszym użyciu. `SoftwareRenderer` nie potrafi go odczytać i rysuje
-/// zastępczy prostokąt (taki bufor nie powinien się pojawić bez GPU, bo
-/// Selene ogłasza `zwp_linux_dmabuf_v1` tylko przy włączonym backendzie GPU).
+/// The scene only describes the buffer; `GpuRenderer` creates an `EGLImage` from it on
+/// first use. `SoftwareRenderer` cannot read it and draws
+/// a placeholder rectangle (such a buffer should not appear without a GPU, because
+/// Selene advertises `zwp_linux_dmabuf_v1` only when the GPU backend is enabled).
 pub struct DmabufImage {
     pub width: u32,
     pub height: u32,
-    /// Kod `DRM_FORMAT_*` (little-endian fourcc), np. `ARGB8888`.
+    /// `DRM_FORMAT_*` code (little-endian fourcc), e.g. `ARGB8888`.
     pub format: u32,
-    /// Modyfikator układu (`DRM_FORMAT_MOD_*`); `u64::MAX` = nieznany/invalid.
+    /// Layout modifier (`DRM_FORMAT_MOD_*`); `u64::MAX` = unknown/invalid.
     pub modifier: u64,
     pub planes: Vec<DmabufPlane>,
 }
@@ -177,70 +185,70 @@ impl PartialEq for DmabufImage {
     }
 }
 
-/// Polecenie rysowania.
+/// Drawing command.
 #[derive(Debug, Clone, PartialEq)]
 pub enum DrawCommand {
-    /// Wypełniony prostokąt.
+    /// Filled rectangle.
     FillRect { rect: Rect, color: Color },
-    /// Wypełniony prostokąt z zaokrąglonymi narożnikami.
+    /// Filled rectangle with rounded corners.
     FillRoundedRect {
         rect: Rect,
         radius: f64,
         color: Color,
     },
-    /// Obramowanie zaokrąglonego prostokąta (linia o zadanej grubości).
+    /// Rounded rectangle border (line of the given thickness).
     StrokeRoundedRect {
         rect: Rect,
         radius: f64,
         width: f64,
         color: Color,
     },
-    /// Odcinek o zadanej grubości (z zaokrąglonymi końcami).
+    /// Line segment of the given thickness (with rounded caps).
     StrokeLine {
         from: Point,
         to: Point,
         width: f64,
         color: Color,
     },
-    /// Wypełniony okrąg.
+    /// Filled circle.
     FillCircle {
         center: Point,
         radius: f64,
         color: Color,
     },
-    /// Obwód okręgu (linia o zadanej grubości).
+    /// Circle outline (line of the given thickness).
     StrokeCircle {
         center: Point,
         radius: f64,
         width: f64,
         color: Color,
     },
-    /// Łamana (otwarta; powtórz pierwszy punkt, by zamknąć kontur).
+    /// Polyline (open; repeat the first point to close the contour).
     StrokePolyline {
         points: Vec<Point>,
         width: f64,
         color: Color,
     },
-    /// Wypełniony wielokąt (domykany automatycznie).
+    /// Filled polygon (closed automatically).
     FillPolygon { points: Vec<Point>, color: Color },
-    /// Ogranicza kolejne polecenia do prostokąta (zastosowanie kumulacyjne).
+    /// Restricts subsequent commands to a rectangle (cumulative).
     PushClip { rect: Rect },
-    /// Ogranicza kolejne polecenia do **zaokrąglonego** prostokąta (kumulacyjnie).
+    /// Restricts subsequent commands to a **rounded** rectangle (cumulatively).
     PushClipRounded { rect: Rect, radius: f64 },
-    /// Zdejmuje ostatnie ograniczenie.
+    /// Removes the last restriction.
     PopClip,
-    /// Tekst.
+    /// Text.
     Text(TextRun),
-    /// Obraz (np. bufor okna) wpisany w prostokąt docelowy.
+    /// Image (e.g. a window buffer) fitted into the target rectangle.
     Image { rect: Rect, data: Arc<ImageData> },
-    /// Bufor `dmabuf` klienta GPU; import wykonuje backend.
+    /// GPU client `dmabuf` buffer; import is performed by the backend.
     ImageDmabuf { rect: Rect, data: Arc<DmabufImage> },
-    /// Tło pulpitu: pełnoekranowy, **nieprzezroczysty** obraz. Renderer kopiuje piksele
-    /// wprost — mieszanie 2 mln pikseli co klatkę kosztowało ~10 ms na 1080p.
+    /// Desktop background: a fullscreen, **opaque** image. The renderer copies pixels
+    /// directly — blending 2 million pixels per frame cost ~10 ms at 1080p.
     Background { data: Arc<ImageData> },
 }
 
-/// Uporządkowana lista poleceń rysowania.
+/// Ordered list of drawing commands.
 #[derive(Debug, Clone, Default)]
 pub struct Scene {
     commands: Vec<DrawCommand>,
@@ -253,7 +261,7 @@ impl Scene {
         }
     }
 
-    /// Czyści scenę do ponownego użycia (bez zwalniania pamięci).
+    /// Clears the scene for reuse (without freeing memory).
     pub fn clear(&mut self) {
         self.commands.clear();
     }
@@ -310,7 +318,7 @@ impl Scene {
         self
     }
 
-    /// Wypełniony okrąg.
+    /// Filled circle.
     pub fn fill_circle(&mut self, center: Point, radius: f64, color: Color) -> &mut Self {
         self.commands.push(DrawCommand::FillCircle {
             center,
@@ -320,7 +328,7 @@ impl Scene {
         self
     }
 
-    /// Obwód okręgu.
+    /// Circle outline.
     pub fn stroke_circle(
         &mut self,
         center: Point,
@@ -337,7 +345,7 @@ impl Scene {
         self
     }
 
-    /// Łamana (szkielet ikon); z zaokrąglonymi końcami i zgięciami.
+    /// Polyline (icon skeleton); with rounded caps and joins.
     pub fn stroke_polyline(&mut self, points: &[Point], width: f64, color: Color) -> &mut Self {
         self.commands.push(DrawCommand::StrokePolyline {
             points: points.to_vec(),
@@ -347,7 +355,7 @@ impl Scene {
         self
     }
 
-    /// Wypełniony wielokąt (domykany automatycznie).
+    /// Filled polygon (closed automatically).
     pub fn fill_polygon(&mut self, points: &[Point], color: Color) -> &mut Self {
         self.commands.push(DrawCommand::FillPolygon {
             points: points.to_vec(),
@@ -361,7 +369,7 @@ impl Scene {
         self
     }
 
-    /// Ogranicza kolejne polecenia do zaokrąglonego prostokąta (np. narożniki okna).
+    /// Restricts subsequent commands to a rounded rectangle (e.g. window corners).
     pub fn push_clip_rounded(&mut self, rect: Rect, radius: f64) -> &mut Self {
         self.commands
             .push(DrawCommand::PushClipRounded { rect, radius });
@@ -378,30 +386,30 @@ impl Scene {
         self
     }
 
-    /// Rysuje obraz wpisany w `rect` (skalowany, jeśli rozmiary się różnią).
+    /// Draws an image fitted into `rect` (scaled if the sizes differ).
     pub fn image(&mut self, rect: Rect, data: Arc<ImageData>) -> &mut Self {
         self.commands.push(DrawCommand::Image { rect, data });
         self
     }
 
-    /// Rysuje bufor `dmabuf` klienta (import po stronie backendu GPU).
+    /// Draws a client `dmabuf` buffer (import on the GPU backend side).
     pub fn image_dmabuf(&mut self, rect: Rect, data: Arc<DmabufImage>) -> &mut Self {
         self.commands.push(DrawCommand::ImageDmabuf { rect, data });
         self
     }
 
-    /// Ustawia tło pulpitu (pełnoekranowy, nieprzezroczysty obraz).
+    /// Sets the desktop background (fullscreen, opaque image).
     pub fn background(&mut self, data: Arc<ImageData>) -> &mut Self {
         self.commands.push(DrawCommand::Background { data });
         self
     }
 
-    /// Czy obie sceny zawierają identyczne polecenia?
+    /// Do both scenes contain identical commands?
     ///
-    /// Obrazy (`Image`/`Background`) porównujemy po **wskaźniku `Arc`**, nie po
-    /// zawartości — inaczej porównanie tapety 1080p co klatkę kosztowałoby więcej
-    /// niż samo rysowanie. Różne `Arc` o tej samej treści = „różne” (bezpieczny
-    /// false negative: po prostu przerysujemy).
+    /// Images (`Image`/`Background`) are compared by **the `Arc` pointer**, not by
+    /// content — otherwise comparing a 1080p wallpaper every frame would cost more
+    /// than drawing itself. Different `Arc` with the same content = "different" (safe
+    /// false negative: we simply redraw).
     pub fn same_as(&self, other: &Scene) -> bool {
         self.commands.len() == other.commands.len()
             && self
@@ -411,14 +419,14 @@ impl Scene {
                 .all(|(a, b)| same_command(a, b))
     }
 
-    /// Konserwatywny prostokąt, w którym `self` i `next` mogą się różnić.
+    /// Conservative rectangle in which `self` and `next` may differ.
     ///
-    /// `Some(Rect::ZERO)` = brak różnic, `None` = nie da się zawęzić (zmiana tła
-    /// albo struktury clipów) i wołający musi przyjąć całą powierzchnię.
+    /// `Some(Rect::ZERO)` = no differences, `None` = cannot be narrowed (background change
+    /// or clip structure change) and the caller must assume the whole surface.
     ///
-    /// Prostokąty są **nadmiarowe**, nigdy za małe: nadmiar kosztuje odczyt kilku
-    /// dodatkowych pikseli, a zbyt wąski prostokąt zostawiłby na ekranie stare piksele.
-    pub fn damage_bounds(&self, next: &Scene, text: &TextEngine) -> Option<Rect> {
+    /// The rectangles are **conservative**, never too small: excess costs reading a few
+    /// extra pixels, while too narrow a rectangle would leave old pixels on screen.
+    pub fn damage_bounds(&self, next: &Scene, text: &dyn TextLayout) -> Option<Rect> {
         if self.commands.len() != next.commands.len() {
             return None;
         }
@@ -456,10 +464,10 @@ fn same_command(a: &DrawCommand, b: &DrawCommand) -> bool {
     }
 }
 
-/// Nadmiarowy prostokąt zajmowany przez pojedyncze polecenie.
+/// Conservative rectangle occupied by a single command.
 ///
-/// `None` = polecenie może zmienić dowolny piksel (tło pulpitu, struktura clipów).
-pub(crate) fn command_area(cmd: &DrawCommand, text: &TextEngine) -> Option<Rect> {
+/// `None` = the command may change any pixel (desktop background, clip structure).
+pub(crate) fn command_area(cmd: &DrawCommand, text: &dyn TextLayout) -> Option<Rect> {
     match cmd {
         DrawCommand::Background { .. } | DrawCommand::PopClip => None,
         DrawCommand::FillRect { rect, .. }
@@ -548,6 +556,25 @@ fn points_bounds(points: &[Point], pad: f64) -> Option<Rect> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::text::TextEngine;
+
+    struct FixedLayout;
+
+    impl TextLayout for FixedLayout {
+        fn measure(&self, text: &str, size: f64, _weight: u16) -> luna_text::TextSize {
+            luna_text::TextSize::new(text.chars().count() as f64 * size * 0.5, size * 1.2)
+        }
+
+        fn measure_style(
+            &self,
+            text: &str,
+            size: f64,
+            weight: u16,
+            _italic: bool,
+        ) -> luna_text::TextSize {
+            self.measure(text, size, weight)
+        }
+    }
 
     #[test]
     fn builds_commands_in_order() {
@@ -561,10 +588,10 @@ mod tests {
         assert!(matches!(s.commands()[2], DrawCommand::PopClip));
     }
 
-    /// Scena jest buforem wielokrotnego użytku: **bez `clear()` komendy sumują się**
-    /// z klatki na klatkę, przez co renderer rysuje coraz więcej i aplikacja zwalnia
-    /// z każdą sekundą. Platforma czyści scenę przed każdym wywołaniem domknięcia;
-    /// ten test pilnuje samego kontraktu, na którym to polega.
+    /// The scene is a reusable buffer: **without `clear()` commands accumulate**
+    /// from frame to frame, so the renderer draws more and more and the application slows down
+    /// every second. The platform clears the scene before each closure call;
+    /// this test guards the contract this relies on.
     #[test]
     fn reused_scene_accumulates_until_cleared() {
         let mut s = Scene::new();
@@ -635,5 +662,18 @@ mod tests {
         let mut bg2 = Scene::new();
         bg2.background(Arc::new(ImageData::empty(4, 4)));
         assert_eq!(bg1.damage_bounds(&bg2, &text), None);
+    }
+
+    #[test]
+    fn damage_bounds_accepts_a_text_layout_trait_object() {
+        let mut a = Scene::new();
+        a.text(TextRun::new(Point::new(0.0, 20.0), "Hello", 14.0));
+        let mut b = Scene::new();
+        b.text(TextRun::new(Point::new(10.0, 20.0), "Hello", 14.0));
+        let damage = a
+            .damage_bounds(&b, &FixedLayout)
+            .expect("damage for moved text");
+        assert!(damage.width() >= 10.0);
+        assert!(damage.height() > 0.0);
     }
 }

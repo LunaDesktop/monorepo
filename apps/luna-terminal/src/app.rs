@@ -3,6 +3,7 @@
 use std::cell::RefCell;
 use std::error::Error;
 use std::process::{Command, Stdio};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -11,9 +12,9 @@ use libluna_core::{
     ButtonState, Color, Event, KeyEvent, Point, PointerButton, Rect, Size, Theme, ThemeSettings,
     WindowEvent,
 };
-use libluna_i18n::{set_locale, Locale};
+use libluna_i18n::LunaI18n;
 use libluna_platform::{run as run_app, AppConfig, Frame, WakeHandle};
-use libluna_render::{ImageData, ShapedText, TextEngine};
+use libluna_render::{ImageData, ShapedText, TextLayout};
 use libluna_widgets::{
     ControlsSide, HeaderBar, Menu, MenuEntry, Tab as WidgetTab, TabBar, WindowControl,
 };
@@ -176,6 +177,7 @@ struct SearchState {
 
 /// Stan aplikacji.
 pub struct App {
+    i18n: Rc<RefCell<LunaI18n>>,
     panes: Vec<Pane>,
     active: usize,
     /// Polecenie z `-e` / pierwszego argumentu; `None` = powłoka użytkownika.
@@ -209,7 +211,16 @@ pub struct App {
 
 impl App {
     pub fn new(command: Option<(String, Vec<String>)>, prefs: Prefs) -> Self {
+        Self::with_i18n(command, prefs, Rc::new(RefCell::new(crate::i18n::new("en"))))
+    }
+
+    pub fn with_i18n(
+        command: Option<(String, Vec<String>)>,
+        prefs: Prefs,
+        i18n: Rc<RefCell<LunaI18n>>,
+    ) -> Self {
         Self {
+            i18n,
             panes: Vec::new(),
             active: 0,
             command,
@@ -240,6 +251,21 @@ impl App {
         }
     }
 
+    /// Translates a key using this application's own i18n instance.
+    pub fn tr(&self, key: &str) -> String {
+        self.i18n.borrow().tr(key).to_owned()
+    }
+
+    /// Translates a key with `{arguments}` using this application's own i18n instance.
+    pub fn tr_args(&self, key: &str, args: &[(&str, &str)]) -> String {
+        self.i18n.borrow().tr_args(key, args)
+    }
+
+    /// Shared i18n instance for this application.
+    pub fn i18n(&self) -> &Rc<RefCell<LunaI18n>> {
+        &self.i18n
+    }
+
     fn pane(&self) -> &Pane {
         &self.panes[self.active.min(self.panes.len().saturating_sub(1))]
     }
@@ -254,7 +280,7 @@ impl App {
             .iter()
             .map(|pane| {
                 if pane.term.title.is_empty() {
-                    libluna_i18n::tr("Terminal")
+                    self.tr("Terminal")
                 } else {
                     pane.term.title.clone()
                 }
@@ -266,7 +292,7 @@ impl App {
         self.titles()
             .get(self.active)
             .cloned()
-            .unwrap_or_else(|| libluna_i18n::tr("Terminal"))
+            .unwrap_or_else(|| self.tr("Terminal"))
     }
 
     fn start(&mut self, frame: &mut Frame, theme: &Theme) {
@@ -329,7 +355,7 @@ impl App {
             Err(err) => {
                 let message = format!(
                     "\x1b[1;31m{}\x1b[0m\r\n{err}\r\n",
-                    libluna_i18n::tr("Luna Terminal: cannot start the pseudoterminal")
+                    self.tr("Luna Terminal: cannot start the pseudoterminal")
                 );
                 term.feed(message.as_bytes());
                 None
@@ -402,6 +428,7 @@ impl App {
         let mut close_due = Vec::new();
         let mut next_deadline: Option<Duration> = None;
         let hold = self.hold_open;
+        let exited_label = self.tr("process exited");
         for (index, pane) in self.panes.iter_mut().enumerate() {
             let events = pane
                 .pty
@@ -426,10 +453,7 @@ impl App {
                     }
                     PtyEvent::Exited(code) => {
                         if !hold && pane.close_at.is_none() {
-                            let note = format!(
-                                "\r\n\x1b[2m[{}: {code}]\x1b[0m\r\n",
-                                libluna_i18n::tr("process exited")
-                            );
+                            let note = format!("\r\n\x1b[2m[{}: {code}]\x1b[0m\r\n", exited_label);
                             pane.term.feed(note.as_bytes());
                             pane.close_at = Some(Instant::now() + Duration::from_millis(450));
                         }
@@ -550,36 +574,36 @@ impl App {
         self.context_menu = None;
     }
 
-    fn open_context_menu(&mut self, text: &TextEngine, size: Size, theme: &Theme, at: Point) {
+    fn open_context_menu(&mut self, text: &dyn TextLayout, size: Size, theme: &Theme, at: Point) {
         let selected = self
             .selection
             .is_some_and(|selection| !selection.is_empty());
         let mut entries = Vec::new();
         let mut actions = Vec::new();
 
-        let copy = MenuEntry::action(libluna_i18n::tr("Copy")).shortcut("Ctrl+Shift+C");
+        let copy = MenuEntry::action(self.tr("Copy")).shortcut("Ctrl+Shift+C");
         entries.push(if selected { copy } else { copy.disabled() });
         actions.push(Some(ContextAction::Copy));
 
-        let cut = MenuEntry::action(libluna_i18n::tr("Cut")).shortcut("Ctrl+Shift+X");
+        let cut = MenuEntry::action(self.tr("Cut")).shortcut("Ctrl+Shift+X");
         entries.push(if selected { cut } else { cut.disabled() });
         actions.push(Some(ContextAction::Cut));
 
-        entries.push(MenuEntry::action(libluna_i18n::tr("Paste")).shortcut("Ctrl+Shift+V"));
+        entries.push(MenuEntry::action(self.tr("Paste")).shortcut("Ctrl+Shift+V"));
         actions.push(Some(ContextAction::Paste));
         entries.push(MenuEntry::separator());
         actions.push(None);
-        entries.push(MenuEntry::action(libluna_i18n::tr("Select All")));
+        entries.push(MenuEntry::action(self.tr("Select All")));
         actions.push(Some(ContextAction::SelectAll));
         entries.push(MenuEntry::separator());
         actions.push(None);
-        entries.push(MenuEntry::action(libluna_i18n::tr("New Tab")).shortcut("Ctrl+Shift+T"));
+        entries.push(MenuEntry::action(self.tr("New Tab")).shortcut("Ctrl+Shift+T"));
         actions.push(Some(ContextAction::NewTab));
         if self.panes.len() > 1 {
-            entries.push(MenuEntry::action(libluna_i18n::tr("Close Tab")).shortcut("Ctrl+Shift+W"));
+            entries.push(MenuEntry::action(self.tr("Close Tab")).shortcut("Ctrl+Shift+W"));
             actions.push(Some(ContextAction::CloseTab));
         }
-        entries.push(MenuEntry::action(libluna_i18n::tr("Settings")).shortcut("Ctrl+,"));
+        entries.push(MenuEntry::action(self.tr("Settings")).shortcut("Ctrl+,"));
         actions.push(Some(ContextAction::Settings));
 
         let menu = Menu::new(entries);
@@ -886,7 +910,7 @@ impl App {
         frame: &mut Frame,
         lay: &ui::Layout,
         theme: &Theme,
-        text: &TextEngine,
+        text: &dyn TextLayout,
     ) {
         let events = frame.events.to_vec();
         for event in &events {
@@ -943,7 +967,7 @@ impl App {
         }
     }
 
-    fn update_hover(&mut self, lay: &ui::Layout, theme: &Theme, text: &TextEngine, p: Point) {
+    fn update_hover(&mut self, lay: &ui::Layout, theme: &Theme, text: &dyn TextLayout, p: Point) {
         if lay.header.contains(p) {
             self.hover = HeaderBar::new()
                 .controls(ControlsSide::Right)
@@ -969,7 +993,7 @@ impl App {
         frame: &mut Frame,
         lay: &ui::Layout,
         theme: &Theme,
-        text: &TextEngine,
+        text: &dyn TextLayout,
         button: &libluna_core::PointerEvent,
     ) {
         let p = button.position;
@@ -992,7 +1016,8 @@ impl App {
         match (button.button, button.state) {
             (PointerButton::Left, ButtonState::Pressed) => {
                 if self.settings_open {
-                    if let Some(hit) = ui::settings_hit(frame.size, theme, p) {
+                    let hit = ui::settings_hit(frame.size, theme, p, &self.i18n.borrow());
+                    if let Some(hit) = hit {
                         self.apply_settings(frame, hit);
                     }
                     return;
@@ -1070,7 +1095,7 @@ impl App {
         &mut self,
         lay: &ui::Layout,
         theme: &Theme,
-        text: &TextEngine,
+        text: &dyn TextLayout,
         scroll: &libluna_core::ScrollEvent,
     ) {
         if self.context_menu.is_some() {
@@ -1167,7 +1192,7 @@ impl App {
         }
     }
 
-    fn tab_bar(&self, rect: libluna_core::Rect, text: &TextEngine, theme: &Theme) -> TabBar {
+    fn tab_bar(&self, rect: libluna_core::Rect, text: &dyn TextLayout, theme: &Theme) -> TabBar {
         let tabs: Vec<WidgetTab> = self
             .titles()
             .into_iter()
@@ -1181,7 +1206,7 @@ impl App {
     }
 
     /// Przewija pasek tak, żeby aktywna zakładka była widoczna.
-    fn ensure_active_tab(&mut self, lay: &ui::Layout, theme: &Theme, text: &TextEngine) {
+    fn ensure_active_tab(&mut self, lay: &ui::Layout, theme: &Theme, text: &dyn TextLayout) {
         if self.panes.len() < 2 {
             return;
         }
@@ -1329,8 +1354,9 @@ pub fn run() -> Result<(), Box<dyn Error>> {
         return Ok(());
     }
 
-    set_locale(Locale::from_env());
-    libluna_i18n::load_catalogs_from_dirs();
+    let i18n = Rc::new(RefCell::new(crate::i18n::from_config()));
+    let title = i18n.borrow().tr("Terminal").to_owned();
+    let poll_i18n = Rc::clone(&i18n);
 
     let mut prefs = Prefs::load();
     if let Some(size) = std::env::var("LUNA_TERMINAL_FONT_SIZE")
@@ -1342,7 +1368,8 @@ pub fn run() -> Result<(), Box<dyn Error>> {
     }
     let system_dark = libluna_core::system_dark();
 
-    let config = AppConfig::new("Terminal")
+    let config = AppConfig::new(title)
+        .poll(move || poll_i18n.borrow_mut().poll_config())
         .app_id("eu.luna.Terminal")
         .initial_size(900, 600)
         .settings(ThemeSettings::load())
@@ -1351,7 +1378,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
         .escape_to_exit(false)
         .monospace(true);
 
-    let mut app = App::new(command, prefs);
+    let mut app = App::with_i18n(command, prefs, i18n);
     run_app(config, move |frame: &mut Frame| {
         let theme = frame.settings().resolve_themed(frame.system_dark());
 
@@ -1384,6 +1411,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
             app.panes.len(),
         );
         app.ensure_active_tab(&lay, &theme, text);
+        let i18n = app.i18n.borrow();
         let titles = app.titles();
         let view = ui::ViewState {
             term: &app.pane().term,
@@ -1399,6 +1427,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
             font_size: app.prefs.font_size,
             prefs: &app.prefs,
             egg: app.egg.as_ref(),
+            i18n: &i18n,
             search: app.search.active.then(|| ui::SearchView {
                 query: &app.search.query,
                 current: app.search.current,
@@ -1414,6 +1443,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                 frame.size,
                 &app.prefs,
                 app.pointer,
+                &i18n,
             );
         }
         if let Some(menu) = &app.context_menu {
@@ -1661,6 +1691,7 @@ mod tests {
 
     use super::*;
     use libluna_core::{Modifiers, Size};
+    use libluna_render::TextEngine;
 
     fn key(keysym: u32, text: Option<&str>) -> KeyEvent {
         KeyEvent {

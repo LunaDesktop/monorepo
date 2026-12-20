@@ -1,11 +1,11 @@
-//! `Bin` — kontener jednego dziecka z wcięciem i wyrównaniem.
+//! `Bin` — single-child container with padding and alignment.
 //!
-//! Pomocnik układu (nie rysuje nic): [`Bin::content_rect`] wylicza prostokąt dziecka o zadanym
-//! naturalnym rozmiarze wewnątrz prostokąta, zgodnie z wcięciem i wyrównaniem.
+//! Layout helper (draws nothing): [`Bin::content_rect`] computes the child's rectangle with the given
+//! natural size inside the rectangle, according to padding and alignment.
 
 use libluna_core::{Insets, Rect, Size};
 
-/// Wyrównanie wzdłuż osi.
+/// Alignment along an axis.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum BinAlign {
     Start,
@@ -14,7 +14,7 @@ pub enum BinAlign {
     End,
 }
 
-/// Kontener jednego dziecka.
+/// Single-child container.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Bin {
     padding: Insets,
@@ -48,7 +48,7 @@ impl Bin {
         self
     }
 
-    /// Prostokąt dziecka o rozmiarze `child` wewnątrz `rect`.
+/// Rectangle of the child of size `child` inside `rect`.
     pub fn content_rect(&self, rect: Rect, child: Size) -> Rect {
         let inner = rect.deflate(self.padding);
         let w = child.width.min(inner.width());

@@ -1,6 +1,6 @@
-//! `CheckButton` — pole wyboru (checkbox) z etykietą.
+//! `CheckButton` — checkbox with a label.
 //!
-//! Widget immediate: trzyma stan zaznaczenia. Aplikacja woła [`CheckButton::paint`] oraz
+//! Immediate widget: holds the checked state. The application calls [`CheckButton::paint`] and
 //! [`CheckButton::click_at`].
 
 use libluna_core::style::weight;
@@ -9,13 +9,26 @@ use libluna_core::{Point, Rect, Theme};
 use crate::ctx::PaintCtx;
 use crate::focus::paint_focus_ring;
 
-/// Pole wyboru.
-#[derive(Debug, Clone, Default)]
+/// Checkbox.
+#[derive(Debug, Clone)]
 pub struct CheckButton {
     label: String,
     checked: bool,
     hovered: bool,
     focused: bool,
+    enabled: bool,
+}
+
+impl Default for CheckButton {
+    fn default() -> Self {
+        Self {
+            label: String::new(),
+            checked: false,
+            hovered: false,
+            focused: false,
+            enabled: true,
+        }
+    }
 }
 
 impl CheckButton {
@@ -24,6 +37,19 @@ impl CheckButton {
             label: label.into(),
             ..Self::default()
         }
+    }
+
+    pub fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
+
+    pub fn set_enabled(&mut self, enabled: bool) {
+        self.enabled = enabled;
+    }
+
+    pub fn is_enabled(&self) -> bool {
+        self.enabled
     }
 
     pub fn label(&self) -> &str {
@@ -42,7 +68,7 @@ impl CheckButton {
         self.hovered = hovered;
     }
 
-    /// Pierścień fokusu (nawigacja `Tab`) rysowany wokół kwadratu.
+    /// Focus ring (`Tab` navigation) drawn around the square.
     pub fn set_focused(&mut self, focused: bool) {
         self.focused = focused;
     }
@@ -51,7 +77,7 @@ impl CheckButton {
         self.focused
     }
 
-    /// Prostokąt kwadratu (checkbox) po lewej stronie wiersza.
+    /// Rect of the square (checkbox) on the left side of the row.
     pub fn box_rect(&self, rect: Rect, theme: &Theme) -> Rect {
         let size = theme.metrics.check.size;
         Rect::from_xywh(rect.x(), rect.center().y - size / 2.0, size, size)
@@ -61,9 +87,9 @@ impl CheckButton {
         rect.contains(p)
     }
 
-    /// Przełącza zaznaczenie, jeśli kliknięto w obszar. Zwraca `true` przy trafieniu.
+    /// Toggles the checked state if the area was clicked. Returns `true` on hit.
     pub fn click_at(&mut self, rect: Rect, p: Point) -> bool {
-        if rect.contains(p) {
+        if self.enabled && rect.contains(p) {
             self.checked = !self.checked;
             true
         } else {
@@ -78,29 +104,47 @@ impl CheckButton {
         let b = self.box_rect(rect, &theme);
 
         if self.checked {
-            ctx.scene.fill_rounded_rect(b, radius, colors.accent);
-            // „Ptaszek”.
+            let fill = if self.enabled {
+                colors.accent
+            } else {
+                colors.accent.scale_alpha(0.35)
+            };
+            ctx.scene.fill_rounded_rect(b, radius, fill);
             let s = b.width();
+            let check_color = if self.enabled {
+                colors.accent_fg
+            } else {
+                colors.dim_text
+            };
             ctx.scene.stroke_line(
                 Point::new(b.x() + s * 0.24, b.y() + s * 0.54),
                 Point::new(b.x() + s * 0.43, b.y() + s * 0.72),
                 2.0,
-                colors.accent_fg,
+                check_color,
             );
             ctx.scene.stroke_line(
                 Point::new(b.x() + s * 0.43, b.y() + s * 0.72),
                 Point::new(b.x() + s * 0.78, b.y() + s * 0.28),
                 2.0,
-                colors.accent_fg,
+                check_color,
             );
         } else {
-            let fill = if self.hovered {
+            let fill = if !self.enabled {
+                colors.shade.scale_alpha(0.5)
+            } else if self.hovered {
                 colors.shade.scale_alpha(1.8)
             } else {
                 colors.shade
             };
             ctx.scene.fill_rounded_rect(b, radius, fill);
-            ctx.scene.stroke_rounded_rect(b, radius, 1.0, colors.border);
+            ctx.scene.stroke_rounded_rect(
+                b,
+                radius,
+                1.0,
+                colors
+                    .border
+                    .scale_alpha(if self.enabled { 1.0 } else { 0.5 }),
+            );
         }
 
         ctx.label_left(
@@ -109,7 +153,11 @@ impl CheckButton {
             &self.label,
             theme.typography.body.size,
             weight::NORMAL,
-            colors.text,
+            if self.enabled {
+                colors.text
+            } else {
+                colors.dim_text
+            },
         );
 
         if self.focused {
@@ -134,6 +182,19 @@ mod tests {
         assert!(c.checked());
         assert!(!c.click_at(rect(), Point::new(500.0, 17.0)));
         assert!(c.checked());
+    }
+
+    #[test]
+    fn default_is_enabled() {
+        assert!(CheckButton::default().is_enabled());
+    }
+
+    #[test]
+    fn disabled_checkbox_ignores_clicks() {
+        let mut c = CheckButton::new("X").enabled(false);
+        assert!(!c.click_at(rect(), Point::new(10.0, 17.0)));
+        assert!(!c.checked());
+        assert!(!c.is_enabled());
     }
 
     #[test]

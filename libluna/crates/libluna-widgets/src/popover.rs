@@ -1,14 +1,14 @@
-//! `Popover` — generyczny panel unoszący się nad kotwicą (GTK4).
+//! `Popover` — generic panel floating above an anchor (GTK4).
 //!
-//! W odróżnieniu od [`Menu`](crate::Menu) (gotowy popover z listą pozycji), `Popover` daje
-//! samo **umiejscowienie i chrome**: cztery kierunki (`Below`/`Above`/`Right`/`Left`),
-//! przycinanie do widoku i zamykanie po kliknięciu poza. Treść rysuje aplikacja.
+//! Unlike [`Menu`](crate::Menu) (a ready-made popover with a list of items), `Popover` provides
+//! only **positioning and chrome**: four directions (`Below`/`Above`/`Right`/`Left`),
+//! clamping to the view and closing on an outside click. The application draws the content.
 
 use libluna_core::{Point, Rect, Size, Theme};
 
 use crate::ctx::PaintCtx;
 
-/// Kierunek osadzenia popovera względem kotwicy.
+/// Direction in which the popover is placed relative to the anchor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PopoverPlacement {
     #[default]
@@ -18,7 +18,7 @@ pub enum PopoverPlacement {
     Left,
 }
 
-/// Panel unoszący się nad kotwicą.
+/// Panel floating above an anchor.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Popover {
     placement: PopoverPlacement,
@@ -45,7 +45,7 @@ impl Popover {
         self.open = open;
     }
 
-    /// Przełącza stan; zwraca nowy stan.
+/// Toggles the state; returns the new state.
     pub fn toggle(&mut self) -> bool {
         self.open = !self.open;
         self.open
@@ -55,7 +55,7 @@ impl Popover {
         self.open = false;
     }
 
-    /// Umieszcza panel o rozmiarze `size` przy `anchor`, przycinając do `viewport`.
+/// Places the panel of size `size` at `anchor`, clamping to `viewport`.
     pub fn place(&self, anchor: Rect, size: Size, viewport: Rect, theme: &Theme) -> Rect {
         let margin = theme.spacing.sm;
         let gap = theme.spacing.xs.max(6.0);
@@ -72,12 +72,12 @@ impl Popover {
         Rect::from_xywh(x, y, size.width, size.height)
     }
 
-    /// Czy klik w `p` powinien zamknąć popover (poza panelem i poza kotwicą).
+/// Whether a click at `p` should close the popover (outside the panel and outside the anchor).
     pub fn dismiss_at(&self, panel: Rect, anchor: Rect, p: Point) -> bool {
         !panel.contains(p) && !anchor.contains(p)
     }
 
-    /// Rysuje chrome panelu (tło karty + obramowanie).
+/// Draws the panel chrome (card background + border).
     pub fn paint(&self, ctx: &mut PaintCtx, panel: Rect) {
         let theme = *ctx.theme;
         ctx.scene

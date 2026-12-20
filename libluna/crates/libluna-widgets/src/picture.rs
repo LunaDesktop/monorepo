@@ -1,8 +1,8 @@
-//! `Picture` — obraz z dopasowaniem treści (odpowiednik GTK4 `GtkPicture`).
+//! `Picture` — image with content fitting (GTK4 `GtkPicture` equivalent).
 //!
-//! Widget immediate: [`Picture::dest_rect`] liczy prostokąt docelowy z zachowaniem
-//! proporcji wg [`ContentFit`], a [`Picture::paint`] rysuje obraz (przy `Cover` przycina
-//! do obszaru).
+//! Immediate widget: [`Picture::dest_rect`] computes the destination rectangle preserving
+//! aspect ratio according to [`ContentFit`], and [`Picture::paint`] draws the image (with `Cover` it clips
+//! to the area).
 
 use std::sync::Arc;
 
@@ -11,23 +11,23 @@ use libluna_render::ImageData;
 
 use crate::ctx::PaintCtx;
 
-/// Sposób dopasowania obrazu do obszaru.
+/// How the image is fitted to the area.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ContentFit {
-    /// Rozciągnij (ignoruje proporcje).
+/// Stretch (ignores aspect ratio).
     Fill,
-    /// Zmieść cały obraz (zachowuje proporcje, może zostawić pasy).
+/// Fit the whole image (preserves aspect ratio, may leave bands).
     #[default]
     Contain,
-    /// Wypełnij obszar (zachowuje proporcje, przycina nadmiar).
+/// Fill the area (preserves aspect ratio, clips the excess).
     Cover,
-    /// Dopasuj szerokość.
+/// Fit width.
     FitWidth,
-    /// Dopasuj wysokość.
+/// Fit height.
     FitHeight,
 }
 
-/// Obraz z dopasowaniem.
+/// Image with fitting.
 #[derive(Debug, Clone, Default)]
 pub struct Picture {
     image: Option<Arc<ImageData>>,
@@ -39,7 +39,7 @@ impl Picture {
         Self::default()
     }
 
-    /// Obraz z domyślnym dopasowaniem `Contain`.
+/// Image with default `Contain` fitting.
     pub fn with_image(image: Arc<ImageData>) -> Self {
         Self {
             image: Some(image),
@@ -63,7 +63,7 @@ impl Picture {
         self.fit
     }
 
-    /// Prostokąt, w którym obraz zostanie narysowany (z zachowaniem proporcji wg `fit`).
+/// Rectangle in which the image will be drawn (preserving aspect ratio according to `fit`).
     pub fn dest_rect(&self, area: Rect) -> Rect {
         let Some(img) = &self.image else {
             return area;
@@ -96,7 +96,7 @@ impl Picture {
         }
     }
 
-    /// Rysuje obraz w obszarze `area`.
+/// Draws the image in the `area`.
     pub fn paint(&self, ctx: &mut PaintCtx, area: Rect) {
         let Some(img) = &self.image else {
             return;

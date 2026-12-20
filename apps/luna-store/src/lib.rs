@@ -28,3 +28,5 @@ pub mod ui;
 pub mod worker;
 
 pub use app::run;
+
+pub mod i18n;

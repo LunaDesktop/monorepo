@@ -1,7 +1,7 @@
-//! `SplitButton` — przycisk dzielony: akcja główna + osobna część ze strzałką (menu).
+//! `SplitButton` — split button: main action + separate arrow part (menu).
 //!
-//! Widget immediate: [`SplitButton::rects`] dzieli prostokąt na część główną i strzałkę,
-//! [`SplitButton::main_at`] / [`SplitButton::arrow_at`] obsługują kliknięcia.
+//! Immediate widget: [`SplitButton::rects`] splits the rect into the main part and arrow,
+//! [`SplitButton::main_at`] / [`SplitButton::arrow_at`] handle clicks.
 
 use libluna_core::style::weight;
 use libluna_core::{Point, Rect, Theme};
@@ -9,14 +9,14 @@ use libluna_core::{Point, Rect, Theme};
 use crate::ctx::PaintCtx;
 use crate::icon;
 
-/// Przycisk dzielony.
+/// Split button.
 #[derive(Debug, Clone, Default)]
 pub struct SplitButton {
     label: String,
     enabled: bool,
 }
 
-/// Podział przycisku na część główną i strzałkę.
+/// Split of the button into the main part and arrow.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SplitRects {
     pub main: Rect,
@@ -48,7 +48,7 @@ impl SplitButton {
         theme.metrics.button.height
     }
 
-    /// Podział prostokąta (część główna z lewej, strzałka z prawej).
+    /// Rect split (main part on the left, arrow on the right).
     pub fn rects(&self, rect: Rect, theme: &Theme) -> SplitRects {
         let arrow_w = theme.metrics.split.arrow_w;
         SplitRects {

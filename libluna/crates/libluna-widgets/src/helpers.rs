@@ -1,20 +1,20 @@
-//! Pomocniki układu i „chrome”: `ToolbarView`, `WindowTitle`, `Clamp`, `WrapBox`,
+//! Layout and “chrome” helpers: `ToolbarView`, `WindowTitle`, `Clamp`, `WrapBox`,
 //! `BreakpointBin`, `ButtonContent`.
 
 use libluna_core::style::weight;
 use libluna_core::{Point, Rect, Size, Theme};
-use libluna_render::TextEngine;
+use libluna_render::TextLayout;
 
 use crate::ctx::PaintCtx;
 
-/// Pasek górny + treść + pasek dolny.
+/// Top bar + content + bottom bar.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ToolbarView {
     top: f64,
     bottom: f64,
 }
 
-/// Podział na pasek górny, treść i pasek dolny.
+/// Division into top bar, content and bottom bar.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ToolbarRects {
     pub top: Option<Rect>,
@@ -37,7 +37,7 @@ impl ToolbarView {
         self
     }
 
-    /// Prostokąty pasków (o ile mają dodatnią wysokość) i treści.
+    /// Rectangles of the bars (if they have positive height) and content.
     pub fn rects(&self, rect: Rect) -> ToolbarRects {
         let top =
             (self.top > 0.0).then(|| Rect::from_xywh(rect.x(), rect.y(), rect.width(), self.top));
@@ -59,14 +59,14 @@ impl ToolbarView {
     }
 }
 
-/// Tytuł okna (z opcjonalnym podtytułem), wyśrodkowany.
+/// Window title (with optional subtitle), centered.
 #[derive(Debug, Clone, Default)]
 pub struct WindowTitle {
     title: String,
     subtitle: Option<String>,
 }
 
-/// Prostokąty tytułu i podtytułu.
+/// Title and subtitle rectangles.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct WindowTitleRects {
     pub title: Rect,
@@ -133,7 +133,7 @@ impl WindowTitle {
     }
 }
 
-/// Ograniczenie szerokości treści (wyśrodkowane).
+/// Content width constraint (centered).
 #[derive(Debug, Clone, Copy)]
 pub struct Clamp {
     max_width: f64,
@@ -150,7 +150,7 @@ impl Clamp {
         Self { max_width }
     }
 
-    /// Prostokąt treści: pełna wysokość, szerokość ograniczona i wyśrodkowana.
+    /// Content rectangle: full height, constrained and centered width.
     pub fn content_rect(&self, rect: Rect) -> Rect {
         let w = rect.width().min(self.max_width);
         Rect::from_xywh(
@@ -162,7 +162,7 @@ impl Clamp {
     }
 }
 
-/// Zawijanie elementów w kolejne linie (flow).
+/// Wrapping elements into successive lines (flow).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct WrapBox {
     spacing: f64,
@@ -184,7 +184,7 @@ impl WrapBox {
         self
     }
 
-    /// Rozmieszcza elementy o zadanych naturalnych rozmiarach, zawijając do szerokości `width`.
+    /// Arranges elements of the given natural sizes, wrapping to width `width`.
     pub fn layout(&self, rect: Rect, sizes: &[Size]) -> Vec<Rect> {
         let mut out = Vec::with_capacity(sizes.len());
         let mut x = rect.x();
@@ -203,7 +203,7 @@ impl WrapBox {
         out
     }
 
-    /// Wysokość potrzebna na zawinięcie elementów w szerokości `width`.
+    /// Height needed to wrap elements within width `width`.
     pub fn height(&self, width: f64, sizes: &[Size]) -> f64 {
         let mut x = 0.0;
         let mut y = 0.0;
@@ -221,7 +221,7 @@ impl WrapBox {
     }
 }
 
-/// Punkt przełamania (breakpoint) — responsywny układ wg szerokości.
+/// Breakpoint — responsive layout by width.
 #[derive(Debug, Clone, Default)]
 pub struct BreakpointBin {
     breakpoints: Vec<f64>,
@@ -238,13 +238,13 @@ impl BreakpointBin {
         &self.breakpoints
     }
 
-    /// Indeks aktywnego progu (liczba progów <= szerokości).
+    /// Active threshold index (number of thresholds <= width).
     pub fn active(&self, width: f64) -> usize {
         self.breakpoints.iter().filter(|b| width >= **b).count()
     }
 }
 
-/// Układ zawartości przycisku: ikona (opcjonalna) + etykieta, wyśrodkowane.
+/// Button content layout: icon (optional) + label, centered.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ButtonContent {
     icon: bool,
@@ -259,12 +259,12 @@ impl ButtonContent {
         Self { icon: true }
     }
 
-    /// Zwraca `(opcjonalny prostokąt ikony, prostokąt etykiety)`.
+    /// Returns `(optional icon rectangle, label rectangle)`.
     pub fn layout(
         &self,
         rect: Rect,
         theme: &Theme,
-        text: &TextEngine,
+        text: &dyn TextLayout,
         label: &str,
     ) -> (Option<Rect>, Rect) {
         let body = theme.typography.body.size;
@@ -282,13 +282,13 @@ impl ButtonContent {
     }
 }
 
-/// Obszar chwytu okna (`GtkWindowHandle`): rozstrzyga, czy punkt w pasku tytułu służy
-/// do **przeciągania okna**, czy trafia w kontrolkę (wtedy nie jest uchwytem).
+/// Window handle area (`GtkWindowHandle`): determines whether a point in the title bar is
+/// for **dragging the window**, or hits a control (then it is not a handle).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct WindowHandle;
 
 impl WindowHandle {
-    /// Czy `p` leży w `bar` i nie trafia w żadną z kontrolek.
+    /// Whether `p` lies in `bar` and does not hit any of the controls.
     pub fn is_drag_region(bar: Rect, controls: &[Rect], p: Point) -> bool {
         bar.contains(p) && !controls.iter().any(|c| c.contains(p))
     }

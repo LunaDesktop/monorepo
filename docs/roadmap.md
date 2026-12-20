@@ -15,10 +15,12 @@ a na końcu odtworzył realne aplikacje środowiska Luna z makiet.
 - Do weryfikacji na żywo: uruchomienie na kompozytorze Selene (`cargo run --manifest-path apps/luna-demo/Cargo.toml`).
 
 ## M0.5 — Wielojęzyczność i wygląd — ✅ UKOŃCZONE
-- `libluna-i18n`: system tłumaczeń bez gettext (klucz = angielski napis). **Każdy język w osobnym
-  pliku** `i18n/<kod>.lang` (wbudowane pl/en/de przez `include_str!`) oraz doładowywanie
-  w runtime z `~/.config/luna/i18n`, `~/.local/share/luna/i18n`, `/usr/share/luna/i18n`;
-  wykrywanie z `LANG`/`LC_*`, globalne przełączanie, `languages()`/`language_name()`, makro `t!`.
+- `libluna-i18n`: czysty, instancyjny silnik tłumaczeń bez gettext (klucz = angielski napis)
+  i bez stanu globalnego — aplikacja tworzy własny `Translations`.
+- `luna-i18n`: polityka Luny i globalny runtime — **każdy język w osobnym pliku**
+  `i18n/<kod>.lang` (wbudowane pl/en/de przez `include_str!`) oraz doładowywanie w runtime
+  z `~/.config/luna/i18n`, `~/.local/share/luna/i18n`, `/usr/share/luna/i18n`; wykrywanie
+  z `LANG`/`LC_*`, globalne przełączanie, `languages()`/`language_name()`, makro `t!`.
 - `libluna-core`: `ThemePreference` (Auto/Jasny/Ciemny), `Accent` (9 kolorów), `ThemeSettings`
   z rozwiązywaniem motywu i zapisem do `~/.config/luna/theme.conf`.
 - `libluna-platform`: zdarzenia wejścia (wskaźnik, klawiatura, scroll) przekazywane do `Frame`;

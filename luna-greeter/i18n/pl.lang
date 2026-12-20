@@ -1,0 +1,21 @@
+# luna-greeter — katalog tłumaczeń pakietu.
+Sign In = Zaloguj się
+Other accounts = Inne konta
+Select an account = Wybierz konto
+Signing in… = Logowanie…
+Starting session… = Uruchamianie sesji…
+Starting Luna… = Uruchamiam Lunę…
+Logged in = Zalogowano
+Reconnect = Połącz ponownie
+System options = Opcje systemu
+Rescue mode = Tryb awaryjny
+Console = Konsola
+System action failed = Nie udało się wykonać akcji systemowej
+Starting settings… = Uruchamianie Ustawień…
+Preview mode — login disabled = Tryb podglądu — logowanie wyłączone
+Connecting to greetd… = Łączenie z greetd…
+Connection to greetd failed = Nie można połączyć się z greetd
+Incorrect username or password = Nieprawidłowa nazwa użytkownika lub hasło
+Login failed = Logowanie nie powiodło się
+Password is required = Podaj hasło
+Username is required = Podaj nazwę użytkownika

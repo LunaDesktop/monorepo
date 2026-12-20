@@ -3,6 +3,7 @@
 use libluna::core::style::weight;
 use libluna::core::{ScrollEvent, WindowEvent};
 use libluna::prelude::*;
+use libluna::render::TextLayout;
 use libluna::widgets::{
     ellipsize, ellipsize_weighted, Button, ButtonVariant, ControlsSide, HeaderBar, PaintCtx,
     TitleAlign, WindowControl,
@@ -250,7 +251,7 @@ fn dash(value: &str) -> String {
 }
 
 /// Rysuje całą klatkę.
-pub fn paint(app: &mut App, scene: &mut Scene, size: Size, theme: &Theme, text: &TextEngine) {
+pub fn paint(app: &mut App, scene: &mut Scene, size: Size, theme: &Theme, text: &dyn TextLayout) {
     let chrome = chrome(size, theme, app.status.is_some());
     let mut ctx = PaintCtx::new(scene, theme, text);
 
@@ -349,7 +350,13 @@ pub fn paint(app: &mut App, scene: &mut Scene, size: Size, theme: &Theme, text: 
     }
 }
 
-fn paint_packages(ctx: &mut PaintCtx, app: &mut App, body: Rect, theme: &Theme, text: &TextEngine) {
+fn paint_packages(
+    ctx: &mut PaintCtx,
+    app: &mut App,
+    body: Rect,
+    theme: &Theme,
+    text: &dyn TextLayout,
+) {
     sync_list_height(app);
     let offset = app.list_scroll.offset();
     let stride = ROW_H + ROW_GAP;
@@ -462,7 +469,7 @@ fn paint_picker(
     picker: &mut Picker,
     size: Size,
     theme: &Theme,
-    text: &TextEngine,
+    text: &dyn TextLayout,
 ) {
     ctx.scene.fill_rect(
         Rect::from_xywh(0.0, 0.0, size.width, size.height),
@@ -663,7 +670,7 @@ fn paint_info(
     package: &luna_package::registry::InstalledPackage,
     size: Size,
     theme: &Theme,
-    text: &TextEngine,
+    text: &dyn TextLayout,
     pointer: Option<Point>,
 ) {
     ctx.scene.fill_rect(
@@ -742,7 +749,7 @@ fn paint_install(
     pending: &PendingInstall,
     size: Size,
     theme: &Theme,
-    text: &TextEngine,
+    text: &dyn TextLayout,
     pointer: Option<Point>,
 ) {
     ctx.scene.fill_rect(
@@ -889,7 +896,7 @@ fn handle_press(
     point: Point,
     size: Size,
     theme: &Theme,
-    text: &TextEngine,
+    text: &dyn TextLayout,
     chrome: &Chrome,
     header: &HeaderBar,
 ) {
@@ -1152,7 +1159,7 @@ pub fn handle_events(
     events: &[Event],
     size: Size,
     theme: &Theme,
-    text: &TextEngine,
+    text: &dyn TextLayout,
 ) {
     let chrome = chrome(size, theme, app.status.is_some());
     let header = HeaderBar::new().controls(ControlsSide::Right);

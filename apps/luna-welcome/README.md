@@ -1,7 +1,9 @@
 # Luna Welcome (`luna-welcome`)
 
-Powitanie w środowisku Luna na libLunie: wersja systemu, najnowsze zmiany,
-skróty do Sklepu/Ustawień/dokumentacji oraz — na obrazie live — wyraźne
+Centrum powitalne środowiska Luna na libLunie: panel boczny z sekcjami,
+panorama powitalna, skróty do Sklepu/Ustawień/dokumentacji, weryfikowalna
+lista pierwszych kroków, nowości z dokumentacji dystrybucji oraz galeria
+zrzutów ekranu aplikacji ekosystemu. Na obrazie live pojawia się wyraźne
 przekierowanie do **Luna Installer**.
 
 ```sh
@@ -11,11 +13,25 @@ cargo test
 cargo run --bin welcome-render -- --live --dark /tmp/welcome.png
 ```
 
-## Wygląd
+## Wygląd i strony
 
-Nowoczesny ekran powitalny: karta z „zorzą” i księżycem, kafelki startowe
-(3 w rzędzie, w kolumnie przy wąskim oknie) oraz timeline nowości z pigułkami
-wersji. Podglądy: `docs/images/luna-welcome-dark.png` i `luna-welcome-light.png`.
+- **Strona główna** — panorama z nazwą i wersją systemu (`os-info`), cztery
+  kafelki szybkich akcji, karta „Pierwsze kroki” z podglądem aplikacji, panel
+  „Nowości w Lunie” i trzy karty (wsparcie, społeczność, rozwój).
+- **Pierwsze kroki** — szczegółowa lista z realną weryfikacją stanu,
+  przyciskami akcji i odświeżaniem.
+- **Aktualizacje** — status systemu, wybór źródła nowości (auto/plik/sieć)
+  i pełna lista zmian.
+- **Aplikacje i możliwości** — wykryte możliwości środowiska (Wayland,
+  kompozytor, architektura, dostępne aplikacje) oraz galeria zrzutów ekranu.
+- **Dostosuj system**, **Pomoc i dokumentacja**, **O Lunie** — skróty do
+  odpowiednich stron Ustawień, dokumentacji i informacje z pakietu wydania.
+
+Podglądy: `docs/images/luna-welcome-dark.png` i `luna-welcome-light.png`,
+dodatkowo zrzuty poszczególnych stron `luna-welcome-*.png`.
+
+Skróty klawiszowe: `Tab`/`Shift+Tab` (fokus), `Enter` (akcja), `↑`/`↓`
+(przewijanie), `?` (dokumentacja), `Esc`/`Ctrl+W` (zamknięcie).
 
 ## Zachowanie
 
@@ -27,11 +43,24 @@ wersji. Podglądy: `docs/images/luna-welcome-dark.png` i `luna-welcome-light.png
   (albo program wskazany przez `LUNA_INSTALLER`).
 - Na zainstalowanym systemie nie ma przycisku instalatora — zostają skróty do
   Sklepu, Ustawień i dokumentacji.
+- **Nazwa i wersja systemu** pochodzą z `os-info` (`/etc/luna-release`,
+  `/etc/pagan-release`, `/etc/os-release`): `NAME`/`PRETTY_NAME`, `VERSION_ID`
+  (skracana do `0.6.0`), architektura procesu i nazwa sesji (`Wayland`/`X11`).
+  `LUNA_SYSTEM_NAME` i `LUNA_VERSION` mogą nadpisać wartości w sesji.
+- **Pierwsze kroki są weryfikowane** (moduł `steps`):
+  - *Aktualizacje* — sukces w dzienniku Sklepu (`operations.log`) albo sonda
+    menedżera pakietów (`checkupdates` / `pacman -Qu` / `apt-get -s upgrade` /
+    `dnf check-update`),
+  - *Aplikacje* — dodatkowe wpisy `.desktop` poza podstawowymi aplikacjami Luny,
+  - *Wygląd* — zmienione `theme.conf` lub pliki tapety/ikon/czcionek,
+  - *Możliwości Luny* — odwiedzenie strony „Aplikacje i możliwości”
+    (`explored = true` w `welcome.conf`).
 - **Dokumentacja** („Read the documentation”) otwiera adres z pakietu wydania
   („os-info”): `LUNA_DOC_URL` → `DOCUMENTATION_URL`/`DOC_URL`/`DOCS_URL`
   z `/etc/luna-release`, `/etc/pagan-release` lub `/etc/os-release` → lokalny
   `share/os-info/docs/index.html`. Gdy wydanie nic nie poda — domyślne
-  `https://luna.paganlinux.eu/docs/`.
+  `https://luna.paganlinux.eu/docs/`. Podobnie `SUPPORT_URL`, `COMMUNITY_URL`,
+  `DEVELOP_URL` i `NEWS_URL` można zdefiniować w pliku wydania.
 - Powitanie **nie zmienia dysku ani ustawień systemowych**. Uruchamia wyłącznie
   inne aplikacje (`luna-installer`, `luna-store`, `luna-settings`) lub
   `xdg-open` dla dokumentacji. Błąd uruchomienia trafia do paska komunikatu.
@@ -45,7 +74,16 @@ wersji. Podglądy: `docs/images/luna-welcome-dark.png` i `luna-welcome-light.png
 
 ## „Co nowego”
 
-Treść pochodzi z pierwszego dostępnego pliku:
+Źródło wybiera `news_source` w `$XDG_CONFIG_HOME/luna/welcome.conf`
+(`auto` / `file` / `network`) albo zmienna `LUNA_WELCOME_NEWS_SOURCE`:
+
+- `auto` (domyślnie) — plik z dysku, potem sieć (jeśli wydanie podało
+  `NEWS_URL`/`RELEASE_NOTES_URL`/`CHANGELOG_URL`), na końcu wbudowane notatki,
+- `file` — tylko plik z dysku / wbudowane,
+- `network` — najpierw pobranie z sieci (`LUNA_WELCOME_NEWS_URL` lub adres
+  z pakietu wydania) przez `curl`/`wget` z limitem czasu, potem fallback do pliku.
+
+Treść z dysku pochodzi z pierwszego dostępnego pliku:
 
 1. `LUNA_WELCOME_NEWS` (własna ścieżka),
 2. `$XDG_DATA_HOME/...` (nadpisanie użytkownika),

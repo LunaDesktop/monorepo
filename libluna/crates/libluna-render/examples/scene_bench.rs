@@ -1,9 +1,9 @@
-//! Benchmark scen zbliżonych do **realnego pulpitu Selene**.
+//! Benchmark of scenes close to the **real Selene desktop**.
 //!
-//! `render_bench` mierzy syntetyczne kształty. Ten przykład odtwarza układ z sesji:
-//! tapeta pełnoekranowa, panel (rzadki obraz) i duże okna klientów — z zaokrąglonym
-//! clipem i bez. Pozwala ocenić, ile kosztuje blit obrazu, maska clipu i panel,
-//! zanim zmieni się cokolwiek w kompozytorze.
+//! `render_bench` measures synthetic shapes. This example reproduces a session layout:
+//! fullscreen wallpaper, panel (sparse image) and large client windows — with and
+//! without rounded clipping. It lets you assess the cost of image blitting, clip masking and the panel,
+//! before changing anything in the compositor.
 //!
 //! ```sh
 //! cargo run --release --manifest-path libluna/Cargo.toml \
@@ -30,7 +30,7 @@ fn opaque_image(w: u32, h: u32, tint: u8) -> Arc<ImageData> {
     Arc::new(ImageData::new(w, h, rgba).with_opaque(true))
 }
 
-/// Panel: obraz z przezroczystym dołem (tak wygląda bufor `top_chrome`).
+/// Panel: image with a transparent bottom (this is what the `top_chrome` buffer looks like).
 fn sparse_panel(w: u32, h: u32) -> Arc<ImageData> {
     let mut rgba = vec![0u8; w as usize * h as usize * 4];
     for y in 0..(h as usize / 2) {

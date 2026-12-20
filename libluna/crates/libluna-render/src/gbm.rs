@@ -1,19 +1,19 @@
-//! Detekcja GBM potrzebnego do zero-copy na NVIDIA.
+//! Detection of GBM required for zero-copy on NVIDIA.
 //!
-//! `nvidia-drm` odrzuca modyfikator bufora wyeksportowany z EGL (`EINVAL`), więc
-//! zero-copy może powstać wyłącznie w alokatorze NVIDII — przez GBM. Potrzebne są:
+//! `nvidia-drm` rejects a buffer modifier exported from EGL (`EINVAL`), so
+//! zero-copy can only be created in NVIDIA's allocator — through GBM. The following are needed:
 //!
-//! - `libgbm.so.1` (Mesa, część systemu),
-//! - `/usr/lib/gbm/nvidia-drm_gbm.so` (backend alokatora NVIDIA),
-//! - `libnvidia-egl-gbm.so.*` (platforma EGL dla buforów GBM).
+//! - `libgbm.so.1` (Mesa, part of the system),
+//! - `/usr/lib/gbm/nvidia-drm_gbm.so` (NVIDIA allocator backend),
+//! - `libnvidia-egl-gbm.so.*` (EGL platform for GBM buffers).
 //!
-//! Ten moduł **tylko sprawdza dostępność** i nie zmienia ścieżki renderowania.
-//! Właściwa alokacja `gbm_bo` → `EGL_LINUX_DMA_BUF_EXT` → `AddFB2WithModifiers`
-//! jest osobnym etapem (zob. `docs/gpu.md`, ETAP 4.3).
+//! This module **only checks availability** and does not change the rendering path.
+//! The actual allocation `gbm_bo` → `EGL_LINUX_DMA_BUF_EXT` → `AddFB2WithModifiers`
+//! is a separate stage (see `docs/gpu.md`, STAGE 4.3).
 
 use std::path::{Path, PathBuf};
 
-/// Katalogi, w których dystrybucje kładą biblioteki.
+/// Directories where distributions place libraries.
 const LIB_DIRS: &[&str] = &[
     "/usr/lib",
     "/usr/lib64",
@@ -22,7 +22,7 @@ const LIB_DIRS: &[&str] = &[
     "/usr/lib/aarch64-linux-gnu",
 ];
 
-/// Pierwszy istniejący plik `{dir}/{name}` lub `{dir}/{name}.*` (soname).
+/// First existing file `{dir}/{name}` or `{dir}/{name}.*` (soname).
 fn find_lib(dir: &str, name: &str) -> Option<PathBuf> {
     let direct = Path::new(dir).join(name);
     if direct.is_file() {
@@ -41,19 +41,19 @@ fn find_lib(dir: &str, name: &str) -> Option<PathBuf> {
         })
 }
 
-/// Ścieżka do `libgbm.so.1` (soname lub wersjonowana).
+/// Path to `libgbm.so.1` (soname or versioned).
 pub fn libgbm_path() -> Option<PathBuf> {
     LIB_DIRS.iter().find_map(|d| find_lib(d, "libgbm.so"))
 }
 
-/// Ścieżka do `libnvidia-egl-gbm.so.*`.
+/// Path to `libnvidia-egl-gbm.so.*`.
 pub fn egl_platform_path() -> Option<PathBuf> {
     LIB_DIRS
         .iter()
         .find_map(|d| find_lib(d, "libnvidia-egl-gbm.so"))
 }
 
-/// Ścieżka do backendu GBM alokatora NVIDII (`gbm/nvidia-drm_gbm.so`).
+/// Path to the NVIDIA allocator GBM backend (`gbm/nvidia-drm_gbm.so`).
 pub fn backend_path() -> Option<PathBuf> {
     LIB_DIRS.iter().find_map(|d| {
         let p = Path::new(d).join("gbm").join("nvidia-drm_gbm.so");
@@ -61,12 +61,12 @@ pub fn backend_path() -> Option<PathBuf> {
     })
 }
 
-/// Czy wszystkie trzy elementy są dostępne?
+/// Are all three components available?
 pub fn available() -> bool {
     libgbm_path().is_some() && egl_platform_path().is_some() && backend_path().is_some()
 }
 
-/// Krótki opis do logów — mówi **czego** brakuje, zamiast tylko „nie”.
+/// Short description for logs — says **what** is missing instead of just "no".
 pub fn describe() -> String {
     let gbm = libgbm_path();
     let egl = egl_platform_path();
@@ -96,7 +96,7 @@ pub fn describe() -> String {
 mod tests {
     use super::*;
 
-    /// Detekcja nie może panikować ani wymagać GPU (na CI nic nie ma).
+    /// Detection must not panic or require a GPU (CI has nothing).
     #[test]
     fn describe_is_total() {
         let s = describe();

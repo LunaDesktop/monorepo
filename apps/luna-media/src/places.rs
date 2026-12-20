@@ -3,7 +3,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use libluna_i18n::tr;
+use libluna_i18n::LunaI18n;
 use libluna_widgets::IconName;
 
 /// Skrót do katalogu.
@@ -46,14 +46,14 @@ pub fn xdg_dir(key: &str) -> Option<PathBuf> {
 }
 
 /// Lista miejsc do panelu bocznego (bez duplikatów, tylko istniejące katalogi).
-pub fn list() -> Vec<Place> {
+pub fn list(i18n: &LunaI18n) -> Vec<Place> {
     let home = home();
     let mut places = Vec::new();
     let mut push = |label: &str, path: Option<PathBuf>, icon: IconName| {
         let path = path.unwrap_or_else(|| home.join(label));
         if path.is_dir() && !places.iter().any(|p: &Place| p.path == path) {
             places.push(Place {
-                label: tr(label),
+                label: i18n.tr(label).to_owned(),
                 path,
                 icon,
             });
@@ -104,7 +104,8 @@ mod tests {
 
     #[test]
     fn list_has_unique_existing_paths() {
-        let places = list();
+        let i18n = crate::i18n::new("en");
+        let places = list(&i18n);
         let mut paths: Vec<&Path> = places.iter().map(|p| p.path.as_path()).collect();
         let len = paths.len();
         paths.sort();

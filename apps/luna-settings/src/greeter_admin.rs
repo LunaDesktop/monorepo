@@ -41,13 +41,13 @@ pub fn save_with_password(settings: &GreeterSettings, password: &str) -> Result<
     let helper = helper_path().ok_or_else(|| {
         "luna-greeter-config not found — zainstaluj pomocnik (scripts/install.sh)".to_owned()
     })?;
-    let sudo = libluna_core::trusted::trusted_setuid_program("sudo")
+    let sudo = libluna_services::trusted::trusted_setuid_program("sudo")
         .ok_or_else(|| "sudo is not available — use the system authorization dialog".to_owned())?;
     let mut child = Command::new(sudo)
         .arg("-S")
         .arg("-p")
         .arg("")
-        .env("PATH", libluna_core::trusted::SAFE_PATH)
+        .env("PATH", libluna_services::trusted::SAFE_PATH)
         .arg("--")
         .arg(&helper)
         .arg("write")
@@ -106,11 +106,11 @@ enum Error {
 fn pkexec(settings: &GreeterSettings) -> Result<(), Error> {
     let helper = helper_path().ok_or(Error::Unavailable)?;
     let pkexec =
-        libluna_core::trusted::trusted_setuid_program("pkexec").ok_or(Error::Unavailable)?;
+        libluna_services::trusted::trusted_setuid_program("pkexec").ok_or(Error::Unavailable)?;
     let mut child = Command::new(pkexec)
         .arg(helper)
         .arg("write")
-        .env("PATH", libluna_core::trusted::SAFE_PATH)
+        .env("PATH", libluna_services::trusted::SAFE_PATH)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
@@ -154,7 +154,7 @@ fn pkexec(settings: &GreeterSettings) -> Result<(), Error> {
 /// Nie używamy `PATH` ani `current_exe()`: pomocnik jest uruchamiany jako root
 /// przez `pkexec`/`sudo`, więc musi być root-owned i niepodmienialny.
 fn helper_path() -> Option<PathBuf> {
-    libluna_core::trusted::trusted_root_helper("luna-greeter-config")
+    libluna_services::trusted::trusted_root_helper("luna-greeter-config")
 }
 
 #[cfg(test)]
@@ -166,7 +166,7 @@ mod tests {
         // Kontrakt: brak pliku nie może panikować ani zwracać nieistniejącej ścieżki.
         if let Some(path) = helper_path() {
             assert!(path.is_absolute(), "pomocnik musi mieć ścieżkę bezwzględną");
-            assert!(libluna_core::trusted::is_trusted_root_program(&path));
+            assert!(libluna_services::trusted::is_trusted_root_program(&path));
         }
     }
 }

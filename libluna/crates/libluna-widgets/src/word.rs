@@ -1,12 +1,12 @@
-//! Ruch kursora po słowach — wspólny dla `Entry`, `TextView` i `CodeView`.
+//! Word-wise cursor motion — shared by `Entry`, `TextView` and `CodeView`.
 //!
-//! W trybie prozy dzielimy tekst na segmenty UAX #29 (`split_word_bound_indices`)
-//! i bierzemy tylko te z literami/cyframi — interpunkcja jest pomijana jak w GTK.
-//! W trybie kodu każdy ciąg bez spacji jest tokenem, więc `->`, `::` albo emoji
-//! zaznaczają się i przechodzą jednym ruchem.
+//! In prose mode we split text into UAX #29 segments (`split_word_bound_indices`)
+//! and take only those with letters/digits — punctuation is skipped as in GTK.
+//! In code mode every whitespace-free run is a token, so `->`, `::` or emoji
+//! select and move over in one step.
 //!
-//! Oba podziały są zgodne z granicami grafemów, więc kursor nigdy nie rozetnie
-//! znaku diakrytycznego ani emoji.
+//! Both splits respect grapheme boundaries, so the cursor never cuts
+//! a diacritic or emoji.
 //!
 //! Word-wise cursor motion shared by `Entry`, `TextView` and `CodeView`.
 //! Prose mode drops punctuation (GTK-like); token mode treats every
@@ -14,20 +14,20 @@
 
 use unicode_segmentation::UnicodeSegmentation;
 
-/// Jak traktować interpunkcję przy ruchu po słowach.
+/// How to treat punctuation during word-wise motion.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum WordMode {
-    /// Litery i cyfry; interpunkcja i spacje są pomijane (pola tekstowe, proza).
+    /// Letters and digits; punctuation and spaces are skipped (text fields, prose).
     ///
     /// Letters and digits; punctuation and spaces are skipped (text fields, prose).
     Prose,
-    /// Każdy ciąg bez spacji jest tokenem — `->`, `::`, emoji (edytor kodu).
+    /// Every whitespace-free run is a token — `->`, `::`, emoji (code editor).
     ///
     /// Every whitespace-free run is a token — `->`, `::`, emoji (code editor).
     Token,
 }
 
-/// Zakresy „słów” w kolejności rosnącej (granice bajtowe).
+/// "Word" ranges in ascending order (byte offsets).
 ///
 /// Word ranges in ascending order (byte offsets).
 fn word_spans(text: &str, mode: WordMode) -> Vec<(usize, usize)> {
@@ -77,7 +77,7 @@ fn word_spans(text: &str, mode: WordMode) -> Vec<(usize, usize)> {
     }
 }
 
-/// Start bieżącego słowa (gdy kursor jest w jego wnętrzu) albo poprzedniego.
+/// Start of the current word (when the cursor is inside it) or of the previous one.
 ///
 /// Start of the current word (when inside it) or of the previous one.
 pub(crate) fn prev_word_boundary(text: &str, index: usize, mode: WordMode) -> usize {
@@ -95,7 +95,7 @@ pub(crate) fn prev_word_boundary(text: &str, index: usize, mode: WordMode) -> us
     previous
 }
 
-/// Koniec bieżącego słowa, a gdy kursor stoi w spacji — koniec następnego.
+/// End of the current word; when the cursor sits in whitespace, the end of the next one.
 ///
 /// End of the current word; when the cursor sits in whitespace, the end of the next one.
 pub(crate) fn next_word_boundary(text: &str, index: usize, mode: WordMode) -> usize {
@@ -108,7 +108,7 @@ pub(crate) fn next_word_boundary(text: &str, index: usize, mode: WordMode) -> us
     text.len()
 }
 
-/// Zakres słowa pod indeksem (dwuklik) — `None` dla czystej spacji.
+/// Word range at `index` (double click) — `None` on pure whitespace.
 ///
 /// Word range at `index` (double click) — `None` on pure whitespace.
 pub(crate) fn word_range_at(text: &str, index: usize, mode: WordMode) -> Option<(usize, usize)> {

@@ -8,6 +8,7 @@
 #   ./scripts/workspaces.sh smoke          # test dymny sesji (zagnieżdżony Selene)
 #   ./scripts/workspaces.sh lock           # odśwież Cargo.lock po zmianie wersji
 #   ./scripts/workspaces.sh fmt            # cargo fmt w każdym pakiecie
+#   ./scripts/workspaces.sh deps           # sprawdź dozwolone zależności między crate'ami
 #
 # Dodatkowe argumenty trafiają do cargo, np.:
 #   ./scripts/workspaces.sh build --release
@@ -22,15 +23,23 @@ cmd="${1:-build}"
 [ "$#" -gt 0 ] && shift
 
 case "$cmd" in
-    build|check|test|test-doc|fmt|lock|smoke) ;;
+    build|check|test|test-doc|fmt|lock|smoke|deps) ;;
     *)
-        echo "usage: $0 {build|check|test|test-doc|smoke|lock|fmt} [cargo args...]" >&2
+        echo "usage: $0 {build|check|test|test-doc|smoke|lock|fmt|deps} [cargo args...]" >&2
         exit 2
         ;;
 esac
 
 if [ "$cmd" = "smoke" ]; then
     exec "$root/scripts/session-smoke.sh" "$@"
+fi
+
+if [ "$cmd" = "deps" ]; then
+    exec "$root/scripts/check-deps.py" "$@"
+fi
+
+if [ "$cmd" = "check" ] || [ "$cmd" = "test" ]; then
+    "$root/scripts/check-deps.py"
 fi
 
 if [ "$cmd" = "test-doc" ] && ! command -v rustdoc >/dev/null 2>&1; then
@@ -47,7 +56,7 @@ case "$CARGO_TARGET_DIR" in
 esac
 export CARGO_TARGET_DIR
 
-workspaces="libluna luna selene luna-greeter apps/luna-demo apps/luna-files apps/luna-media apps/luna-clock apps/luna-calculator apps/luna-settings apps/luna-store apps/luna-welcome apps/luna-installer apps/luna-iso apps/luna-editor apps/luna-terminal apps/luna-eq"
+workspaces="libluna luna-i18n luna-region luna selene luna-greeter apps/luna-demo apps/luna-files apps/luna-media apps/luna-clock apps/luna-calculator apps/calculator apps/luna-settings apps/luna-store apps/luna-welcome apps/luna-installer apps/luna-iso apps/luna-editor apps/luna-terminal apps/luna-eq apps/luna-tasks apps/email apps/clipboard apps/xdg-desktop-portal-luna apps/luna-package apps/luna-package-gui"
 
 for w in $workspaces; do
     if [ "$cmd" = "test-doc" ] && ! cargo metadata --no-deps --format-version 1 \

@@ -1,20 +1,20 @@
-//! Konwersja SVG w obie strony.
+//! SVG conversion in both directions.
 //!
-//! Systemowe zestawy ikon (Papirus, Adwaita, `hicolor`) często dostarczają ikony
-//! aplikacji wyłącznie jako SVG. `resvg` (czysty Rust, ten sam `tiny-skia`) pozwala
-//! pokazać oryginalną grafikę zamiast ogólnej ikony wektorowej Luny.
+//! System icon themes (Papirus, Adwaita, `hicolor`) often provide application
+//! icons only as SVG. `resvg` (pure Rust, the same `tiny-skia`) allows
+//! showing the original artwork instead of Luna's generic vector icon.
 //!
-//! W drugą stronę [`scene_to_svg`] zapisuje [`Scene`] jako samodzielny plik SVG —
-//! dzięki temu ten sam kod, który rysuje ikony w interfejsie, generuje też
-//! skalowalny pakiet dla pasków aplikacji i innych toolkitów.
+//! In the other direction, [`scene_to_svg`] writes [`Scene`] as a standalone SVG file —
+//! thanks to this, the same code that draws icons in the interface also generates
+//! a scalable bundle for application bars and other toolkits.
 
 use crate::scene::{DrawCommand, ImageData, Scene};
 use libluna_core::{Color, Rect};
 
-/// Rasteryzuje SVG do obrazu o dokładnie `width`×`height`.
+/// Rasterizes SVG into an image of exactly `width`×`height`.
 ///
-/// Zachowuje proporcje i centruje grafikę; tło pozostaje przezroczyste.
-/// `None`, gdy SVG jest niepoprawne albo nie da się utworzyć bufora.
+/// Preserves aspect ratio and centers the graphic; the background remains transparent.
+/// `None` when the SVG is invalid or the buffer cannot be created.
 pub fn decode_svg(bytes: &[u8], width: u32, height: u32) -> Option<ImageData> {
     let (width, height) = (width.max(1), height.max(1));
     let tree = resvg::usvg::Tree::from_data(bytes, &resvg::usvg::Options::default()).ok()?;
@@ -33,16 +33,16 @@ pub fn decode_svg(bytes: &[u8], width: u32, height: u32) -> Option<ImageData> {
     Some(ImageData::new(width, height, pixmap.data().to_vec()))
 }
 
-/// Zapisuje scenę jako samodzielny plik SVG.
+/// Writes the scene as a standalone SVG file.
 ///
-/// `width` i `height` trafiają do `viewBox`, więc grafika skaluje się bez utraty
-/// jakości (np. w paskach aplikacji). Eksportowane są wszystkie prymitywy
-/// wektorowe; tekst, obrazy i tło są pomijane, bo wymagałyby osadzenia danych —
-/// ikony Luny ich nie używają.
+/// `width` and `height` go into `viewBox`, so the graphic scales without loss of
+/// quality (e.g. in application bars). All vector primitives are exported;
+/// text, images and background are skipped because they would require embedding data —
+/// Luna's icons do not use them.
 ///
-/// Kolory są zapisywane jako `#rrggbb` (z `fill-opacity`/`stroke-opacity`, gdy
-/// kanał alfa jest mniejszy od 255), a linie mają zaokrąglone końce i zgięcia —
-/// dokładnie tak, jak rysuje je [`crate::SoftwareRenderer`].
+/// Colors are written as `#rrggbb` (with `fill-opacity`/`stroke-opacity` when
+/// the alpha channel is less than 255), and lines have rounded caps and joins —
+/// exactly as [`crate::SoftwareRenderer`] draws them.
 pub fn scene_to_svg(scene: &Scene, width: f64, height: f64) -> String {
     let (width, height) = (width.max(1.0), height.max(1.0));
     let mut svg = String::new();
@@ -269,7 +269,7 @@ fn paint_attrs(color: Color, kind: &str) -> String {
     attrs
 }
 
-/// Liczba zmiennoprzecinkowa bez zbędnych zer (np. `12`, `1.6`, `0.55`).
+/// Floating-point number without unnecessary zeros (e.g. `12`, `1.6`, `0.55`).
 fn num(value: f64) -> String {
     if !value.is_finite() {
         return "0".to_string();

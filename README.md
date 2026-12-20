@@ -72,7 +72,7 @@ i kompozytor **Selene** buduje się na nim.
 - **Język: czysty Rust** — bez GObject/glib i bez GTK/Qt. Stąd lekkość i bezpieczeństwo
   pamięci; integracja z powłoką odbywa się przez standardowy Wayland (`xdg-shell`,
   a dla paneli `wlr-layer-shell`).
-- **Rysowanie: własny stos** — graf sceny + backend CPU (tiny-skia + fontdue). Bez Cairo/Pango.
+- **Rysowanie: własny stos** — graf sceny + backend CPU (tiny-skia) i opcjonalny GPU (EGL/GLES2); tekst przez `luna-text` (harfrust) + FreeType/fontdue. Bez Cairo/Pango.
 - **Wielojęzyczność: własna, bez gettext** — kluczem jest angielski napis, więc brak
   tłumaczenia degraduje się łagodnie do angielskiego. **Każdy język to osobny plik**
   `i18n/<kod>.lang`; wbudowane: **pl, en, de**, a kolejne można dołożyć w runtime bez
@@ -88,14 +88,17 @@ To **meta-repozytorium**: każdy pakiet jest osobnym workspace'em Cargo (własny
 luna/                        # meta-repozytorium (dev + integracja)
   libluna/                   # TOOLKIT — [workspace], osobny pakiet/repo
     crates/
-      libluna/               # fasada: jedno wejście (core + render + platform + widgets + i18n) + prelude
-      libluna-core/          # geometria, kolor, skala, zdarzenia, tokeny motywu, ustawienia wyglądu
-      libluna-i18n/          # wielojęzyczność: każdy język w pliku i18n/<kod>.lang + przełączanie w runtime
-      libluna-render/        # graf sceny + backend software (tiny-skia + fontdue)
+      libluna/               # fasada: jedno wejście (core + render + platform + widgets) + prelude
+      libluna-core/          # geometria, kolor, skala, zdarzenia, motyw (primitives/theme/system)
+      libluna-i18n/          # czysty, instancyjny silnik i18n (Language, Locale, Catalog, Translations, I18n)
+      libluna-render/        # graf sceny + backend CPU/GPU (FreeType/fontdue, EGL/GLES2)
+      libluna-services/      # usługi systemowe: accounts, os, printers, trusted (poza fasadą UI)
       libluna-platform/      # Wayland: xdg-shell (CSD), wl_shm, wejście, pętla zdarzeń, motyw w Frame
       libluna-widgets/       # widgety: ViewSwitcher, NavList, Menu, Button, Switch, Slider, DropDown, HeaderBar, TabBar/TabView, BottomSheet, Pager, PathBar, SearchEntry, ItemView, ScrollView, Stepper, CheckButton, RadioGroup, Card, ActionRow
     templates/minimal-app/   # szablon startowy aplikacji
     tools/libluna-new.sh     # scaffolder: generuje gotowy projekt aplikacji
+  luna-i18n/                 # polityka Luny + LunaI18n i shim zgodności (locale.conf, katalogi, tr/set_locale)
+  luna-region/               # region i kalendarz Luny (DateFormat, nazwy miesięcy/dni)
   luna/                      # POWŁOKA — [workspace]: panel, launcher, OSD, powiadomienia, keyring/polkit
   selene/                    # KOMPOZYTOR — [workspace]: Wayland na Smithayu 0.7 (DRM/KMS+GBM+EGL, winit)
   luna-greeter/              # LOGOWANIE — [workspace]: ekran logowania (frontend greetd)
@@ -136,6 +139,8 @@ Zestaw ikon: [`docs/icons.md`](docs/icons.md).
 Menedżer logowania: [`docs/greeter.md`](docs/greeter.md).
 Osobne repozytoria i aktualizacja pojedynczych pakietów: [`docs/repositories.md`](docs/repositories.md).
 Gry, Steam Flatpak, uprawnienia `uinput` i portal XDG: [`docs/steam.md`](docs/steam.md).
+
+Przykładowe motywy środowiska (Nord, Paper, RedLuna): [`examples/luna/themes/README.md`](examples/luna/themes/README.md).
 
 Dokumentacja dla deweloperów: <https://luna.paganlinux.eu/docs/> — szybki start,
 [koncepcje](https://luna.paganlinux.eu/docs/concepts.html),
@@ -197,8 +202,13 @@ to problem systemowego pakietu `make`, nie projektu: użyj `./scripts/workspaces
 albo doinstaluj zależność: `sudo pag install guile`.
 
 Oba warianty używają wspólnego `target/` (dzięki temu `scripts/install.sh` widzi
-wszystkie binarki). Bezpośrednie `cargo` uruchomione w podkatalogu pakietu tworzy
-własny `<pakiet>/target/` — to normalne i nie wpływa na inne pakiety.
+wszystkie binarki). Wspólny katalog wymusza `.cargo/config.toml` w katalogu
+głównym, więc także bezpośrednie `cargo build`/`cargo test` uruchomione w
+podkatalogu pakietu trafia do tego samego `target/` (nadpisać można przez
+`CARGO_TARGET_DIR`, np. `CARGO_TARGET_DIR=/tmp/t cargo build`).
+
+Profil `dev` ma `debug = "line-tables-only"` — backtrace'y zachowują numery linii,
+a artefakty są znacznie mniejsze i szybsze do zapisania niż z pełnym debuginfo.
 
 Okno dokumentacji widgetów (wymaga kompozytora Wayland, np. Selene):
 
@@ -435,7 +445,7 @@ zmienić bez przepisywania aplikacji. Rozmiar samych kontrolek okna jest już to
 
 ## Dodawanie i edycja języków
 
-Każdy język to **jeden plik** `libluna/crates/libluna-i18n/i18n/<kod>.lang`. Format:
+Każdy język to **jeden plik** `luna-i18n/i18n/<kod>.lang`. Format:
 
 ```
 __name__ = Français          # natywna nazwa języka w UI (opcjonalne)
@@ -463,15 +473,25 @@ XDG_CONFIG_HOME="$PWD/examples" cargo run --manifest-path apps/luna-demo/Cargo.t
   i rozwiązywaniem `light/dark`), a także **style instalowane z plików** (`theme_file`:
   `ThemePatch`, skanowanie katalogów `available_themes()`). Animacje: `motion` (`Easing`,
   `lerp`, `Animation`) — matematyka ruchu i animowany skalar, bez stanu w widgetach.
-- `libluna-i18n`: `Locale` (z `LANG`/`LC_*`), `Catalog`, `Translations`, globalne `tr`/`set_locale`,
-  makro `t!` z podstawianiem argumentów, **języki z osobnych plików** `i18n/<kod>.lang`
-  (wbudowane) oraz **doładowywane w runtime** z katalogów; `languages()` i `language_name()`.
-  **Zmiana języka w Ustawieniach działa od razu** we wszystkich procesach na libLunie
-  (`libluna-platform` obserwuje `locale.conf` i przeładowuje katalogi).
+- `libluna-i18n`: czysty silnik tłumaczeń (`Language`, pełny `Locale`, `Catalog`,
+  `Translations`, instancja `I18n`) — bez stanu globalnego i bez zależności od systemu;
+  aplikacja tworzy własny stos tłumaczeń.
+- `luna-i18n`: polityka Luny i `LunaI18n` (katalogi systemowe i wbudowane `pl`/`en`/`de`,
+  `locale.conf`, propagacja sesji) + opcjonalny shim globalny (`tr`/`tr_args`/`set_locale`,
+  makro `t!`) za cechą `legacy-global`, domyślnie wyłączoną. Aplikacje współdzielą własną
+  `LunaI18n` z pętlą przez generyczny
+  `AppConfig::poll` (domknięcie), więc **zmiana języka w Ustawieniach działa od razu**
+  we wszystkich procesach Luny, a libLuna nie zna polityki tłumaczeń.
+- `luna-region`: `DateFormat` i nazwy dat; zależy od `libluna-core` i `luna-i18n`, dzięki
+  czemu `luna-i18n` nie ciągnie typów core.
 - `libluna-render`: graf sceny (prostokąty, zaokrąglenia, obramowania, linie, clip, tekst,
-  **obrazy** `Scene::image`/`ImageData`) i rasteryzator CPU z antyaliasingiem; tekst przez
-  `fontdue` (font Adwaita Sans).
-- `libluna-platform`: okno `xdg-shell` z CSD, bufor `wl_shm`, pętla `calloop`, **zdarzenia
+  **obrazy** `Scene::image`/`ImageData`) + backendy CPU/GPU; shaping w `luna-text`, pomiar
+  przez `TextLayout`, rasteryzacja glifów w prywatnym `glyph.rs` (FreeType/fontdue).
+- `libluna-services`: operacje systemowe (`accounts`, `os`, `printers`, `trusted`) poza
+  fasadą UI; zależy tylko od typów/parserów `libluna-core`.
+- `libluna-platform`: okno `xdg-shell` z CSD, bufor `wl_shm`, pętla `calloop`, generyczny
+  hook `AppConfig::poll` (domknięcie `Fn() -> bool + 'static`, odświeżanie na zmianę stanu
+  zewnętrznego aplikacji), **zdarzenia
   wejścia** (wskaźnik, klawiatura, scroll) w `Frame`, odświeżanie na żądanie, zarządzanie
   motywem przez `Frame::set_preference` / `set_accent` (zapis + natychmiastowe przerysowanie).
   `Frame::close/minimize/toggle_maximize` to **realne akcje okna** (`xdg_toplevel`),

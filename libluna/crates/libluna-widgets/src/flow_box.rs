@@ -1,15 +1,15 @@
-//! `FlowBox` — zawijająca siatka o stałych komórkach z wyborem (GTK4, w duchu libLuny).
+//! `FlowBox` — wrapping grid of fixed cells with selection (GTK4, in the spirit of libLuna).
 //!
-//! W odróżnieniu od [`WrapBox`](crate::WrapBox) (dowolne naturalne rozmiary), `FlowBox` ma
-//! **jednakowe komórki** i wybiera jedną z nich — przydatne np. do siatki skrótów czy emoji.
-//! Zawijanie liczy [`WrapBox`], a `FlowBox` dokłada stan zaznaczenia i tło komórek.
+//! Unlike [`WrapBox`](crate::WrapBox) (arbitrary natural sizes), `FlowBox` has
+//! **uniform cells** and selects one of them — useful e.g. for a shortcuts or emoji grid.
+//! Wrapping is computed by [`WrapBox`], while `FlowBox` adds selection state and cell backgrounds.
 
 use libluna_core::{Point, Rect, Size};
 
 use crate::ctx::PaintCtx;
 use crate::helpers::WrapBox;
 
-/// Zawijająca siatka jednakowych komórek.
+/// Wrapping grid of uniform cells.
 #[derive(Debug, Clone, Default)]
 pub struct FlowBox {
     cell: Size,
@@ -21,7 +21,7 @@ pub struct FlowBox {
 }
 
 impl FlowBox {
-    /// Siatka o komórkach `cell × cell`.
+    /// Grid with `cell × cell` cells.
     pub fn new(cell: f64) -> Self {
         Self {
             cell: Size::new(cell, cell),
@@ -70,18 +70,18 @@ impl FlowBox {
             .line_spacing(self.line_spacing)
     }
 
-    /// Prostokąty kolejnych komórek (zawinięte do szerokości `rect`).
+    /// Rectangles of consecutive cells (wrapped to width `rect`).
     pub fn cells(&self, rect: Rect) -> Vec<Rect> {
         let sizes = vec![self.cell; self.count];
         self.wrap().layout(rect, &sizes)
     }
 
-    /// Indeks komórki pod punktem `p` (lub `None`).
+    /// Index of the cell at point `p` (or `None`).
     pub fn index_at(&self, rect: Rect, p: Point) -> Option<usize> {
         self.cells(rect).iter().position(|c| c.contains(p))
     }
 
-    /// Obsługuje klik: ustawia wybór. Zwraca `true`, gdy wybór się zmienił.
+    /// Handles a click: sets the selection. Returns `true` when the selection changed.
     pub fn click_at(&mut self, rect: Rect, p: Point) -> bool {
         match self.index_at(rect, p) {
             Some(i) if self.selected != Some(i) => {
@@ -92,13 +92,13 @@ impl FlowBox {
         }
     }
 
-    /// Wysokość potrzebna na zawinięcie wszystkich komórek w szerokości `width`.
+    /// Height needed to wrap all cells within width `width`.
     pub fn height(&self, width: f64) -> f64 {
         let sizes = vec![self.cell; self.count];
         self.wrap().height(width, &sizes)
     }
 
-    /// Rysuje tło zaznaczonej/podświetlonej komórki (treść rysuje aplikacja).
+    /// Draws the selected/hovered cell background (the application draws the content).
     pub fn paint(&self, ctx: &mut PaintCtx, rect: Rect) {
         let theme = *ctx.theme;
         for (i, cell) in self.cells(rect).iter().enumerate() {

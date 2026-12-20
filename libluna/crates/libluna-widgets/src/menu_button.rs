@@ -1,16 +1,18 @@
-//! `MenuButton` — przycisk otwierający popover (GTK4).
+//! `MenuButton` — button that opens a popover (GTK4).
 //!
-//! Warianty: z etykietą (+ opcjonalny chevron) albo ikoną „hamburger” (`☰`).
-//! Widget immediate: trzyma stan otwarcia i wygląda jak płaski przycisk.
+//! Variants: with a label (+ optional chevron) or with a "hamburger" icon (`☰`).
+//! Immediate widget: holds the open state and looks like a flat button.
 
 use libluna_core::style::weight;
 use libluna_core::{Point, Rect, Theme};
+use libluna_render::TextLayout;
+#[cfg(test)]
 use libluna_render::TextEngine;
 
 use crate::ctx::PaintCtx;
 use crate::icon;
 
-/// Przycisk otwierający menu/popover.
+/// Button that opens a menu/popover.
 #[derive(Debug, Clone, Default)]
 pub struct MenuButton {
     label: Option<String>,
@@ -21,7 +23,7 @@ pub struct MenuButton {
 }
 
 impl MenuButton {
-    /// Przycisk z etykietą (z chevronem rozwijania).
+    /// Button with a label (with a dropdown chevron).
     pub fn new(label: impl Into<String>) -> Self {
         Self {
             label: Some(label.into()),
@@ -30,7 +32,7 @@ impl MenuButton {
         }
     }
 
-    /// Przycisk ikonowy „hamburger” (`☰`) — np. menu główne.
+    /// "Hamburger" icon button (`☰`) — e.g. main menu.
     pub fn burger() -> Self {
         Self {
             burger: true,
@@ -38,7 +40,7 @@ impl MenuButton {
         }
     }
 
-    /// Włącza/wyłącza chevron przy etykiecie.
+    /// Toggles the chevron next to the label.
     pub fn chevron(mut self, chevron: bool) -> Self {
         self.chevron = chevron;
         self
@@ -56,7 +58,7 @@ impl MenuButton {
         self.open = open;
     }
 
-    /// Przełącza stan; zwraca nowy stan.
+    /// Toggles the state; returns the new state.
     pub fn toggle(&mut self) -> bool {
         self.open = !self.open;
         self.open
@@ -70,7 +72,7 @@ impl MenuButton {
         theme.metrics.button.height
     }
 
-    pub fn width(&self, text: &TextEngine, theme: &Theme) -> f64 {
+    pub fn width(&self, text: &dyn TextLayout, theme: &Theme) -> f64 {
         let m = theme.metrics.button;
         if self.burger || self.label.is_none() {
             return self.height(theme).max(30.0);
@@ -84,7 +86,7 @@ impl MenuButton {
         w
     }
 
-    /// Zwraca `true`, jeśli klik trafił (i przełączył stan).
+    /// Returns `true` if the click hit (and toggled the state).
     pub fn click_at(&mut self, rect: Rect, p: Point) -> bool {
         if rect.contains(p) {
             self.toggle();

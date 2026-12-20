@@ -1,25 +1,25 @@
-//! `ScrollArea` — stan przewijania + obsługa wskaźnika i klawiatury w jednym miejscu.
+//! `ScrollArea` — scroll state + pointer and keyboard handling in one place.
 //!
-//! Aplikacje w modelu immediate muszą wiedzieć, kiedy klik trafił w pasek (a nie
-//! w treść) i kiedy przesunięcie się zmieniło. Wcześniej każda aplikacja robiła to
-//! sama (własna flaga `scroll_dragging`, własny `begin_drag`/`drag_to` w trzech
-//! miejscach). [`ScrollArea`] spina to w jedną maszynę stanu:
+//! Immediate-model applications need to know when a click hit the bar (and not
+//! the content) and when the offset changed. Previously each application did this
+//! itself (its own `scroll_dragging` flag, its own `begin_drag`/`drag_to` in three
+//! places). [`ScrollArea`] ties it together into one state machine:
 //!
 //! ```no_run
 //! # use libluna_widgets::{ScrollArea, ScrollDrag};
 //! # use libluna_core::{Event, Theme, Rect};
 //! # fn demo(area: &mut ScrollArea, event: &Event, theme: &Theme, viewport: Rect) {
-//! area.configure(viewport, 1200.0); // przed obsługą zdarzeń
+//! area.configure(viewport, 1200.0); // before handling events
 //! match area.handle_pointer(event, theme) {
-//!     ScrollDrag::Captured => { /* nie klikaj w treść */ }
-//!     ScrollDrag::Moved => { /* zsynchronizuj offset, jeśli trzymasz go osobno */ }
-//!     ScrollDrag::Ignored => { /* zwykła obsługa treści */ }
+//!     ScrollDrag::Captured => { /* do not click through to content */ }
+//!     ScrollDrag::Moved => { /* sync the offset if you keep it separately */ }
+//!     ScrollDrag::Ignored => { /* normal content handling */ }
 //! }
 //! # }
 //! ```
 //!
-//! [`ScrollArea`] dereferencjonuje do [`ScrollView`], więc `offset()`,
-//! `set_offset()`, `paint_scrollbar()` i reszta API działają bez zmian.
+//! [`ScrollArea`] dereferences to [`ScrollView`], so `offset()`,
+//! `set_offset()`, `paint_scrollbar()` and the rest of the API work unchanged.
 
 use std::ops::{Deref, DerefMut};
 
@@ -27,21 +27,21 @@ use libluna_core::{ButtonState, Event, Point, PointerButton, Rect, Theme};
 
 use crate::scroll_view::ScrollView;
 
-/// Krok rolki w pikselach — wspólny dla wszystkich aplikacji.
+/// Scroll wheel step in pixels — shared by all applications.
 pub const SCROLL_STEP: f64 = 64.0;
 
-/// Wynik obsługi zdarzenia wskaźnika.
+/// Result of handling a pointer event.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScrollDrag {
-    /// Zdarzenie nie dotyczy paska przewijania.
+    /// The event does not concern the scrollbar.
     Ignored,
-    /// Przeciąganie przechwycone (start/koniec) — aplikacja nie powinna klikać treści.
+    /// Drag captured (start/end) — the application should not click through to content.
     Captured,
-    /// Przesunięcie się zmieniło — aplikacja ma zsynchronizować własny stan.
+    /// The offset changed — the application should sync its own state.
     Moved,
 }
 
-/// Obszar przewijania: [`ScrollView`] + zapamiętany viewport + stan przeciągania.
+/// Scroll area: [`ScrollView`] + remembered viewport + drag state.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ScrollArea {
     view: ScrollView,
@@ -54,10 +54,10 @@ impl ScrollArea {
         Self::default()
     }
 
-    /// Ustawia viewport i wysokość treści przed obsługą zdarzeń.
+    /// Sets the viewport and content height before handling events.
     ///
-    /// Wołaj na początku klatki/obsługi zdarzeń — dzięki temu pasek i trafienia
-    /// liczą się z aktualną geometrią (także po zmianie rozmiaru okna).
+    /// Call at the start of a frame/event handling — this way the bar and hit tests
+    /// use the current geometry (also after a window resize).
     pub fn configure(&mut self, viewport: Rect, content_height: f64) {
         self.viewport = viewport;
         self.view.set_content_height(content_height);
@@ -72,7 +72,7 @@ impl ScrollArea {
         self.dragging
     }
 
-    /// Wciśnięcie lewego przycisku: chwyt za kciuk albo skok w torze.
+    /// Left button press: grab the thumb or jump on the track.
     pub fn press(&mut self, p: Point, theme: &Theme) -> ScrollDrag {
         if self.view.begin_drag(p, self.viewport, theme) {
             self.dragging = true;
@@ -82,7 +82,7 @@ impl ScrollArea {
         }
     }
 
-    /// Ruch wskaźnika podczas przeciągania.
+    /// Pointer movement while dragging.
     pub fn drag(&mut self, p: Point, theme: &Theme) -> ScrollDrag {
         if !self.dragging {
             return ScrollDrag::Ignored;
@@ -91,7 +91,7 @@ impl ScrollArea {
         ScrollDrag::Moved
     }
 
-    /// Zwolnienie lewego przycisku.
+    /// Left button release.
     pub fn release(&mut self) -> ScrollDrag {
         if !self.dragging {
             return ScrollDrag::Ignored;
@@ -101,7 +101,7 @@ impl ScrollArea {
         ScrollDrag::Captured
     }
 
-    /// Wygodny wariant dla pętli zdarzeń: wciśnięcie/ruch/zwolnienie.
+    /// Convenient variant for the event loop: press/move/release.
     pub fn handle_pointer(&mut self, event: &Event, theme: &Theme) -> ScrollDrag {
         match event {
             Event::PointerButton(button)
@@ -120,7 +120,7 @@ impl ScrollArea {
         }
     }
 
-    /// Rolka nad obszarem; zwraca `true`, gdy przesunięcie się zmieniło.
+    /// Wheel over the area; returns `true` when the offset changed.
     pub fn handle_wheel(&mut self, event: &Event) -> bool {
         let Event::Scroll(scroll) = event else {
             return false;
@@ -132,10 +132,10 @@ impl ScrollArea {
             .on_scroll(scroll.notches_y() * SCROLL_STEP, self.viewport)
     }
 
-    /// PageUp/PageDown/Home/End; zwraca `true`, gdy klawisz został zużyty.
+    /// PageUp/PageDown/Home/End; returns `true` when the key was consumed.
     ///
-    /// Strzałki zostają aplikacjom — w listach często poruszają zaznaczeniem,
-    /// a nie przewijaniem.
+    /// Arrows are left to applications — in lists they often move the selection,
+    /// not scrolling.
     pub fn handle_key(&mut self, keysym: u32) -> bool {
         let page = (self.viewport.height() * 0.85).max(1.0);
         match keysym {
@@ -254,6 +254,7 @@ mod tests {
             position: Point::new(50.0, 50.0),
             dx: 0.0,
             dy: 50.0,
+            ..Default::default()
         });
         assert!(area.handle_wheel(&wheel));
         assert!(area.offset() > 0.0);

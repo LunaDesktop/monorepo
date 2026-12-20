@@ -1,16 +1,16 @@
-//! `ToggleGroup` — grupa przełączników (segmentowa, wielokrotnego wyboru).
+//! `ToggleGroup` — group of toggles (segmented, multiple selection).
 //!
-//! Widget immediate: trzyma etykiety i stan „wł.” każdego segmentu. Aplikacja wywołuje
-//! [`ToggleGroup::paint`] oraz [`ToggleGroup::click_at`] / [`ToggleGroup::index_at`].
-//! Różni się od [`ViewSwitcher`](crate::ViewSwitcher) tym, że segmenty mogą być włączone
-//! jednocześnie (np. `Pogrubienie | Kursywa`).
+//! Immediate widget: it holds labels and the “on” state of each segment. The application calls
+//! [`ToggleGroup::paint`] and [`ToggleGroup::click_at`] / [`ToggleGroup::index_at`].
+//! It differs from [`ViewSwitcher`](crate::ViewSwitcher) in that segments can be enabled
+//! simultaneously (e.g. `Pogrubienie | Kursywa`).
 
 use libluna_core::style::weight;
 use libluna_core::{Insets, Point, Rect};
 
 use crate::ctx::PaintCtx;
 
-/// Grupa przełączników.
+/// Group of toggles.
 #[derive(Debug, Clone, Default)]
 pub struct ToggleGroup {
     labels: Vec<String>,
@@ -33,7 +33,7 @@ impl ToggleGroup {
         }
     }
 
-    /// Tworzy grupę z jednym aktywnym segmentem.
+/// Creates a group with one active segment.
     pub fn with_active(mut self, index: usize, on: bool) -> Self {
         self.set_active(index, on);
         self
@@ -61,7 +61,7 @@ impl ToggleGroup {
         self.hovered = hovered;
     }
 
-    /// Prostokąty segmentów (równy podział szerokości `rect`).
+/// Segment rectangles (equal division of the width of `rect`).
     pub fn segments(&self, rect: Rect) -> Vec<Rect> {
         let n = self.labels.len();
         if n == 0 || rect.width() <= 0.0 {
@@ -81,7 +81,7 @@ impl ToggleGroup {
         Some(((rel * self.labels.len() as f64) as usize).min(self.labels.len() - 1))
     }
 
-    /// Obsługuje klik: przełącza segment. Zwraca indeks trafionego segmentu.
+/// Handles a click: toggles the segment. Returns the index of the hit segment.
     pub fn click_at(&mut self, rect: Rect, p: Point) -> Option<usize> {
         let i = self.index_at(rect, p)?;
         self.active[i] = !self.active[i];

@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Generuje lokalny tarball workspace'u libLuna (dla receptur PaganOS) i składa gotowy
-# do wysłania katalog `out/de/{libluna,selene,luna-settings,luna-desktop}/`
-# z uzupełnionymi sumami sha256.
+# do wysłania katalog `out/de/<receptura>/` z uzupełnionymi sumami sha256.
 #
 # Szablony w de/*/PAGBUILD.yaml zostają nietknięte (mają tokeny __*_SHA256__).
+# Generowane są tylko receptury, które istnieją w `de/` — brakujące wpisy są pomijane.
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -13,9 +13,7 @@ tarball="luna-${ver}.tar.gz"
 
 out="$here/out/de"
 rm -rf "$here/out"
-mkdir -p "$out/libluna" "$out/selene" "$out/luna-settings" "$out/luna-shell" \
-    "$out/luna-greeter" "$out/luna-desktop" "$out/xdg-desktop-portal-luna" \
-    "$out/luna-package"
+mkdir -p "$out/libluna"
 
 # `git archive HEAD` widzi tylko zacommitowane pliki — bez Cargo.lock build --locked padnie.
 missing=""
@@ -31,57 +29,99 @@ if [ -n "$missing" ]; then
     echo "        zacommituj je przed wydaniem — receptury budują z --locked." >&2
 fi
 
+recipes=""
+for dir in libluna selene luna-settings luna-shell luna-greeter luna-desktop \
+           xdg-desktop-portal-luna luna-package; do
+    if [ -f "$here/de/$dir/PAGBUILD.yaml" ]; then
+        mkdir -p "$out/$dir"
+        recipes="$recipes $dir"
+    fi
+done
+
 # Tarball z bieżącego HEAD (tylko pliki zacommitowane), katalog nadrzędny: luna-${ver}/
 git -C "$root" archive --format=tar.gz --prefix="luna-${ver}/" \
     -o "$out/libluna/$tarball" HEAD
-for dir in selene luna-settings luna-shell luna-greeter xdg-desktop-portal-luna luna-package; do
-    cp -f "$out/libluna/$tarball" "$out/$dir/$tarball"
+for dir in $recipes; do
+    if [ "$dir" != "libluna" ]; then
+        cp -f "$out/libluna/$tarball" "$out/$dir/$tarball"
+    fi
 done
 
-sha_tar="$(sha256sum "$out/libluna/$tarball" | cut -d' ' -f1)"
-sha_ses="$(sha256sum "$here/de/selene/luna-session" | cut -d' ' -f1)"
-sha_desk="$(sha256sum "$here/de/selene/selene.desktop" | cut -d' ' -f1)"
-sha_settings_desk="$(sha256sum "$root/de/session/eu.luna.Settings.desktop" | cut -d' ' -f1)"
-sha_portals="$(sha256sum "$here/de/luna-shell/luna-portals.conf" | cut -d' ' -f1)"
-sha_shell_ses="$(sha256sum "$here/de/luna-shell/luna-session" | cut -d' ' -f1)"
+sha_of() {
+    if [ -f "$1" ]; then
+        sha256sum "$1" | cut -d' ' -f1
+    else
+        printf ''
+    fi
+}
 
-sed "s/__TARBALL_SHA256__/$sha_tar/" \
-    "$here/de/libluna/PAGBUILD.yaml" > "$out/libluna/PAGBUILD.yaml"
+copy_if_exists() {
+    if [ -f "$1" ]; then
+        cp -f "$1" "$2"
+    fi
+}
 
-sed -e "s/__TARBALL_SHA256__/$sha_tar/" \
-    -e "s/__SESSION_SHA256__/$sha_ses/" \
-    -e "s/__DESKTOP_SHA256__/$sha_desk/" \
-    "$here/de/selene/PAGBUILD.yaml" > "$out/selene/PAGBUILD.yaml"
-cp -f "$here/de/selene/luna-session" "$here/de/selene/selene.desktop" "$out/selene/"
+sha_tar="$(sha_of "$out/libluna/$tarball")"
+sha_ses="$(sha_of "$here/de/selene/luna-session")"
+sha_desk="$(sha_of "$here/de/selene/selene.desktop")"
+sha_settings_desk="$(sha_of "$root/de/session/eu.luna.Settings.desktop")"
+sha_portals="$(sha_of "$here/de/luna-shell/luna-portals.conf")"
+sha_shell_ses="$(sha_of "$here/de/luna-shell/luna-session")"
 
-sed -e "s/__TARBALL_SHA256__/$sha_tar/" \
-    -e "s/__DESKTOP_SHA256__/$sha_settings_desk/" \
-    "$here/de/luna-settings/PAGBUILD.yaml" > "$out/luna-settings/PAGBUILD.yaml"
-cp -f "$root/de/session/eu.luna.Settings.desktop" "$out/luna-settings/"
+if [ -f "$here/de/libluna/PAGBUILD.yaml" ]; then
+    sed "s/__TARBALL_SHA256__/$sha_tar/" \
+        "$here/de/libluna/PAGBUILD.yaml" > "$out/libluna/PAGBUILD.yaml"
+fi
 
-sed -e "s/__TARBALL_SHA256__/$sha_tar/" \
-    -e "s/__SESSION_SHA256__/$sha_shell_ses/" \
-    -e "s/__PORTALS_SHA256__/$sha_portals/" \
-    "$here/de/luna-shell/PAGBUILD.yaml" > "$out/luna-shell/PAGBUILD.yaml"
-cp -f "$here/de/luna-shell/luna-session" "$here/de/luna-shell/luna-portals.conf" \
-    "$out/luna-shell/"
+if [ -f "$here/de/selene/PAGBUILD.yaml" ]; then
+    sed -e "s/__TARBALL_SHA256__/$sha_tar/" \
+        -e "s/__SESSION_SHA256__/$sha_ses/" \
+        -e "s/__DESKTOP_SHA256__/$sha_desk/" \
+        "$here/de/selene/PAGBUILD.yaml" > "$out/selene/PAGBUILD.yaml"
+    copy_if_exists "$here/de/selene/luna-session" "$out/selene/"
+    copy_if_exists "$here/de/selene/selene.desktop" "$out/selene/"
+fi
 
-sed -e "s/__TARBALL_SHA256__/$sha_tar/" \
-    "$here/de/luna-greeter/PAGBUILD.yaml" > "$out/luna-greeter/PAGBUILD.yaml"
+if [ -f "$here/de/luna-settings/PAGBUILD.yaml" ]; then
+    sed -e "s/__TARBALL_SHA256__/$sha_tar/" \
+        -e "s/__DESKTOP_SHA256__/$sha_settings_desk/" \
+        "$here/de/luna-settings/PAGBUILD.yaml" > "$out/luna-settings/PAGBUILD.yaml"
+    copy_if_exists "$root/de/session/eu.luna.Settings.desktop" "$out/luna-settings/"
+fi
 
-# Metapakiet nie ma źródeł ani sum — kopiujemy bez podmian.
-cp -f "$here/de/luna-desktop/PAGBUILD.yaml" "$out/luna-desktop/PAGBUILD.yaml"
+if [ -f "$here/de/luna-shell/PAGBUILD.yaml" ]; then
+    sed -e "s/__TARBALL_SHA256__/$sha_tar/" \
+        -e "s/__SESSION_SHA256__/$sha_shell_ses/" \
+        -e "s/__PORTALS_SHA256__/$sha_portals/" \
+        "$here/de/luna-shell/PAGBUILD.yaml" > "$out/luna-shell/PAGBUILD.yaml"
+    copy_if_exists "$here/de/luna-shell/luna-session" "$out/luna-shell/"
+    copy_if_exists "$here/de/luna-shell/luna-portals.conf" "$out/luna-shell/"
+fi
 
-sed -e "s/__TARBALL_SHA256__/$sha_tar/" \
-    "$here/de/xdg-desktop-portal-luna/PAGBUILD.yaml" \
-    > "$out/xdg-desktop-portal-luna/PAGBUILD.yaml"
+if [ -f "$here/de/luna-greeter/PAGBUILD.yaml" ]; then
+    sed -e "s/__TARBALL_SHA256__/$sha_tar/" \
+        "$here/de/luna-greeter/PAGBUILD.yaml" > "$out/luna-greeter/PAGBUILD.yaml"
+fi
 
-sed -e "s/__TARBALL_SHA256__/$sha_tar/" \
-    "$here/de/luna-package/PAGBUILD.yaml" \
-    > "$out/luna-package/PAGBUILD.yaml"
+if [ -f "$here/de/luna-desktop/PAGBUILD.yaml" ]; then
+    # Metapakiet nie ma źródeł ani sum — kopiujemy bez podmian.
+    cp -f "$here/de/luna-desktop/PAGBUILD.yaml" "$out/luna-desktop/PAGBUILD.yaml"
+fi
+
+if [ -f "$here/de/xdg-desktop-portal-luna/PAGBUILD.yaml" ]; then
+    sed -e "s/__TARBALL_SHA256__/$sha_tar/" \
+        "$here/de/xdg-desktop-portal-luna/PAGBUILD.yaml" \
+        > "$out/xdg-desktop-portal-luna/PAGBUILD.yaml"
+fi
+
+if [ -f "$here/de/luna-package/PAGBUILD.yaml" ]; then
+    sed -e "s/__TARBALL_SHA256__/$sha_tar/" \
+        "$here/de/luna-package/PAGBUILD.yaml" \
+        > "$out/luna-package/PAGBUILD.yaml"
+fi
 
 cat <<MSG
-libLuna/Selene/Luna Settings ${ver} — gotowe do wysłania w: packaging/paganos/out/
+libLuna ${ver} — gotowe do wysłania w: packaging/paganos/out/
 
   sha256 tarball        : $sha_tar
   sha256 session        : $sha_ses
@@ -90,22 +130,14 @@ libLuna/Selene/Luna Settings ${ver} — gotowe do wysłania w: packaging/paganos
   sha256 portals        : $sha_portals
 
 Skopiuj zawartość do repo receptur:
-  packaging/paganos/out/de/libluna/       ->  de/libluna/
-  packaging/paganos/out/de/selene/        ->  de/selene/
-  packaging/paganos/out/de/luna-settings/ ->  de/luna-settings/
-  packaging/paganos/out/de/luna-shell/    ->  de/luna-shell/
-  packaging/paganos/out/de/luna-greeter/  ->  de/luna-greeter/
-  packaging/paganos/out/de/luna-desktop/  ->  de/luna-desktop/
-  packaging/paganos/out/de/xdg-desktop-portal-luna/ ->  de/xdg-desktop-portal-luna/
-  packaging/paganos/out/de/luna-package/  ->  de/luna-package/
+MSG
+for dir in $recipes; do
+    printf '  packaging/paganos/out/de/%-28s ->  de/%s/\n' "$dir/" "$dir"
+done
+cat <<MSG
 
 Test lokalny (gdy masz pagbuild):
-  pagbuild packaging/paganos/out/de/libluna/PAGBUILD.yaml
-  pagbuild packaging/paganos/out/de/selene/PAGBUILD.yaml
-  pagbuild packaging/paganos/out/de/luna-settings/PAGBUILD.yaml
-  pagbuild packaging/paganos/out/de/luna-shell/PAGBUILD.yaml
-  pagbuild packaging/paganos/out/de/luna-greeter/PAGBUILD.yaml
-  pagbuild packaging/paganos/out/de/luna-desktop/PAGBUILD.yaml
-  pagbuild packaging/paganos/out/de/xdg-desktop-portal-luna/PAGBUILD.yaml
-  pagbuild packaging/paganos/out/de/luna-package/PAGBUILD.yaml
 MSG
+for dir in $recipes; do
+    printf '  pagbuild packaging/paganos/out/de/%s/PAGBUILD.yaml\n' "$dir"
+done

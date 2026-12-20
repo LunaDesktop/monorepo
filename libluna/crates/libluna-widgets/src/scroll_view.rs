@@ -1,20 +1,20 @@
-//! `ScrollView` — przewijanie zawartości (kołysko/„kciuk” + obsługa rolki i przeciągania).
+//! `ScrollView` — content scrolling (track/"thumb" + wheel and drag handling).
 //!
-//! Widget immediate: trzyma przesunięcie i wysokość zawartości. Aplikacja rysuje swoją treść
-//! z uwzględnieniem [`ScrollView::offset`], przycina do obszaru, a widget rysuje pasek
-//! ([`ScrollView::paint_scrollbar`]) i obsługuje rolkę ([`ScrollView::on_scroll`]) oraz
-//! przeciąganie „kciuka” ([`ScrollView::begin_drag`] / [`ScrollView::drag_to`] / [`ScrollView::end_drag`]).
+//! Immediate widget: holds the offset and content height. The application draws its content
+//! taking [`ScrollView::offset`] into account, clips to the area, and the widget draws the bar
+//! ([`ScrollView::paint_scrollbar`]) and handles the wheel ([`ScrollView::on_scroll`]) and
+//! dragging the "thumb" ([`ScrollView::begin_drag`] / [`ScrollView::drag_to`] / [`ScrollView::end_drag`]).
 
 use libluna_core::{Point, Rect, Theme};
 
 use crate::ctx::PaintCtx;
 
-/// Przewijanie pionowe.
+/// Vertical scrolling.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ScrollView {
     offset: f64,
     content_height: f64,
-    /// Przesunięcie wskaźnika (y) względem początku „kciuka” na starcie przeciągania.
+    /// Pointer offset (y) relative to the start of the "thumb" at drag start.
     drag_grab: Option<f64>,
 }
 
@@ -35,7 +35,7 @@ impl ScrollView {
         self.offset
     }
 
-    /// Maksymalne przesunięcie (0, gdy wszystko się mieści).
+    /// Maximum offset (0 when everything fits).
     pub fn max_offset(&self, viewport: Rect) -> f64 {
         (self.content_height - viewport.height()).max(0.0)
     }
@@ -44,12 +44,12 @@ impl ScrollView {
         self.max_offset(viewport) > 0.5
     }
 
-    /// Ustawia przesunięcie (przycięte do zakresu).
+    /// Sets the offset (clamped to the range).
     pub fn set_offset(&mut self, offset: f64, viewport: Rect) {
         self.offset = offset.clamp(0.0, self.max_offset(viewport));
     }
 
-    /// Przewija o `dy`; zwraca `true`, jeśli zawartość da się przewijać.
+    /// Scrolls by `dy`; returns `true` if the content is scrollable.
     pub fn on_scroll(&mut self, dy: f64, viewport: Rect) -> bool {
         if !self.is_scrollable(viewport) {
             return false;
@@ -58,7 +58,7 @@ impl ScrollView {
         true
     }
 
-    /// Prostokąt „kciuka” paska przewijania (albo `None`, gdy nie ma czego przewijać).
+    /// "Thumb" rect of the scrollbar (or `None` when there is nothing to scroll).
     pub fn thumb_rect(&self, viewport: Rect, theme: &Theme) -> Option<Rect> {
         if !self.is_scrollable(viewport) {
             return None;
@@ -78,17 +78,17 @@ impl ScrollView {
         ))
     }
 
-    /// Czy punkt trafia w „kciuk” (z tolerancją grubości).
+    /// Whether the point hits the "thumb" (with thickness tolerance).
     pub fn thumb_at(&self, viewport: Rect, theme: &Theme, p: Point) -> bool {
         self.thumb_rect(viewport, theme)
             .is_some_and(|t| t.inflate(grab_insets(theme)).contains(p))
     }
 
-    /// Rozpoczyna przeciąganie „kciuka” (jeśli punkt w niego trafia).
+    /// Starts dragging the "thumb" (if the point hits it).
     ///
-    /// Pasek jest cienki, więc chwytamy także **obok** kciuka (patrz
-    /// [`grab_insets`]). Klik w tor poza kciukiem przesuwa go od razu w to
-    /// miejsce — tak jak w GTK.
+    /// The bar is thin, so we grab **beside** the thumb as well (see
+    /// [`grab_insets`]). A click on the track outside the thumb moves it immediately to that
+    /// place — as in GTK.
     pub fn begin_drag(&mut self, p: Point, viewport: Rect, theme: &Theme) -> bool {
         let Some(t) = self.thumb_rect(viewport, theme) else {
             return false;
@@ -109,7 +109,7 @@ impl ScrollView {
         false
     }
 
-    /// Aktualizuje przeciąganie „kciuka”.
+    /// Updates the "thumb" drag.
     pub fn drag_to(&mut self, p: Point, viewport: Rect, theme: &Theme) {
         let Some(grab) = self.drag_grab else { return };
         let Some(thumb) = self.thumb_rect(viewport, theme) else {
@@ -122,12 +122,12 @@ impl ScrollView {
         }
     }
 
-    /// Kończy przeciąganie.
+    /// Ends the drag.
     pub fn end_drag(&mut self) {
         self.drag_grab = None;
     }
 
-    /// Rysuje pasek przewijania (jeśli jest co przewijać).
+    /// Draws the scrollbar (if there is anything to scroll).
     pub fn paint_scrollbar(&self, ctx: &mut PaintCtx, viewport: Rect) {
         let theme = *ctx.theme;
         if let Some(t) = self.thumb_rect(viewport, &theme) {
@@ -140,8 +140,8 @@ impl ScrollView {
     }
 }
 
-/// Obszar chwytu wokół kciuka. Pasek ma kilka pikseli, więc dokładamy zapas
-/// **w lewo** (tam leży treść) i po 2 px u góry/dołu.
+/// Grab area around the thumb. The bar is only a few pixels, so we add extra
+/// **on the left** (where the content lies) and 2 px at the top/bottom.
 fn grab_insets(theme: &Theme) -> libluna_core::Insets {
     let m = theme.metrics.scrollview;
     libluna_core::Insets::new(2.0, m.margin.max(2.0), 2.0, m.thickness.max(6.0) + 4.0)

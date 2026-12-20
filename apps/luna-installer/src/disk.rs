@@ -8,6 +8,8 @@
 use std::path::Path;
 use std::process::Command;
 
+use libluna_i18n::LunaI18n;
+
 /// Minimalny rozmiar dysku, na którym ma sens instalacja (8 GiB).
 pub const MIN_DISK_BYTES: u64 = 8 * 1024 * 1024 * 1024;
 /// Minimalne wolne miejsce dla trybu „zainstaluj obok” (20 GiB).
@@ -82,13 +84,13 @@ impl Disk {
         format_size(self.size_bytes)
     }
 
-    pub fn detail(&self) -> String {
+    pub fn detail(&self, i18n: &LunaI18n) -> String {
         let mut parts = vec![self.size_label()];
         if !self.model.is_empty() {
             parts.push(self.model.clone());
         }
         if self.removable {
-            parts.push(libluna_i18n::tr("removable"));
+            parts.push(i18n.tr("removable").to_owned());
         }
         parts.join(" · ")
     }
@@ -131,12 +133,12 @@ fn current_mounts() -> Vec<Mount> {
 }
 
 /// Lista dysków na tym systemie.
-pub fn list() -> Vec<Disk> {
-    list_from(Path::new("/sys/block"), &current_mounts())
+pub fn list(i18n: &LunaI18n) -> Vec<Disk> {
+    list_from(Path::new("/sys/block"), &current_mounts(), i18n)
 }
 
 /// Wariant testowalny: katalog `sys_block` i lista montowań.
-pub fn list_from(sys_block: &Path, mounts: &[Mount]) -> Vec<Disk> {
+pub fn list_from(sys_block: &Path, mounts: &[Mount], i18n: &LunaI18n) -> Vec<Disk> {
     let Ok(entries) = std::fs::read_dir(sys_block) else {
         return Vec::new();
     };
@@ -158,7 +160,7 @@ pub fn list_from(sys_block: &Path, mounts: &[Mount]) -> Vec<Disk> {
                 .or_else(|| read_trim(&dir.join("device/vendor")))
                 .unwrap_or_default();
             let removable = read_trim(&dir.join("removable")).as_deref() == Some("1");
-            let mut disk = build_disk(&name, size_sectors * 512, &model, removable, mounts);
+            let mut disk = build_disk(&name, size_sectors * 512, &model, removable, mounts, i18n);
             disk.free_bytes = free_space_from_sysfs(sys_block, &name);
             Some(disk)
         })
@@ -174,8 +176,9 @@ pub fn build_disk(
     model: &str,
     removable: bool,
     mounts: &[Mount],
+    i18n: &LunaI18n,
 ) -> Disk {
-    let protection = protection_reason(name, size_bytes, mounts);
+    let protection = protection_reason(name, size_bytes, mounts, i18n);
     Disk {
         name: name.to_owned(),
         path: format!("/dev/{name}"),
@@ -386,9 +389,14 @@ fn partitions_sysfs(disk: &str) -> Vec<Partition> {
     partitions
 }
 
-fn protection_reason(name: &str, size_bytes: u64, mounts: &[Mount]) -> Option<String> {
+fn protection_reason(
+    name: &str,
+    size_bytes: u64,
+    mounts: &[Mount],
+    i18n: &LunaI18n,
+) -> Option<String> {
     if size_bytes < MIN_DISK_BYTES {
-        return Some(libluna_i18n::tr("Disk is smaller than 8 GB"));
+        return Some(i18n.tr("Disk is smaller than 8 GB").to_owned());
     }
     let occupied: Vec<&str> = mounts
         .iter()
@@ -398,12 +406,12 @@ fn protection_reason(name: &str, size_bytes: u64, mounts: &[Mount]) -> Option<St
 
     for &target in &occupied {
         if is_live_mount(target) {
-            return Some(libluna_i18n::tr("Contains the running live image"));
+            return Some(i18n.tr("Contains the running live image").to_owned());
         }
     }
     for &target in &occupied {
         if target == "/" || target.starts_with("/boot") {
-            return Some(libluna_i18n::tr("Contains the running system"));
+            return Some(i18n.tr("Contains the running system").to_owned());
         }
     }
     None
@@ -456,6 +464,10 @@ fn read_trim(path: &Path) -> Option<String> {
 mod tests {
     use super::*;
 
+    fn i18n() -> LunaI18n {
+        crate::i18n::new("en")
+    }
+
     fn mount(source: &str, target: &str) -> Mount {
         Mount {
             source: source.to_owned(),
@@ -489,12 +501,14 @@ mod tests {
 
     #[test]
     fn system_disk_is_protected() {
+        let i18n = i18n();
         let disk = build_disk(
             "nvme0n1",
             500 * 1_000_000_000,
             "Fast SSD",
             false,
             &[mount("/dev/nvme0n1p2", "/")],
+            &i18n,
         );
         assert!(!disk.can_install());
         assert!(disk.protection.unwrap().contains("system"));
@@ -502,12 +516,14 @@ mod tests {
 
     #[test]
     fn live_medium_is_protected() {
+        let i18n = i18n();
         let disk = build_disk(
             "sdb",
             16 * 1_000_000_000,
             "USB",
             true,
             &[mount("/dev/sdb1", "/run/live/medium")],
+            &i18n,
         );
         assert!(!disk.can_install());
         assert!(disk.protection.unwrap().contains("live"));
@@ -515,19 +531,22 @@ mod tests {
 
     #[test]
     fn empty_disk_can_be_selected() {
+        let i18n = i18n();
         let disk = build_disk(
             "sdc",
             64 * 1_000_000_000,
             "USB",
             true,
             &[mount("/dev/sdc1", "/media/user/USB")],
+            &i18n,
         );
         assert!(disk.can_install());
     }
 
     #[test]
     fn small_disk_is_rejected() {
-        let disk = build_disk("sdd", 4 * 1024 * 1024 * 1024, "", false, &[]);
+        let i18n = i18n();
+        let disk = build_disk("sdd", 4 * 1024 * 1024 * 1024, "", false, &[], &i18n);
         assert!(!disk.can_install());
     }
 

@@ -165,7 +165,13 @@ pub fn default_index(sessions: &[Session]) -> usize {
 /// Czyta wszystkie sesje z systemu. Wynik jest posortowany: Luna pierwsza,
 /// potem Wayland, potem X11, alfabetycznie.
 pub fn system_sessions() -> Vec<Session> {
-    let lang = libluna_i18n::locale().language().to_owned();
+    let language = libluna_i18n::Language::from_env();
+    system_sessions_for(language.as_str())
+}
+
+/// Czyta sesje systemowe z nazwami w danym języku interfejsu.
+pub fn system_sessions_for(language: &str) -> Vec<Session> {
+    let lang = language.to_owned();
     let mut seen: HashSet<(SessionKind, String)> = HashSet::new();
     let mut sessions = Vec::new();
 

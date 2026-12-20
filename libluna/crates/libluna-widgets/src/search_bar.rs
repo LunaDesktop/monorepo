@@ -1,14 +1,14 @@
-//! `SearchBar` — pasek wyszukiwania (GTK4): odsłaniana szuflada z polem wyszukiwania.
+//! `SearchBar` — search bar (GTK4): revealed drawer with a search field.
 //!
-//! W modelu immediate aplikacja rysuje [`SearchEntry`](crate::SearchEntry) w prostokącie
-//! [`SearchBar::entry_rect`], a widget odpowiada za tryb (widoczny/ukryty), geometrię
-//! i tło. Przełączanie trybu: [`SearchBar::toggle`] / [`SearchBar::set_search_mode`].
+//! In the immediate model the application draws [`SearchEntry`](crate::SearchEntry) in the
+//! [`SearchBar::entry_rect`] rectangle, and the widget handles the mode (visible/hidden), geometry
+//! and background. Mode switching: [`SearchBar::toggle`] / [`SearchBar::set_search_mode`].
 
 use libluna_core::{Point, Rect, Theme};
 
 use crate::ctx::PaintCtx;
 
-/// Pasek wyszukiwania.
+/// Search bar.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct SearchBar {
     mode: bool,
@@ -31,24 +31,24 @@ impl SearchBar {
         self.mode = mode;
     }
 
-    /// Przełącza tryb; zwraca nowy stan.
+    /// Toggles the mode; returns the new state.
     pub fn toggle(&mut self) -> bool {
         self.mode = !self.mode;
         self.mode
     }
 
-    /// Wysokość paska (gdy widoczny).
+    /// Bar height (when visible).
     pub fn height(&self, theme: &Theme) -> f64 {
         theme.metrics.entry.height + theme.spacing.sm * 2.0
     }
 
-    /// Obszar paska w `rect` (pas u góry kontenera). Gdy ukryty — o wysokości zerowej.
+    /// Bar area within `rect` (strip at the top of the container). When hidden — zero height.
     pub fn reveal_rect(&self, rect: Rect, theme: &Theme) -> Rect {
         let h = if self.mode { self.height(theme) } else { 0.0 };
         Rect::from_xywh(rect.x(), rect.y(), rect.width(), h)
     }
 
-    /// Prostokąt pola wyszukiwania (z wewnętrznym marginesem); zerowy, gdy ukryty.
+    /// Search field rectangle (with inner margin); zero when hidden.
     pub fn entry_rect(&self, rect: Rect, theme: &Theme) -> Rect {
         let bar = self.reveal_rect(rect, theme);
         if bar.height() <= 0.0 {
@@ -63,7 +63,7 @@ impl SearchBar {
         )
     }
 
-    /// Czy punkt leży w obszarze paska (np. by nie zaczynać przeciągania okna).
+    /// Whether the point lies in the bar area (e.g., to avoid starting a window drag).
     pub fn hit(&self, rect: Rect, theme: &Theme, p: Point) -> bool {
         self.reveal_rect(rect, theme).contains(p)
     }

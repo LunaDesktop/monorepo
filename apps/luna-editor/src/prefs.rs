@@ -25,6 +25,8 @@ pub struct Prefs {
     pub show_workspace: bool,
     /// Pokazuj panel czatu AI przy starcie (gdy wtyczka jest zainstalowana).
     pub chat_open: bool,
+    /// Automatycznie zapisuj zmiany plików z ścieżką po chwili bez edycji.
+    pub autosave: bool,
 }
 
 impl Default for Prefs {
@@ -36,6 +38,7 @@ impl Default for Prefs {
             skip_build_dirs: true,
             show_workspace: true,
             chat_open: false,
+            autosave: false,
         }
     }
 }
@@ -91,6 +94,7 @@ impl Prefs {
                 }
                 "show_workspace" => prefs.show_workspace = parse_bool(value, prefs.show_workspace),
                 "chat_open" => prefs.chat_open = parse_bool(value, prefs.chat_open),
+                "autosave" => prefs.autosave = parse_bool(value, prefs.autosave),
                 _ => {}
             }
         }
@@ -102,13 +106,14 @@ impl Prefs {
             std::fs::create_dir_all(parent)?;
         }
         let text = format!(
-            "# luna-editor\ntab_width={}\nauto_indent={}\nshow_hidden={}\nskip_build_dirs={}\nshow_workspace={}\nchat_open={}\n",
+            "# luna-editor\ntab_width={}\nauto_indent={}\nshow_hidden={}\nskip_build_dirs={}\nshow_workspace={}\nchat_open={}\nautosave={}\n",
             self.tab_width,
             u8::from(self.auto_indent),
             u8::from(self.show_hidden),
             u8::from(self.skip_build_dirs),
             u8::from(self.show_workspace),
             u8::from(self.chat_open),
+            u8::from(self.autosave),
         );
         // Zapis przez plik tymczasowy: przerwany zapis nie zostawia pustej konfiguracji.
         let tmp = path.with_extension("conf.tmp");
@@ -160,6 +165,7 @@ mod tests {
         assert!(!prefs.show_hidden);
         assert!(prefs.skip_build_dirs);
         assert!(prefs.show_workspace);
+        assert!(!prefs.autosave);
     }
 
     #[test]
@@ -191,6 +197,7 @@ mod tests {
         prefs.show_hidden = true;
         prefs.skip_build_dirs = false;
         prefs.show_workspace = false;
+        prefs.autosave = true;
         prefs.save_to(&path).unwrap();
         assert_eq!(Prefs::load_from(&path), prefs);
         let _ = std::fs::remove_dir_all(path.parent().unwrap());

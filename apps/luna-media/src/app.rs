@@ -1,17 +1,19 @@
 //! Stan przeglądarki i pętla klatki.
 
+use std::cell::RefCell;
 use std::error::Error;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::rc::Rc;
 use std::sync::mpsc::{self, Receiver};
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use libluna_core::{Point, Rect, Size, Theme, ThemePreference, ThemeSettings};
-use libluna_i18n::{load_catalogs_from_dirs, set_locale, tr};
+use libluna_i18n::LunaI18n;
 use libluna_platform::{run as run_app, AppConfig, Frame};
-use libluna_render::{ImageData, TextEngine};
+use libluna_render::{TextLayout, ImageData};
 use libluna_widgets::{AlertDialog, MediaControls, Menu, MenuEntry, Toast, WindowControl};
 
 use crate::decode;
@@ -119,7 +121,7 @@ impl Default for Viewer {
 }
 
 impl Viewer {
-    fn open(&mut self, index: usize, item: &MediaItem, muted: bool) {
+    fn open(&mut self, index: usize, item: &MediaItem, muted: bool, i18n: &LunaI18n) {
         self.index = index;
         self.generation = self.generation.wrapping_add(1);
         let generation = self.generation;
@@ -183,14 +185,14 @@ impl Viewer {
             MediaKind::Pdf => {
                 self.load_error_key = "Cannot read this PDF";
                 if !decode::have_pdf() {
-                    self.error = Some(tr("PDF support requires poppler"));
+                    self.error = Some(i18n.tr("PDF support requires poppler").to_owned());
                 } else {
                     match decode::pdf_page_count(&item.path) {
                         Some(pages) if pages > 0 => {
                             self.pdf = Some(PdfState { page: 0, pages });
                             self.spawn_pdf_page(&item.path, 0);
                         }
-                        _ => self.error = Some(tr("Cannot read this PDF")),
+                        _ => self.error = Some(i18n.tr("Cannot read this PDF").to_owned()),
                     }
                 }
             }
@@ -219,7 +221,7 @@ impl Viewer {
     }
 
     /// Krok podglądu; `true`, gdy warto narysować kolejną klatkę.
-    fn tick(&mut self) -> bool {
+    fn tick(&mut self, i18n: &LunaI18n) -> bool {
         let mut busy = false;
         if let Some(rx) = self.load_rx.take() {
             let mut keep = true;
@@ -228,7 +230,9 @@ impl Viewer {
                     Ok(message) => {
                         if message.generation == self.generation {
                             let image = message.image;
-                            self.error = image.is_none().then(|| tr(self.load_error_key));
+                            self.error = image
+                                .is_none()
+                                .then(|| i18n.tr(self.load_error_key).to_owned());
                             self.image = image;
                             self.pdf_text = message.text;
                             self.loading = false;
@@ -240,7 +244,7 @@ impl Viewer {
                     Err(mpsc::TryRecvError::Empty) => break,
                     Err(mpsc::TryRecvError::Disconnected) => {
                         self.loading = false;
-                        self.error = Some(tr(self.load_error_key));
+                        self.error = Some(i18n.tr(self.load_error_key).to_owned());
                         keep = false;
                         busy = true;
                         break;
@@ -283,6 +287,7 @@ pub struct Update {
 }
 
 pub struct App {
+    i18n: Rc<RefCell<LunaI18n>>,
     pub prefs: Prefs,
     pub dir: PathBuf,
     pub items: Vec<MediaItem>,
@@ -315,9 +320,19 @@ pub struct App {
 
 impl App {
     pub fn new(dir: PathBuf, open: Option<PathBuf>, prefs: Prefs) -> Self {
+        Self::with_i18n(dir, open, prefs, Rc::new(RefCell::new(crate::i18n::new("en"))))
+    }
+
+    pub fn with_i18n(
+        dir: PathBuf,
+        open: Option<PathBuf>,
+        prefs: Prefs,
+        i18n: Rc<RefCell<LunaI18n>>,
+    ) -> Self {
         let theme_pref = ThemeSettings::load().preference();
-        let places = crate::places::list();
+        let places = crate::places::list(&i18n.borrow());
         let mut app = Self {
+            i18n,
             prefs,
             dir: dir.clone(),
             items: Vec::new(),
@@ -350,10 +365,23 @@ impl App {
         if let Some(path) = open {
             match app.items.iter().position(|item| item.path == path) {
                 Some(index) => app.open_viewer(index),
-                None => app.show_toast(tr("Unsupported file")),
+                None => {
+                    let message = app.tr("Unsupported file");
+                    app.show_toast(message);
+                }
             }
         }
         app
+    }
+
+    /// Translates a key using this application's own i18n instance.
+    pub fn tr(&self, key: &str) -> String {
+        self.i18n.borrow().tr(key).to_owned()
+    }
+
+    /// Translates a key with `{arguments}` using this application's own i18n instance.
+    pub fn tr_args(&self, key: &str, args: &[(&str, &str)]) -> String {
+        self.i18n.borrow().tr_args(key, args)
     }
 
     /// Wczytuje katalog; `keep` to ścieżka, którą trzeba zaznaczyć (jeśli nadal istnieje).
@@ -427,7 +455,8 @@ impl App {
                 Some(index) => {
                     let slideshow = self.viewer.slideshow;
                     let item = self.items[index].clone();
-                    self.viewer.open(index, &item, self.prefs.muted);
+                    let i18n = self.i18n.borrow();
+                    self.viewer.open(index, &item, self.prefs.muted, &i18n);
                     self.viewer.slideshow = slideshow;
                 }
                 None => self.back_to_gallery(),
@@ -475,7 +504,8 @@ impl App {
         self.viewer.slideshow = false;
         self.viewer.next_slide = None;
         self.last_canvas_click = None;
-        self.viewer.open(index, &item, self.prefs.muted);
+        let i18n = self.i18n.borrow();
+        self.viewer.open(index, &item, self.prefs.muted, &i18n);
     }
 
     /// Przejście do poprzedniego/następnego pliku w podglądzie (z zawijaniem).
@@ -487,7 +517,8 @@ impl App {
         let next = (self.viewer.index as i64 + delta).rem_euclid(len) as usize;
         let slideshow = self.viewer.slideshow;
         let item = self.items[next].clone();
-        self.viewer.open(next, &item, self.prefs.muted);
+        let i18n = self.i18n.borrow();
+        self.viewer.open(next, &item, self.prefs.muted, &i18n);
         self.viewer.slideshow = slideshow;
         if slideshow {
             self.viewer.next_slide = Some(Instant::now() + self.slide_interval());
@@ -591,7 +622,7 @@ impl App {
             return;
         };
         self.text_clipboard = Some(text);
-        self.show_toast(tr("Text copied"));
+        self.show_toast(self.tr("Text copied"));
     }
 
     fn slide_interval(&self) -> Duration {
@@ -604,7 +635,7 @@ impl App {
             return;
         };
         if item.kind != MediaKind::Image {
-            self.show_toast(tr("Slideshow is available for images"));
+            self.show_toast(self.tr("Slideshow is available for images"));
             return;
         }
         self.viewer.slideshow = !self.viewer.slideshow;
@@ -624,7 +655,8 @@ impl App {
             index = (index + 1) % len;
             if self.items[index].kind == MediaKind::Image {
                 let item = self.items[index].clone();
-                self.viewer.open(index, &item, self.prefs.muted);
+                let i18n = self.i18n.borrow();
+                self.viewer.open(index, &item, self.prefs.muted, &i18n);
                 self.viewer.slideshow = true;
                 self.viewer.next_slide = Some(Instant::now() + self.slide_interval());
                 return;
@@ -686,13 +718,13 @@ impl App {
         let size: u64 = self.items.iter().map(|item| item.size).sum();
         format!(
             "{}: {} · {}: {} · {}: {} · {}: {} · {}",
-            tr("Images"),
+            self.tr("Images"),
             images,
-            tr("Videos"),
+            self.tr("Videos"),
             videos,
-            tr("Audio"),
+            self.tr("Audio"),
             audio,
-            tr("Documents"),
+            self.tr("Documents"),
             documents,
             human_size(size)
         )
@@ -720,13 +752,13 @@ impl App {
         let body = format!(
             "Luna Media {}\n{}\n\n{}\n\n© 2026 Luna Project · GPL-3.0-or-later",
             env!("CARGO_PKG_VERSION"),
-            tr("Media viewer for the Luna desktop."),
-            tr("Images (including RAW), videos and PDFs. PNG, JPEG and SVG are decoded natively; ffmpeg, poppler and libraw handle the rest."),
+            self.tr("Media viewer for the Luna desktop."),
+            self.tr("Images (including RAW), videos and PDFs. PNG, JPEG and SVG are decoded natively; ffmpeg, poppler and libraw handle the rest."),
         );
         self.about = Some(
-            AlertDialog::new(tr("About Media"), body)
+            AlertDialog::new(self.tr("About Media"), body)
                 .width(500.0)
-                .button(tr("Done")),
+                .button(self.tr("Done")),
         );
     }
 
@@ -736,7 +768,7 @@ impl App {
             .map(|item| item.path.clone())
             .unwrap_or_else(|| self.dir.clone());
         self.text_clipboard = Some(path.display().to_string());
-        self.show_toast(tr("Path copied"));
+        self.show_toast(self.tr("Path copied"));
     }
 
     pub fn open_external(&mut self) {
@@ -745,7 +777,7 @@ impl App {
             .map(|item| item.path.clone())
             .unwrap_or_else(|| self.dir.clone());
         if Command::new("xdg-open").arg(&path).spawn().is_err() {
-            self.show_toast(tr("No application to open this file"));
+            self.show_toast(self.tr("No application to open this file"));
         }
     }
 
@@ -772,7 +804,7 @@ impl App {
         let (tx, rx) = mpsc::channel();
         self.viewer.load_rx = Some(rx);
         let path = item.path.clone();
-        self.show_toast(tr("Developing RAW…"));
+        self.show_toast(self.tr("Developing RAW…"));
         thread::Builder::new()
             .name("luna-media-raw".into())
             .spawn(move || {
@@ -791,20 +823,20 @@ impl App {
         if Command::new("luna-files").arg(&dir).spawn().is_err()
             && Command::new("xdg-open").arg(&dir).spawn().is_err()
         {
-            self.show_toast(tr("No file manager found"));
+            self.show_toast(self.tr("No file manager found"));
         }
     }
 
     /// Buduje menu pod `anchor`.
-    pub fn open_menu(&mut self, anchor: Rect, size: Size, theme: &Theme, text: &TextEngine) {
+    pub fn open_menu(&mut self, anchor: Rect, size: Size, theme: &Theme, text: &dyn TextLayout) {
         let mut entries = Vec::new();
         let mut cmds = Vec::new();
         let has_item = self.current_item().is_some();
         if self.mode == Mode::Viewer {
-            entries.push(MenuEntry::action(tr("Back to gallery")).shortcut("Esc"));
+            entries.push(MenuEntry::action(self.tr("Back to gallery")).shortcut("Esc"));
             cmds.push(Some(MenuCmd::BackToGallery));
         } else {
-            let mut open = MenuEntry::action(tr("Open")).shortcut("Enter");
+            let mut open = MenuEntry::action(self.tr("Open")).shortcut("Enter");
             if !has_item {
                 open = open.disabled();
             }
@@ -813,22 +845,22 @@ impl App {
         }
         entries.push(MenuEntry::separator());
         cmds.push(None);
-        let mut external = MenuEntry::action(tr("Open with default app"));
+        let mut external = MenuEntry::action(self.tr("Open with default app"));
         if !has_item {
             external = external.disabled();
         }
         entries.push(external);
         cmds.push(Some(MenuCmd::OpenExternal));
-        entries.push(MenuEntry::action(tr("Open containing folder")));
+        entries.push(MenuEntry::action(self.tr("Open containing folder")));
         cmds.push(Some(MenuCmd::OpenFolder));
-        entries.push(MenuEntry::action(tr("Copy path")));
+        entries.push(MenuEntry::action(self.tr("Copy path")));
         cmds.push(Some(MenuCmd::CopyPath));
         if self.viewer.pdf_text.is_some() {
             let selected = self.viewer.text_sel.is_some();
             entries.push(MenuEntry::action(if selected {
-                tr("Copy selected text")
+                self.tr("Copy selected text")
             } else {
-                tr("Copy page text")
+                self.tr("Copy page text")
             }));
             cmds.push(Some(MenuCmd::CopyPdfText));
         }
@@ -836,27 +868,27 @@ impl App {
             .current_item()
             .is_some_and(|item| crate::model::is_raw_path(&item.path));
         if raw && decode::can_develop_raw() {
-            entries.push(MenuEntry::action(tr("Develop RAW in full quality")));
+            entries.push(MenuEntry::action(self.tr("Develop RAW in full quality")));
             cmds.push(Some(MenuCmd::DevelopRaw));
         }
         entries.push(MenuEntry::separator());
         cmds.push(None);
         entries.push(
             MenuEntry::action(if self.details {
-                tr("Hide details")
+                self.tr("Hide details")
             } else {
-                tr("Details")
+                self.tr("Details")
             })
             .shortcut("I"),
         );
         cmds.push(Some(MenuCmd::Details));
         if self.viewer.slideshow {
-            entries.push(MenuEntry::action(tr("Stop slideshow")).shortcut("Space"));
+            entries.push(MenuEntry::action(self.tr("Stop slideshow")).shortcut("Space"));
             cmds.push(Some(MenuCmd::StopSlideshow));
         }
         entries.push(MenuEntry::separator());
         cmds.push(None);
-        entries.push(MenuEntry::action(tr("About Media")));
+        entries.push(MenuEntry::action(self.tr("About Media")));
         cmds.push(Some(MenuCmd::About));
 
         let menu = Menu::new(entries);
@@ -906,7 +938,11 @@ impl App {
         let mut animating = false;
         self.thumbs.poll();
         if self.mode == Mode::Viewer {
-            animating |= self.viewer.tick();
+            let ticked = {
+                let i18n = self.i18n.borrow();
+                self.viewer.tick(&i18n)
+            };
+            animating |= ticked;
             if self.viewer.slideshow {
                 match self.viewer.next_slide {
                     Some(next) if Instant::now() >= next => {
@@ -952,10 +988,10 @@ impl App {
     pub fn window_title(&self) -> String {
         match self.mode {
             Mode::Viewer => match self.items.get(self.viewer.index) {
-                Some(item) => format!("{} — {}", item.name, tr("Media")),
-                None => tr("Media"),
+                Some(item) => format!("{} — {}", item.name, self.tr("Media")),
+                None => self.tr("Media"),
             },
-            Mode::Gallery => tr("Media"),
+            Mode::Gallery => self.tr("Media"),
         }
     }
 }
@@ -984,18 +1020,19 @@ fn parse_start(prefs: &Prefs) -> (PathBuf, Option<PathBuf>) {
 
 /// Uruchamia aplikację.
 pub fn run(title: &str, app_id: &str) -> Result<(), Box<dyn Error>> {
-    set_locale(libluna_i18n::preferred_locale());
-    load_catalogs_from_dirs();
-    let title = tr(title);
+    let i18n = Rc::new(RefCell::new(crate::i18n::from_config()));
+    let title = i18n.borrow().tr(title).to_owned();
+    let poll_i18n = Rc::clone(&i18n);
 
     let settings = ThemeSettings::load();
     let system_dark = libluna_core::system_dark();
 
     let prefs = Prefs::load();
     let (dir, open) = parse_start(&prefs);
-    let mut app = App::new(dir, open, prefs);
+    let mut app = App::with_i18n(dir, open, prefs, i18n);
 
     let config = AppConfig::new(title)
+        .poll(move || poll_i18n.borrow_mut().poll_config())
         .app_id(app_id)
         .initial_size(1120, 720)
         .settings(settings)

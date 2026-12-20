@@ -1,15 +1,17 @@
-//! `Banner` — pasek komunikatu (info/ostrzeżenie/błąd) z tytułem, opisem i akcjami.
+//! `Banner` — message bar (info/warning/error) with title, description and actions.
 //!
-//! Widget immediate: [`Banner::rects`] liczy rozmieszczenie (ikona, tytuł, opis, przyciski),
-//! [`Banner::action_at`] obsługuje klik w akcje, a [`Banner::paint`] rysuje pasek.
+//! Immediate widget: [`Banner::rects`] computes the layout (icon, title, description, buttons),
+//! [`Banner::action_at`] handles clicks on actions, and [`Banner::paint`] draws the bar.
 
 use libluna_core::style::weight;
 use libluna_core::{Color, Insets, Point, Rect, Theme};
+use libluna_render::TextLayout;
+#[cfg(test)]
 use libluna_render::TextEngine;
 
 use crate::ctx::PaintCtx;
 
-/// Rodzaj komunikatu (wpływa na kolor akcentowy paska).
+/// Message kind (affects the bar's accent color).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum BannerKind {
     #[default]
@@ -18,7 +20,7 @@ pub enum BannerKind {
     Error,
 }
 
-/// Pasek komunikatu.
+/// Message bar.
 #[derive(Debug, Clone, Default)]
 pub struct Banner {
     kind: BannerKind,
@@ -27,7 +29,7 @@ pub struct Banner {
     actions: Vec<String>,
 }
 
-/// Rozmieszczenie elementów paska.
+/// Layout of the bar elements.
 #[derive(Debug, Clone, PartialEq)]
 pub struct BannerRects {
     pub icon: Rect,
@@ -56,18 +58,18 @@ impl Banner {
         self
     }
 
-    /// Dodaje przycisk akcji (od lewej do prawej).
+    /// Adds an action button (from left to right).
     pub fn action(mut self, label: impl Into<String>) -> Self {
         self.actions.push(label.into());
         self
     }
 
-    /// Wysokość paska.
+    /// Bar height.
     pub fn height(&self, theme: &Theme) -> f64 {
         theme.metrics.banner.min_height
     }
 
-    /// Kolor akcentowy paska (wg rodzaju).
+    /// Bar accent color (according to kind).
     pub fn color(&self, theme: &Theme) -> Color {
         match self.kind {
             BannerKind::Info => theme.colors.accent,
@@ -76,7 +78,7 @@ impl Banner {
         }
     }
 
-    pub fn rects(&self, area: Rect, theme: &Theme, text: &TextEngine) -> BannerRects {
+    pub fn rects(&self, area: Rect, theme: &Theme, text: &dyn TextLayout) -> BannerRects {
         let m = theme.metrics.banner;
         let body = theme.typography.body;
         let inner = area.deflate(Insets::splat(m.pad));
@@ -132,12 +134,12 @@ impl Banner {
         }
     }
 
-    /// Indeks akcji pod punktem `p`.
+    /// Index of the action under point `p`.
     pub fn action_at(
         &self,
         area: Rect,
         theme: &Theme,
-        text: &TextEngine,
+        text: &dyn TextLayout,
         p: Point,
     ) -> Option<usize> {
         self.rects(area, theme, text)

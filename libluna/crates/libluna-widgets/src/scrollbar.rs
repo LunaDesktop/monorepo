@@ -1,15 +1,15 @@
-//! `Scrollbar` + `Adjustment` — pasek przewijania i model zakresu (GTK4, w duchu libLuny).
+//! `Scrollbar` + `Adjustment` — scrollbar and range model (GTK4, in the spirit of libLuna).
 //!
-//! [`Adjustment`] to mały model zakresu (`lower`..`upper` z oknem `page`), a [`Scrollbar`]
-//! go prezentuje: liczy geometrię „kciuka”, obsługuje przeciąganie i rolkę. Działa w obu
-//! orientacjach, więc uzupełnia pionowy [`ScrollView`](crate::ScrollView) o wariant poziomy.
+//! [`Adjustment`] is a small range model (`lower`..`upper` with window `page`), and [`Scrollbar`]
+//! presents it: computes the “thumb” geometry, handles dragging and the wheel. It works in both
+//! orientations, supplementing the vertical [`ScrollView`](crate::ScrollView) with a horizontal variant.
 
 use libluna_core::{Insets, Point, Rect, Theme};
 
 use crate::ctx::PaintCtx;
 use crate::display::Orientation;
 
-/// Model zakresu przewijania (`lower`..`upper`, widoczne okno `page`).
+/// Scroll range model (`lower`..`upper`, visible window `page`).
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Adjustment {
     value: f64,
@@ -19,7 +19,7 @@ pub struct Adjustment {
 }
 
 impl Adjustment {
-    /// Zakres `lower..upper` z oknem `page`, ustawiony na `lower`.
+    /// Range `lower..upper` with window `page`, set to `lower`.
     pub fn new(lower: f64, upper: f64, page: f64) -> Self {
         Self {
             value: lower,
@@ -45,22 +45,22 @@ impl Adjustment {
         self.page
     }
 
-    /// Maksymalna wartość (`upper - page`, nie mniej niż `lower`).
+    /// Maximum value (`upper - page`, not less than `lower`).
     pub fn max_value(&self) -> f64 {
         (self.upper - self.page).max(self.lower)
     }
 
-    /// Czy jest co przewijać.
+    /// Whether there is anything to scroll.
     pub fn is_scrollable(&self) -> bool {
         self.max_value() > self.lower + 1e-9
     }
 
-    /// Ustawia wartość (przyciętą do zakresu).
+    /// Sets the value (clamped to the range).
     pub fn set_value(&mut self, value: f64) {
         self.value = value.clamp(self.lower, self.max_value());
     }
 
-    /// Zmienia zakres (wartość przycinana do nowego zakresu).
+    /// Changes the range (value clamped to the new range).
     pub fn set_bounds(&mut self, lower: f64, upper: f64, page: f64) {
         self.lower = lower;
         self.upper = upper;
@@ -68,7 +68,7 @@ impl Adjustment {
         self.set_value(self.value);
     }
 
-    /// Postęp przewinięcia w zakresie 0..1.
+    /// Scroll progress in the range 0..1.
     pub fn fraction(&self) -> f64 {
         let span = self.max_value() - self.lower;
         if span > 0.0 {
@@ -78,19 +78,19 @@ impl Adjustment {
         }
     }
 
-    /// Ustawia przewinięcie z postępu 0..1.
+    /// Sets the scroll from progress 0..1.
     pub fn set_fraction(&mut self, fraction: f64) {
         let span = self.max_value() - self.lower;
         self.set_value(self.lower + span * fraction.clamp(0.0, 1.0));
     }
 
-    /// Przewija o `delta` jednostek (przycinane).
+    /// Scrolls by `delta` units (clamped).
     pub fn scroll_by(&mut self, delta: f64) {
         self.set_value(self.value + delta);
     }
 }
 
-/// Pasek przewijania (pionowy lub poziomy).
+/// Scrollbar (vertical or horizontal).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Scrollbar {
     orientation: Orientation,
@@ -139,7 +139,7 @@ impl Scrollbar {
         }
     }
 
-    /// Tor paska wewnątrz `viewport`.
+    /// Bar track inside `viewport`.
     pub fn track_rect(&self, viewport: Rect, theme: &Theme) -> Rect {
         let m = theme.metrics.scrollview;
         match self.orientation {
@@ -158,7 +158,7 @@ impl Scrollbar {
         }
     }
 
-    /// Prostokąt „kciuka” (albo `None`, gdy nie ma czego przewijać).
+    /// “Thumb” rectangle (or `None` when there is nothing to scroll).
     pub fn thumb_rect(&self, viewport: Rect, theme: &Theme) -> Option<Rect> {
         if !self.adjustment.is_scrollable() {
             return None;
@@ -199,13 +199,13 @@ impl Scrollbar {
         }
     }
 
-    /// Czy punkt trafia w „kciuk”.
+    /// Whether the point hits the “thumb”.
     pub fn thumb_at(&self, viewport: Rect, theme: &Theme, p: Point) -> bool {
         self.thumb_rect(viewport, theme)
             .is_some_and(|t| t.inflate(self.hit_pad(theme)).contains(p))
     }
 
-    /// Przewija o `pixels` pikseli toru; zwraca `true`, gdy da się przewijać.
+    /// Scrolls by `pixels` of track pixels; returns `true` when scrolling is possible.
     pub fn on_scroll(&mut self, pixels: f64, viewport: Rect) -> bool {
         if !self.adjustment.is_scrollable() {
             return false;
@@ -220,7 +220,7 @@ impl Scrollbar {
         true
     }
 
-    /// Rozpoczyna przeciąganie „kciuka” (albo skok w tor).
+    /// Starts dragging the “thumb” (or a jump in the track).
     pub fn begin_drag(&mut self, p: Point, viewport: Rect, theme: &Theme) -> bool {
         if !self.adjustment.is_scrollable() {
             return false;
@@ -249,7 +249,7 @@ impl Scrollbar {
         false
     }
 
-    /// Aktualizuje przeciąganie „kciuka”.
+    /// Updates “thumb” dragging.
     pub fn drag_to(&mut self, p: Point, viewport: Rect, theme: &Theme) {
         if !self.dragging {
             return;
@@ -272,13 +272,13 @@ impl Scrollbar {
             .set_fraction(((along - grab - start) / denom).clamp(0.0, 1.0));
     }
 
-    /// Kończy przeciąganie.
+    /// Ends dragging.
     pub fn end_drag(&mut self) {
         self.dragging = false;
         self.drag_grab = None;
     }
 
-    /// Rysuje „kciuk” (jeśli jest co przewijać).
+    /// Draws the “thumb” (if there is anything to scroll).
     pub fn paint(&self, ctx: &mut PaintCtx, viewport: Rect) {
         let theme = *ctx.theme;
         if let Some(t) = self.thumb_rect(viewport, &theme) {

@@ -11,7 +11,7 @@
 use std::error::Error;
 
 use libluna_core::{Accent, Size, ThemePreference};
-use libluna_i18n::{set_locale, Locale};
+use libluna_i18n::LunaI18n;
 use libluna_render::{Scene, SoftwareRenderer, TextEngine};
 use luna_demo::ui::{self, Demo};
 
@@ -81,9 +81,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
     });
 
-    set_locale(Locale::new(&lang));
+    let mut i18n = luna_demo::i18n::new(lang.as_str());
     // Doładuj języki ze standardowych katalogów (nadpisują wbudowane).
-    libluna_i18n::load_catalogs_from_dirs();
+    i18n.reload_catalogs();
 
     let preference = if dark {
         ThemePreference::Dark
@@ -111,6 +111,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         show_bottom_bar: !no_bottom_bar,
         sidebar_visible: !no_sidebar,
         sidebar_width: sidebar_width.unwrap_or(luna_demo::ui::DEFAULT_SIDEBAR_W),
+        i18n,
         ..Demo::default()
     };
     ui::build_scene(&mut scene, &theme, &text, size, &demo, preference, accent);

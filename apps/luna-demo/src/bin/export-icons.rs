@@ -20,7 +20,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use libluna_core::{Color, IconTheme, Rect, Theme};
-use libluna_render::{scene_to_svg, Scene, SoftwareRenderer, TextEngine};
+use libluna_render::{TextLayout, scene_to_svg, Scene, SoftwareRenderer, TextEngine};
 use libluna_widgets::{icon, paint_icon, IconName, PaintCtx};
 
 /// Rozmiary katalogów zgodne z konwencją freedesktop.
@@ -357,7 +357,7 @@ fn main() -> Result<(), Box<dyn Error>> {
 fn export_svg(
     root: &Path,
     theme: &Theme,
-    text: &TextEngine,
+    text: &dyn TextLayout,
 ) -> Result<(usize, usize), Box<dyn Error>> {
     let mut written = 0usize;
     let mut linked = 0usize;

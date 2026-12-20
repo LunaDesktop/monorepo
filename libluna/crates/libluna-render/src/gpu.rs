@@ -1,21 +1,21 @@
-//! Backend GPU za [`Renderer`](crate::Renderer): EGL (surfaceless) + GLES2.
+//! GPU backend for [`Renderer`](crate::Renderer): EGL (surfaceless) + GLES2.
 //!
-//! Kontrakt jest ten sam co dla CPU — `draw(&Scene, scale, background)` i
-//! `data() -> &[u8]` — więc widgety i platforma nie wiedzą, co rasteryzuje scenę.
+//! The contract is the same as for CPU — `draw(&Scene, scale, background)` and
+//! `data() -> &[u8]` — so widgets and the platform do not know what rasterizes the scene.
 //!
-//! Strategia (etap 1 z `docs/gpu.md`):
-//! - **GPU**: tło, obrazy (bufory okien), prostokąty, zaokrąglenia, obwódki,
-//!   okręgi i clip (prostokątny oraz zaokrąglony, przez SDF w shaderze).
-//! - **CPU (warstwy)**: tekst, łamane i wielokąty (ikony, kursor, tytuły SSD).
-//!   Kolejne takie polecenia trafiają do małej przezroczystej warstwy, która jest
-//!   rasteryzowana przez [`SoftwareRenderer`] i wstawiana w tej samej kolejności
-//!   `z` co reszta sceny. Dzięki temu ikony i napisy wyglądają identycznie jak
-//!   na CPU, a pełnoekranowe mieszanie pikseli robi GPU.
-//! - **Wyjście**: `glReadPixels` do bufora RGBA (na NVIDIA proprietary nie ma
-//!   `EGL_PLATFORM_GBM`; zero-copy zostaje na później — patrz `docs/gpu.md`).
+//! Strategy (stage 1 from `docs/gpu.md`):
+//! - **GPU**: background, images (window buffers), rectangles, rounding, borders,
+//!   circles and clip (rectangular and rounded, via SDF in the shader).
+//! - **CPU (layers)**: text, polylines and polygons (icons, cursor, SSD titles).
+//!   Subsequent such commands go to a small transparent layer that is
+//!   rasterized by [`SoftwareRenderer`] and inserted in the same
+//!   `z` order as the rest of the scene. Thanks to this, icons and text look identical
+//!   to CPU, while the GPU does the fullscreen pixel blending.
+//! - **Output**: `glReadPixels` to an RGBA buffer (on NVIDIA proprietary there is no
+//!   `EGL_PLATFORM_GBM`; zero-copy is left for later — see `docs/gpu.md`).
 //!
-//! Fallback: brak `libEGL`/kontekstu = [`GpuRenderer::new`] zwraca `Err`, a wołający
-//! używa CPU. GPU nigdy nie może przewrócić sesji.
+//! Fallback: no `libEGL`/context = [`GpuRenderer::new`] returns `Err`, and the caller
+//! uses CPU. The GPU must never crash the session.
 
 use std::collections::HashMap;
 use std::ffi::{c_char, c_int, c_void, CStr};
@@ -69,10 +69,14 @@ const EGL_NO_CONTEXT: *mut c_void = ptr::null_mut();
 // ── Stałe GLES2 ─────────────────────────────────────────────────────────────
 const GL_TEXTURE_2D: u32 = 0x0DE1;
 const GL_RGBA: u32 = 0x1908;
+const GL_RED: u32 = 0x1903;
+const GL_ALPHA: u32 = 0x1906;
+const GL_R8: u32 = 0x8229;
 const GL_UNSIGNED_BYTE: u32 = 0x1401;
 const GL_TEXTURE_MIN_FILTER: u32 = 0x2801;
 const GL_TEXTURE_MAG_FILTER: u32 = 0x2800;
 const GL_LINEAR: u32 = 0x2601;
+const GL_NEAREST: u32 = 0x2600;
 const GL_TEXTURE_WRAP_S: u32 = 0x2802;
 const GL_TEXTURE_WRAP_T: u32 = 0x2803;
 const GL_CLAMP_TO_EDGE: u32 = 0x812F;
@@ -119,6 +123,8 @@ type EglGetDisplay = unsafe extern "C" fn(*mut c_void) -> *mut c_void;
 type EglInitialize = unsafe extern "C" fn(*mut c_void, *mut i32, *mut i32) -> u32;
 type EglQueryString = unsafe extern "C" fn(*mut c_void, u32) -> *const c_char;
 type EglBindApi = unsafe extern "C" fn(u32) -> u32;
+type EglGetCurrentContext = unsafe extern "C" fn() -> *mut c_void;
+type EglDestroyContext = unsafe extern "C" fn(*mut c_void, *mut c_void) -> u32;
 type EglChooseConfig =
     unsafe extern "C" fn(*mut c_void, *const i32, *mut *mut c_void, i32, *mut i32) -> u32;
 type EglCreateContext =
@@ -162,6 +168,7 @@ type GlEnable = unsafe extern "C" fn(u32);
 type GlDisable = unsafe extern "C" fn(u32);
 type GlBlendFunc = unsafe extern "C" fn(u32, u32);
 type GlGenBuffers = unsafe extern "C" fn(i32, *mut Gluint);
+type GlDeleteBuffers = unsafe extern "C" fn(i32, *const Gluint);
 type GlBindBuffer = unsafe extern "C" fn(u32, Gluint);
 type GlBufferData = unsafe extern "C" fn(u32, isize, *const c_void, u32);
 type GlCreateShader = unsafe extern "C" fn(u32) -> Gluint;
@@ -170,6 +177,8 @@ type GlCompileShader = unsafe extern "C" fn(Gluint);
 type GlGetShaderiv = unsafe extern "C" fn(Gluint, u32, *mut Glint);
 type GlGetShaderInfoLog = unsafe extern "C" fn(Gluint, Glsizei, *mut Glsizei, *mut Glchar);
 type GlCreateProgram = unsafe extern "C" fn() -> Gluint;
+type GlDeleteProgram = unsafe extern "C" fn(Gluint);
+type GlDeleteShader = unsafe extern "C" fn(Gluint);
 type GlAttachShader = unsafe extern "C" fn(Gluint, Gluint);
 type GlLinkProgram = unsafe extern "C" fn(Gluint);
 type GlGetProgramiv = unsafe extern "C" fn(Gluint, u32, *mut Glint);
@@ -187,7 +196,7 @@ type GlDrawArrays = unsafe extern "C" fn(u32, i32, i32);
 type GlReadPixels = unsafe extern "C" fn(i32, i32, i32, i32, u32, u32, *mut c_void);
 type GlFinish = unsafe extern "C" fn();
 
-/// Informacje o kontekście GPU (diagnostyka, `gpu_probe`, log przy starcie).
+/// GPU context information (diagnostics, `gpu_probe`, startup log).
 #[derive(Debug, Clone)]
 pub struct GpuInfo {
     pub renderer: String,
@@ -195,12 +204,12 @@ pub struct GpuInfo {
     pub version: String,
     pub egl_vendor: String,
     pub egl_version: String,
-    /// Połączone ciągi rozszerzeń EGL + GL.
+    /// Combined EGL + GL extension strings.
     pub extensions: String,
 }
 
 impl GpuInfo {
-    /// Czy dostępny jest import buforów `dmabuf` (klienty GPU).
+    /// Whether `dmabuf` buffer import is available (GPU clients).
     pub fn has_dma_buf_import(&self) -> bool {
         has_ext(&self.extensions, "EGL_EXT_image_dma_buf_import")
     }
@@ -211,26 +220,28 @@ fn has_ext(all: &str, name: &str) -> bool {
 }
 
 struct Gl {
-    /// Trzymane tylko po to, żeby kontekst żył przez cały czas życia renderera.
+    /// Kept only so the context lives for the entire lifetime of the renderer.
     dpy: *mut c_void,
     _ctx: *mut c_void,
-    /// Przełączenie kontekstu z powrotem na ten renderer.
+    /// Switching the context back to this renderer.
     ///
-    /// Każdy `GpuRenderer` tworzy **własny** kontekst, a `eglMakeCurrent` działa
-    /// na wątek — po utworzeniu drugiego renderera (drugi monitor) aktywny jest
-    /// kontekst ostatniego z nich. Bez ponownego `eglMakeCurrent` pierwszy monitor
-    /// rysowałby obiekty z obcego kontekstu: śmieci, migotanie i treść w złym
-    /// rozmiarze. Przy jednym wyjściu (nested) problem nie występował.
+    /// Each `GpuRenderer` creates its **own** context, and `eglMakeCurrent` acts
+    /// per thread — after creating the second renderer (second monitor), the
+    /// last one's context is active. Without another `eglMakeCurrent`, the first monitor
+    /// would draw objects from a foreign context: garbage, flicker and content in the wrong
+    /// size. With a single output (nested) the problem did not occur.
     make_current: EglMakeCurrent,
+    get_current_context: Option<EglGetCurrentContext>,
+    destroy_context: Option<EglDestroyContext>,
     get_error: EglGetError,
-    /// Import `dmabuf` (EGL 1.5 / `EGL_KHR_image_base`).
+    /// `dmabuf` import (EGL 1.5 / `EGL_KHR_image_base`).
     create_image: Option<EglCreateImage>,
     destroy_image: Option<EglDestroyImage>,
     /// `glEGLImageTargetTexture2DOES` (`GL_OES_EGL_image`).
     egl_image_texture: Option<GlEglImageTargetTexture2D>,
     query_formats: Option<EglQueryDmaBufFormats>,
     query_modifiers: Option<EglQueryDmaBufModifiers>,
-    /// Eksport tekstury do `dmabuf` — tylko do testów round-trip importu.
+    /// Texture export to `dmabuf` — only for import round-trip tests.
     #[allow(dead_code)]
     export_image: Option<EglExportDmaBuf>,
     #[allow(dead_code)]
@@ -255,6 +266,7 @@ struct Gl {
     disable: GlDisable,
     blend_func: GlBlendFunc,
     gen_buffers: GlGenBuffers,
+    delete_buffers: GlDeleteBuffers,
     bind_buffer: GlBindBuffer,
     buffer_data: GlBufferData,
     create_shader: GlCreateShader,
@@ -263,6 +275,8 @@ struct Gl {
     get_shaderiv: GlGetShaderiv,
     get_shader_info_log: GlGetShaderInfoLog,
     create_program: GlCreateProgram,
+    delete_program: GlDeleteProgram,
+    delete_shader: GlDeleteShader,
     attach_shader: GlAttachShader,
     link_program: GlLinkProgram,
     get_programiv: GlGetProgramiv,
@@ -278,8 +292,10 @@ struct Gl {
     enable_vertex_attrib_array: GlEnableVertexAttribArray,
     draw_arrays: GlDrawArrays,
     read_pixels: GlReadPixels,
-    /// Czeka na zakończenie pracy GPU — wymagane przed eksportem `dmabuf` do skanoutu.
+    /// Waits for GPU work to finish — required before exporting `dmabuf` to scanout.
     finish: GlFinish,
+    /// `GL_EXT_texture_rg`: single-channel R8/RED textures for the grayscale glyph atlas.
+    texture_rg: bool,
 }
 
 impl Gl {
@@ -385,12 +401,17 @@ impl Gl {
                     cstr(query(dpy, EGL_EXTENSIONS))
                 ),
             };
+            let texture_rg = has_ext(&info.extensions, "GL_EXT_texture_rg");
 
             Ok((
                 Self {
                     dpy,
                     _ctx: ctx,
                     make_current,
+                    get_current_context: load_proc(get_proc, "eglGetCurrentContext")
+                        .or_else(|| dlsym_fn(egl_lib, "eglGetCurrentContext")),
+                    destroy_context: load_proc(get_proc, "eglDestroyContext")
+                        .or_else(|| dlsym_fn(egl_lib, "eglDestroyContext")),
                     get_error,
                     create_image: load_proc(get_proc, "eglCreateImageKHR"),
                     destroy_image: load_proc(get_proc, "eglDestroyImage")
@@ -420,6 +441,7 @@ impl Gl {
                     disable: glfn!("glDisable"),
                     blend_func: glfn!("glBlendFunc"),
                     gen_buffers: glfn!("glGenBuffers"),
+                    delete_buffers: glfn!("glDeleteBuffers"),
                     bind_buffer: glfn!("glBindBuffer"),
                     buffer_data: glfn!("glBufferData"),
                     create_shader: glfn!("glCreateShader"),
@@ -428,6 +450,8 @@ impl Gl {
                     get_shaderiv: glfn!("glGetShaderiv"),
                     get_shader_info_log: glfn!("glGetShaderInfoLog"),
                     create_program: glfn!("glCreateProgram"),
+                    delete_program: glfn!("glDeleteProgram"),
+                    delete_shader: glfn!("glDeleteShader"),
                     attach_shader: glfn!("glAttachShader"),
                     link_program: glfn!("glLinkProgram"),
                     get_programiv: glfn!("glGetProgramiv"),
@@ -444,6 +468,7 @@ impl Gl {
                     draw_arrays: glfn!("glDrawArrays"),
                     read_pixels: glfn!("glReadPixels"),
                     finish: glfn!("glFinish"),
+                    texture_rg,
                 },
                 info,
             ))
@@ -455,27 +480,27 @@ impl Gl {
     }
 }
 
-/// Czy GPU jest dostępne (bez tworzenia renderera). Wynik jest cache'owany.
+/// Whether the GPU is available (without creating a renderer). The result is cached.
 pub fn available() -> bool {
     info().is_some()
 }
 
-/// Informacje o kontekście GPU (cache na cały proces).
+/// GPU context information (cached for the whole process).
 pub fn info() -> Option<GpuInfo> {
     static INFO: std::sync::OnceLock<Option<GpuInfo>> = std::sync::OnceLock::new();
     INFO.get_or_init(|| Gl::open().ok().map(|(_, info)| info))
         .clone()
 }
 
-/// Czy import `dmabuf` jest dostępny (EGL + `GL_OES_EGL_image` + formaty).
+/// Whether `dmabuf` import is available (EGL + `GL_OES_EGL_image` + formats).
 pub fn dmabuf_supported() -> bool {
     !dmabuf_formats().is_empty()
 }
 
-/// Formaty DRM i ich modyfikatory obsługiwane przez EGL (cache na proces).
+/// DRM formats and their modifiers supported by EGL (cached per process).
 ///
-/// Lista jest pusta, gdy brak importu `dmabuf` — wtedy Selene nie ogłasza
-/// `zwp_linux_dmabuf_v1` i klienci zostają przy `wl_shm`.
+/// The list is empty when `dmabuf` import is unavailable — then Selene does not advertise
+/// `zwp_linux_dmabuf_v1` and clients stay on `wl_shm`.
 pub fn dmabuf_formats() -> Vec<(u32, Vec<u64>)> {
     static CACHE: std::sync::OnceLock<Vec<(u32, Vec<u64>)>> = std::sync::OnceLock::new();
     CACHE
@@ -598,7 +623,7 @@ fn cstr_u8(p: *const u8) -> String {
     cstr(p as *const c_char)
 }
 
-/// Shader teksturowany (obrazy + warstwy CPU) z clipem prostokątnym/zaokrąglonym.
+/// Textured shader (images + CPU layers) with rectangular/rounded clipping.
 struct TexProgram {
     id: Gluint,
     pos: Gluint,
@@ -610,20 +635,20 @@ struct TexProgram {
     tex: Glint,
 }
 
-/// Shader kształtów (prostokąty, zaokrąglenia, obwódki, okręgi, odcinki) przez SDF.
+/// Batched shape shader (rectangles, rounding, borders, circles, segments) via SDF.
+///
+/// All per-shape state travels as vertex attributes, so consecutive shapes share
+/// one draw call instead of one uniform update + `glDrawArrays` each.
 struct ShapeProgram {
     id: Gluint,
     pos: Gluint,
+    rect: Gluint,
+    color: Gluint,
+    params: Gluint,
+    line: Gluint,
+    clip: Gluint,
+    round: Gluint,
     screen: Glint,
-    rect: Glint,
-    color: Glint,
-    mode: Glint,
-    radius: Glint,
-    border: Glint,
-    line: Glint,
-    clip: Glint,
-    round: Glint,
-    round_r: Glint,
 }
 
 const VS: &str = "\
@@ -639,7 +664,7 @@ void main() {
 }";
 
 const FS_TEX: &str = "\
-precision mediump float;
+precision highp float;
 varying vec2 local;
 uniform sampler2D tex;
 uniform vec4 rect;
@@ -665,19 +690,42 @@ void main() {
     gl_FragColor = texture2D(tex, uv) * a;
 }";
 
-const FS_SHAPE: &str = "\
-precision mediump float;
+const VS_SHAPE: &str = "\
+attribute vec2 pos;
+attribute vec4 rect;
+attribute vec4 color;
+attribute vec4 params;
+attribute vec4 line;
+attribute vec4 clip;
+attribute vec4 round;
+uniform vec2 screen;
 varying vec2 local;
-uniform vec4 rect;
-uniform vec4 color;
-uniform vec4 clip;
-uniform vec4 round;
-uniform float round_r;
-// Odcinek (mode 5): xy = początek, zw = koniec (współrzędne fizyczne).
-uniform vec4 line;
-uniform float radius;
-uniform int mode;
-uniform float border;
+varying vec4 vrect;
+varying vec4 vcolor;
+varying vec4 vparams;
+varying vec4 vline;
+varying vec4 vclip;
+varying vec4 vround;
+void main() {
+    local = pos;
+    vrect = rect;
+    vcolor = color;
+    vparams = params;
+    vline = line;
+    vclip = clip;
+    vround = round;
+    gl_Position = vec4(pos.x / screen.x * 2.0 - 1.0, pos.y / screen.y * 2.0 - 1.0, 0.0, 1.0);
+}";
+
+const FS_SHAPE: &str = "\
+precision highp float;
+varying vec2 local;
+varying vec4 vrect;
+varying vec4 vcolor;
+varying vec4 vparams;
+varying vec4 vline;
+varying vec4 vclip;
+varying vec4 vround;
 float sd_round(vec2 p, vec2 size, float r) {
     r = min(r, min(size.x, size.y) * 0.5);
     vec2 q = abs(p - size * 0.5) - (size * 0.5 - vec2(r));
@@ -689,76 +737,106 @@ float sd_segment(vec2 p, vec2 a, vec2 b) {
     return length(pa - ba * h);
 }
 void main() {
-    if (local.x < clip.x || local.y < clip.y ||
-        local.x > clip.x + clip.z || local.y > clip.y + clip.w) discard;
+    if (local.x < vclip.x || local.y < vclip.y ||
+        local.x > vclip.x + vclip.z || local.y > vclip.y + vclip.w) discard;
+    float mode = vparams.x;
+    float radius = vparams.y;
+    float border = vparams.z;
+    float round_r = vparams.w;
     float d;
-    if (mode == 0) {
+    if (mode < 0.5) {
         // Zwykły prostokąt: pełne krycie w całym quadzie (bez SDF).
         d = -1.0;
-    } else if (mode == 1) {
-        d = sd_round(local - rect.xy, rect.zw, radius);
-    } else if (mode == 2) {
-        d = abs(sd_round(local - rect.xy, rect.zw, radius) + border * 0.5) - border * 0.5;
-    } else if (mode == 5) {
-        // Odcinek z zaokrąglonymi końcami: radius = połowa grubości.
-        d = sd_segment(local, line.xy, line.zw) - radius;
-    } else {
+    } else if (mode < 1.5) {
+        d = sd_round(local - vrect.xy, vrect.zw, radius);
+    } else if (mode < 2.5) {
+        d = abs(sd_round(local - vrect.xy, vrect.zw, radius) + border * 0.5) - border * 0.5;
+    } else if (mode < 4.5) {
         // Okrąg: środek quada to środek okręgu (mode 3/4).
-        vec2 cc = rect.xy + rect.zw * 0.5;
+        vec2 cc = vrect.xy + vrect.zw * 0.5;
         float dd = length(local - cc) - radius;
-        if (mode == 3) {
+        if (mode < 3.5) {
             d = dd;
         } else {
             d = abs(dd + border * 0.5) - border * 0.5;
         }
+    } else {
+        // Odcinek z zaokrąglonymi końcami: radius = połowa grubości.
+        d = sd_segment(local, vline.xy, vline.zw) - radius;
     }
     float a = clamp(0.5 - d, 0.0, 1.0);
-    if (round.z > 0.0 && round.w > 0.0 && round_r > 0.0) {
-        float rd = sd_round(local - round.xy, round.zw, round_r);
+    if (vround.z > 0.0 && vround.w > 0.0 && round_r > 0.0) {
+        float rd = sd_round(local - vround.xy, vround.zw, round_r);
         a *= clamp(0.5 - rd, 0.0, 1.0);
     }
-    gl_FragColor = color * a;
+    gl_FragColor = vcolor * a;
 }";
 
-/// Shader glifów: próbkuje krycie z atlasu i mnoży przez kolor tekstu.
-const FS_GLYPH: &str = "\
-precision mediump float;
+/// Batched glyph shader: samples coverage/colour from the atlas and applies text colour.
+///
+/// Every glyph carries its quad, UV, colour and clip in vertex attributes — one draw
+/// call renders a whole run (or several consecutive runs) from the same atlas page.
+const VS_GLYPH: &str = "\
+attribute vec2 pos;
+attribute vec2 uv;
+attribute vec4 color;
+attribute vec4 clip;
+attribute vec4 round;
+attribute float round_r;
+uniform vec2 screen;
 varying vec2 local;
+varying vec2 vuv;
+varying vec4 vcolor;
+varying vec4 vclip;
+varying vec4 vround;
+varying float vround_r;
+void main() {
+    local = pos;
+    vuv = uv;
+    vcolor = color;
+    vclip = clip;
+    vround = round;
+    vround_r = round_r;
+    gl_Position = vec4(pos.x / screen.x * 2.0 - 1.0, pos.y / screen.y * 2.0 - 1.0, 0.0, 1.0);
+}";
+
+const FS_GLYPH: &str = "\
+precision highp float;
+varying vec2 local;
+varying vec2 vuv;
+varying vec4 vcolor;
+varying vec4 vclip;
+varying vec4 vround;
+varying float vround_r;
 uniform sampler2D tex;
-uniform vec4 rect;
-uniform vec4 uv;
-uniform vec4 color;
-uniform vec4 clip;
-uniform vec4 round;
-uniform float round_r;
 uniform float color_glyph;
+uniform float single_channel;
 float sd_round(vec2 p, vec2 size, float r) {
     r = min(r, min(size.x, size.y) * 0.5);
     vec2 q = abs(p - size * 0.5) - (size * 0.5 - vec2(r));
     return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
 }
 void main() {
-    if (local.x < clip.x || local.y < clip.y ||
-        local.x > clip.x + clip.z || local.y > clip.y + clip.w) discard;
-    vec2 t = (local - rect.xy) / rect.zw;
-    vec4 texel = texture2D(tex, uv.xy + t * uv.zw);
-    float a = texel.a;
+    if (local.x < vclip.x || local.y < vclip.y ||
+        local.x > vclip.x + vclip.z || local.y > vclip.y + vclip.w) discard;
+    vec4 texel = texture2D(tex, vuv);
+    float a = mix(texel.a, texel.r, single_channel);
     float cov = 1.0;
-    if (round.z > 0.0 && round.w > 0.0 && round_r > 0.0) {
-        float d = sd_round(local - round.xy, round.zw, round_r);
+    if (vround.z > 0.0 && vround.w > 0.0 && vround_r > 0.0) {
+        float d = sd_round(local - vround.xy, vround.zw, vround_r);
         cov = clamp(0.5 - d, 0.0, 1.0);
     }
     if (color_glyph > 0.5) {
         // Kolorowa bitmapa jest premnożona — skalujemy ją tylko kryciem tekstu.
-        gl_FragColor = texel * (color.a * cov);
+        gl_FragColor = texel * (vcolor.a * cov);
     } else {
-        gl_FragColor = color * (a * cov);
+        gl_FragColor = vcolor * (a * cov);
     }
 }";
 
-/// Shader wypełnionych wielokątów: pozycje bezwzględne + do trzech płaszczyzn
-/// krawędzi obrysu (`xy` = normalna, `z` = przesunięcie). Krawędzie wewnętrzne
-/// triangulacji dostają płaszczyznę „nieskończenie daleko”, więc nie tworzą szwów.
+/// Filled polygon shader: absolute positions + up to three planes
+/// of the contour edges (`xy` = normal, `z` = offset). Internal triangulation
+/// edges get an "infinitely far" plane, so they do not create seams.
 const VS_TRI: &str = "\
 attribute vec2 pos;
 attribute vec3 e1;
@@ -778,7 +856,7 @@ void main() {
 }";
 
 const FS_TRI: &str = "\
-precision mediump float;
+precision highp float;
 varying vec2 local;
 varying vec3 edge1;
 varying vec3 edge2;
@@ -812,28 +890,28 @@ struct Tex {
     id: Gluint,
     w: u32,
     h: u32,
-    /// Ostatnia klatka, w której tekstura była użyta (eviction).
+    /// Last frame in which the texture was used (eviction).
     used: u64,
-    /// `EGLImage` do zniszczenia razem z teksturą (`null` dla tekstur z CPU).
+    /// `EGLImage` to destroy together with the texture (`null` for CPU textures).
     egl_image: *mut c_void,
 }
 
-/// Shader glifów z atlasu (tekst bez warstw CPU).
+/// Batched glyph shader from the atlas (text without CPU layers).
 struct GlyphProgram {
     id: Gluint,
     pos: Gluint,
+    uv: Gluint,
+    color: Gluint,
+    clip: Gluint,
+    round: Gluint,
+    round_r: Gluint,
     screen: Glint,
-    rect: Glint,
-    uv: Glint,
-    color: Glint,
-    clip: Glint,
-    round: Glint,
-    round_r: Glint,
     color_glyph: Glint,
+    single_channel: Glint,
     tex: Glint,
 }
 
-/// Program trójkątów wypełnionych wielokątów (wierzchołki dynamiczne).
+/// Filled polygon triangle program (dynamic vertices).
 struct TriProgram {
     id: Gluint,
     pos: Gluint,
@@ -848,12 +926,12 @@ struct TriProgram {
 }
 
 impl Gl {
-    /// Ustawia ten kontekst jako bieżący w danym wątku.
+    /// Sets this context as current in the given thread.
     ///
-    /// Wywoływane przed każdą operacją GL renderera: kilku monitorów nie da się
-    /// obsłużyć jednym kontekstem (każdy `GpuRenderer` ma własny), a wątek ma
-    /// tylko jeden aktywny kontekst — bez tego drugi monitor rysował w obiekty
-    /// pierwszego (migotanie, zła treść/rozdzielczość).
+    /// Called before every GL operation of the renderer: multiple monitors cannot be
+    /// handled with one context (each `GpuRenderer` has its own), and a thread has
+    /// only one active context — without this the second monitor drew into objects
+    /// of the first one (flicker, wrong content/resolution).
     fn bind(&self) {
         // SAFETY: `dpy` i `_ctx` żyją tyle, co `Gl`; brak powierzchni jest
         // dozwolony dla kontekstu bez okna (`EGL_NO_SURFACE`).
@@ -863,78 +941,130 @@ impl Gl {
     }
 }
 
-/// Klatka wyeksportowana z GPU jako `dmabuf` — wejście do zero-copy skanoutu.
+impl Drop for Gl {
+    fn drop(&mut self) {
+        // SAFETY: `_ctx` belongs to this `Gl`; unbind only when it is the current
+        // context of this thread so we do not disturb another renderer.
+        unsafe {
+            if self
+                .get_current_context
+                .is_some_and(|current| current() == self._ctx)
+            {
+                (self.make_current)(self.dpy, ptr::null_mut(), ptr::null_mut(), ptr::null_mut());
+            }
+            if let Some(destroy) = self.destroy_context {
+                destroy(self.dpy, self._ctx);
+            }
+        }
+    }
+}
+
+/// Frame exported from the GPU as `dmabuf` — input for zero-copy scanout.
 ///
-/// `fd`-y należą do wołającego: muszą żyć tak długo, jak framebuffer używany
-/// przez `AddFB2WithModifiers` do skanowania.
+/// The `fd`s belong to the caller: they must live as long as the framebuffer used
+/// by `AddFB2WithModifiers` for scanning.
 pub struct ExportedFrame {
     pub width: u32,
     pub height: u32,
-    /// Kod `DRM_FORMAT_*` zwrócony przez EGL (np. `ABGR8888`).
+    /// `DRM_FORMAT_*` code returned by EGL (e.g. `ABGR8888`).
     pub fourcc: u32,
     pub modifier: u64,
-    /// `(fd, offset, stride)` kolejnych planów.
+    /// `(fd, offset, stride)` of consecutive planes.
     pub planes: Vec<(OwnedFd, u32, u32)>,
 }
 
-/// Backend GPU: EGL surfaceless + GLES2, wyjście przez readback.
+/// GPU backend profiling counters (per frame or cumulative).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct GpuStats {
+    pub frames: u64,
+    pub commands: u64,
+    /// All `glDrawArrays` calls issued in the frame.
+    pub draw_calls: u64,
+    /// Batched geometry/glyph batches submitted (`<= draw_calls`).
+    pub batches: u64,
+    pub glyphs: u64,
+    pub glyph_cache_hits: u64,
+    pub glyph_cache_misses: u64,
+    pub texture_uploads: u64,
+    pub atlas_pages: u32,
+    /// CPU scene processing + geometry/glyph batch building (ms).
+    pub cpu_commands_ms: f32,
+    /// Time spent in the finish/readback path (best GPU frame-time proxy).
+    pub finish_ms: f32,
+    pub readback_ms: f32,
+}
+
+/// GPU backend: EGL surfaceless + GLES2, output via readback.
 pub struct GpuRenderer {
     gl: Gl,
     width: u32,
     height: u32,
     fbo: Gluint,
     out_tex: Gluint,
-    /// Drugi komplet (FBO + tekstura) — ping-pong dla zero-copy skanoutu.
+    /// Second set (FBO + texture) — ping-pong for zero-copy scanout.
     fbo2: Gluint,
     out_tex2: Gluint,
     vbo: Gluint,
-    /// Dynamiczny bufor trójkątów wielokątów (11 f32 na wierzchołek).
+    /// Dynamic polygon triangle buffer (11 f32 per vertex).
     tri_vbo: Gluint,
-    /// Bufor pomocniczy: gotowe wierzchołki dla `TriProgram`.
+    /// Scratch buffer: prepared vertices for `TriProgram`.
     tri_verts: Vec<f32>,
+    /// Dynamic vertex buffer for batched SDF shapes (26 f32 per vertex).
+    shape_vbo: Gluint,
+    shape_verts: Vec<f32>,
+    /// Dynamic vertex buffer for batched glyph quads (17 f32 per vertex).
+    glyph_vbo: Gluint,
+    glyph_verts: Vec<f32>,
+    /// Texture/kind currently accumulated in `glyph_verts`.
+    glyph_batch: Option<(Gluint, bool, bool)>,
     tex_prog: TexProgram,
     shape_prog: ShapeProgram,
     glyph_prog: GlyphProgram,
     tri_prog: TriProgram,
-    /// Ścieżki (`StrokeLine`/`StrokePolyline`/`FillPolygon`) natywnie na GPU.
-    /// `LUNA_GPU_CPU_PATHS=1` wymusza dawną warstwę CPU (diagnostyka/fallback).
+    /// Paths (`StrokeLine`/`StrokePolyline`/`FillPolygon`) natively on the GPU.
+    /// `LUNA_GPU_CPU_PATHS=1` forces the old CPU layer (diagnostics/fallback).
     native_paths: bool,
     text: TextEngine,
     /// Whether the text engine uses the monospace face (terminal/editor).
     ///
-    /// Czy silnik tekstu używa fontu o stałej szerokości (terminal/edytor).
+    /// Whether the text engine uses a fixed-width font (terminal/editor).
     mono: bool,
-    /// Atlas glifów (krycie w kanale alfa) i cache glifów per (znak, rozmiar).
-    atlas: Atlas,
+    /// Single-channel (R8/ALPHA) grayscale glyph atlas pages.
+    gray_atlas: AtlasSet,
+    /// RGBA8 colour glyph (emoji) atlas pages.
+    color_atlas: AtlasSet,
     glyphs: HashMap<GlyphKey, Glyph>,
-    /// Bufor do rasteryzacji warstw CPU (wektory). Trzymamy go, bo
-    /// `SoftwareRenderer::new` ładuje font z dysku — tworzenie go per warstwa
-    /// kosztowało setki ms na klatkę.
+    /// Buffer for rasterizing CPU layers (vectors). We keep it because
+    /// `SoftwareRenderer::new` loads a font from disk — creating it per layer
+    /// cost hundreds of ms per frame.
     layer: SoftwareRenderer,
     textures: HashMap<usize, Tex>,
     frame: u64,
     pixels: Vec<u8>,
-    /// Bufor pomocniczy na odczyt fragmentu klatki (bez odstępu wierszy).
+    /// Scratch buffer for reading a frame fragment (without row padding).
     scratch: Vec<u8>,
-    /// Gdy `true`, `draw` **nie** robi readbacku — klatka zostaje w teksturze i idzie
-    /// do skanoutu jako `dmabuf` (zero-copy). `data()` jest wtedy nieaktualne;
-    /// zrzuty ekranu wołają `readback_full()`.
+    /// When `true`, `draw` does **not** do a readback — the frame stays in the texture and goes
+    /// to scanout as `dmabuf` (zero-copy). `data()` is then stale;
+    /// screenshots call `readback_full()`.
     scanout_only: bool,
-    /// Damage podany przez `draw_damage` (piksele logiczne), czeka na `finish`.
+    /// Damage given by `draw_damage` (logical pixels), waiting for `finish`.
     next_damage: Option<Rect>,
-    /// Region faktycznie odczytany z GPU w ostatniej klatce (piksele fizyczne).
+    /// Region actually read back from the GPU in the last frame (physical pixels).
     last_readback: Option<Rect>,
-    /// Czas `glReadPixels` z ostatniej klatki (diagnostyka).
+    /// `glReadPixels` time from the last frame (diagnostics).
     readback_ms: f32,
+    /// Last frame counters and cumulative counters.
+    last_stats: GpuStats,
+    total_stats: GpuStats,
 }
 
 impl GpuRenderer {
-    /// Tworzy renderer (błąd = brak EGL/kontekstu — wołający użyj CPU).
+    /// Creates a renderer (error = no EGL/context — caller should use CPU).
     pub fn new(width: u32, height: u32) -> Result<Self, String> {
         Self::with_text(width, height, TextEngine::system(), false)
     }
 
-    /// Jak [`GpuRenderer::new`], ale z fontem o stałej szerokości.
+    /// Like [`GpuRenderer::new`], but with a fixed-width font.
     pub fn new_mono(width: u32, height: u32) -> Result<Self, String> {
         Self::with_text(width, height, TextEngine::mono(), true)
     }
@@ -967,6 +1097,16 @@ impl GpuRenderer {
             (gl.gen_buffers)(1, &mut b);
             b
         };
+        let shape_vbo = unsafe {
+            let mut b = 0;
+            (gl.gen_buffers)(1, &mut b);
+            b
+        };
+        let glyph_vbo = unsafe {
+            let mut b = 0;
+            (gl.gen_buffers)(1, &mut b);
+            b
+        };
         let mut renderer = Self {
             gl,
             width: width.max(1),
@@ -978,6 +1118,11 @@ impl GpuRenderer {
             vbo,
             tri_vbo,
             tri_verts: Vec::new(),
+            shape_vbo,
+            shape_verts: Vec::new(),
+            glyph_vbo,
+            glyph_verts: Vec::new(),
+            glyph_batch: None,
             tex_prog,
             shape_prog,
             glyph_prog,
@@ -993,7 +1138,8 @@ impl GpuRenderer {
                 SoftwareRenderer::new(1, 1)
             },
             textures: HashMap::new(),
-            atlas: Atlas::new(512),
+            gray_atlas: AtlasSet::new(),
+            color_atlas: AtlasSet::new(),
             glyphs: HashMap::new(),
             frame: 0,
             pixels: Vec::new(),
@@ -1002,15 +1148,17 @@ impl GpuRenderer {
             next_damage: None,
             last_readback: None,
             readback_ms: 0.0,
+            last_stats: GpuStats::default(),
+            total_stats: GpuStats::default(),
         };
         renderer.create_targets();
         Ok(renderer)
     }
 
-    /// Włącza tryb skanoutu bez readbacku (klatka zostaje w buforze GPU).
+    /// Enables scanout mode without readback (the frame stays in the GPU buffer).
     ///
-    /// Przy wyłączaniu odczytujemy ostatnią klatkę do `data()` — inaczej fallback
-    /// po odrzuceniu zero-copy prezentowałby bufor, do którego nie rysowaliśmy.
+    /// When disabling, we read the last frame into `data()` — otherwise a fallback
+    /// after zero-copy rejection would present a buffer we did not draw into.
     pub fn set_scanout_only(&mut self, on: bool) {
         if self.scanout_only && !on {
             self.readback_full();
@@ -1018,8 +1166,8 @@ impl GpuRenderer {
         self.scanout_only = on;
     }
 
-    /// Odczytuje całą klatkę z GPU do `data()` — potrzebne np. do zrzutu ekranu,
-    /// gdy renderer pracuje w trybie skanoutu (bez readbacku w `draw`).
+    /// Reads the entire frame from the GPU into `data()` — needed e.g. for screenshots
+    /// when the renderer runs in scanout mode (without readback in `draw`).
     pub fn readback_full(&mut self) {
         self.gl.bind();
         let (w, h) = (self.width, self.height);
@@ -1046,14 +1194,14 @@ impl GpuRenderer {
         self.last_readback = Some(Rect::from_xywh(0.0, 0.0, f64::from(w), f64::from(h)));
     }
 
-    /// Eksportuje **ostatnio narysowaną** klatkę jako `dmabuf` (zero-copy skanout).
+    /// Exports the **last drawn** frame as `dmabuf` (zero-copy scanout).
     ///
-    /// Ścieżka: tekstura celu → `EGLImage` (`EGL_KHR_gl_texture_2D_image`) →
-    /// `EGL_MESA_image_dma_buf_export`. `glFinish` przed eksportem gwarantuje, że
-    /// kernel nie zacznie skanować bufora, zanim GPU skończy go pisać.
+    /// Path: target texture → `EGLImage` (`EGL_KHR_gl_texture_2D_image`) →
+    /// `EGL_MESA_image_dma_buf_export`. `glFinish` before export guarantees that
+    /// the kernel will not start scanning the buffer before the GPU finishes writing it.
     ///
-    /// `None` = sterownik tego nie potrafi (wtedy wołający zostaje przy readbacku).
-    /// Zwrócone `fd`-y należą do wołającego.
+    /// `None` = the driver cannot do this (then the caller stays on readback).
+    /// Returned `fd`s belong to the caller.
     pub fn export_dmabuf(&mut self) -> Option<ExportedFrame> {
         let (Some(create), Some(query), Some(export), Some(destroy)) = (
             self.gl.create_image,
@@ -1198,9 +1346,9 @@ impl GpuRenderer {
         }
     }
 
-    /// Rysuje teksturę w prostokącie (współrzędne fizyczne).
+    /// Draws a texture in a rectangle (physical coordinates).
     #[allow(clippy::too_many_arguments)]
-    fn draw_texture(&self, tex: Gluint, rect: Rect, clip: Rect, round: Option<(Rect, f64)>) {
+    fn draw_texture(&mut self, tex: Gluint, rect: Rect, clip: Rect, round: Option<(Rect, f64)>) {
         let p = &self.tex_prog;
         unsafe {
             (self.gl.use_program)(p.id);
@@ -1242,12 +1390,14 @@ impl GpuRenderer {
                 }
             }
             (self.gl.draw_arrays)(GL_TRIANGLE_STRIP, 0, 4);
+            self.note_draw_call();
         }
     }
 
+    /// Queues one SDF shape quad into the current shape batch.
     #[allow(clippy::too_many_arguments)]
     fn draw_shape(
-        &self,
+        &mut self,
         rect: Rect,
         color: Color,
         mode: i32,
@@ -1259,9 +1409,10 @@ impl GpuRenderer {
         self.draw_shape_ext(rect, color, mode, radius, border, clip, round, [0.0; 4]);
     }
 
+    /// Appends a shape quad (6 vertices, constant attributes) to the batch.
     #[allow(clippy::too_many_arguments)]
     fn draw_shape_ext(
-        &self,
+        &mut self,
         rect: Rect,
         color: Color,
         mode: i32,
@@ -1271,69 +1422,129 @@ impl GpuRenderer {
         round: Option<(Rect, f64)>,
         line: [f32; 4],
     ) {
-        let p = &self.shape_prog;
+        const STRIDE: usize = 26;
         let [r, g, b, a] = color.to_rgba8();
         let af = f32::from(a) / 255.0;
-        unsafe {
-            (self.gl.use_program)(p.id);
-            (self.gl.bind_buffer)(GL_ARRAY_BUFFER, self.vbo);
-            (self.gl.enable_vertex_attrib_array)(p.pos);
-            (self.gl.vertex_attrib_pointer)(p.pos, 2, GL_FLOAT, 0, 0, ptr::null());
-            (self.gl.uniform_2f)(p.screen, self.width as f32, self.height as f32);
-            (self.gl.uniform_4f)(
-                p.rect,
-                rect.x() as f32,
-                rect.y() as f32,
-                rect.width() as f32,
-                rect.height() as f32,
-            );
-            // Kolor premnożony — blending `ONE, ONE_MINUS_SRC_ALPHA`.
-            (self.gl.uniform_4f)(
-                p.color,
-                f32::from(r) / 255.0 * af,
-                f32::from(g) / 255.0 * af,
-                f32::from(b) / 255.0 * af,
+        let cr = f32::from(r) / 255.0 * af;
+        let cg = f32::from(g) / 255.0 * af;
+        let cb = f32::from(b) / 255.0 * af;
+        let (rx, ry, rw, rh) = (
+            rect.x() as f32,
+            rect.y() as f32,
+            rect.width() as f32,
+            rect.height() as f32,
+        );
+        let (cx, cy, cw, ch) = (
+            clip.x() as f32,
+            clip.y() as f32,
+            clip.width() as f32,
+            clip.height() as f32,
+        );
+        let (rx2, ry2, rw2, rh2, rr) = match round {
+            Some((rr, radius)) => (
+                rr.x() as f32,
+                rr.y() as f32,
+                rr.width() as f32,
+                rr.height() as f32,
+                radius as f32,
+            ),
+            None => (0.0, 0.0, 0.0, 0.0, 0.0),
+        };
+        let x0 = rx;
+        let y0 = ry;
+        let x1 = rx + rw;
+        let y1 = ry + rh;
+        let corners = [(x0, y0), (x1, y0), (x0, y1), (x1, y0), (x1, y1), (x0, y1)];
+        let v = &mut self.shape_verts;
+        v.reserve(6 * STRIDE);
+        for (x, y) in corners {
+            v.extend_from_slice(&[
+                x,
+                y,
+                rx,
+                ry,
+                rw,
+                rh,
+                cr,
+                cg,
+                cb,
                 af,
-            );
-            (self.gl.uniform_1i)(p.mode, mode);
-            (self.gl.uniform_1f)(p.radius, radius as f32);
-            (self.gl.uniform_1f)(p.border, border as f32);
-            (self.gl.uniform_4f)(p.line, line[0], line[1], line[2], line[3]);
-            (self.gl.uniform_4f)(
-                p.clip,
-                clip.x() as f32,
-                clip.y() as f32,
-                clip.width() as f32,
-                clip.height() as f32,
-            );
-            match round {
-                Some((rr, radius)) => {
-                    (self.gl.uniform_4f)(
-                        p.round,
-                        rr.x() as f32,
-                        rr.y() as f32,
-                        rr.width() as f32,
-                        rr.height() as f32,
-                    );
-                    (self.gl.uniform_1f)(p.round_r, radius as f32);
-                }
-                None => {
-                    (self.gl.uniform_4f)(p.round, 0.0, 0.0, 0.0, 0.0);
-                    (self.gl.uniform_1f)(p.round_r, 0.0);
-                }
-            }
-            (self.gl.draw_arrays)(GL_TRIANGLE_STRIP, 0, 4);
+                mode as f32,
+                radius as f32,
+                border as f32,
+                rr,
+                line[0],
+                line[1],
+                line[2],
+                line[3],
+                cx,
+                cy,
+                cw,
+                ch,
+                rx2,
+                ry2,
+                rw2,
+                rh2,
+            ]);
         }
     }
 
-    /// Rysuje odcinek o zaokrąglonych końcach (kapsułkę) natywnie na GPU.
+    /// Uploads and draws all queued SDF shape quads in one call.
+    fn flush_shapes(&mut self) {
+        const STRIDE: usize = 26;
+        if self.shape_verts.is_empty() {
+            return;
+        }
+        let verts = std::mem::take(&mut self.shape_verts);
+        let p = &self.shape_prog;
+        let stride = (STRIDE * std::mem::size_of::<f32>()) as i32;
+        let f = std::mem::size_of::<f32>();
+        unsafe {
+            (self.gl.use_program)(p.id);
+            (self.gl.bind_buffer)(GL_ARRAY_BUFFER, self.shape_vbo);
+            (self.gl.buffer_data)(
+                GL_ARRAY_BUFFER,
+                (verts.len() * f) as isize,
+                verts.as_ptr() as *const c_void,
+                GL_STREAM_DRAW,
+            );
+            let attrs: [(Gluint, i32, usize); 7] = [
+                (p.pos, 2, 0),
+                (p.rect, 4, 2),
+                (p.color, 4, 6),
+                (p.params, 4, 10),
+                (p.line, 4, 14),
+                (p.clip, 4, 18),
+                (p.round, 4, 22),
+            ];
+            for (loc, size, offset) in attrs {
+                (self.gl.enable_vertex_attrib_array)(loc);
+                (self.gl.vertex_attrib_pointer)(
+                    loc,
+                    size,
+                    GL_FLOAT,
+                    0,
+                    stride,
+                    (offset * f) as *const c_void,
+                );
+            }
+            (self.gl.uniform_2f)(p.screen, self.width as f32, self.height as f32);
+            (self.gl.draw_arrays)(GL_TRIANGLES, 0, (verts.len() / STRIDE) as i32);
+        }
+        self.shape_verts = verts;
+        self.shape_verts.clear();
+        self.note_draw_call();
+        self.last_stats.batches += 1;
+    }
+
+    /// Draws a line segment with rounded caps (a capsule) natively on the GPU.
     ///
-    /// `from`/`to`/`width` są w koordynatach logicznych, `k` to skala wyjścia.
-    /// Kształt liczy SDF w fragment shaderze, więc krawędzie są wygładzone bez
-    /// warstwy CPU (wcześniej cały `StrokeLine` szedł do `tiny-skia`).
+    /// `from`/`to`/`width` are in logical coordinates, `k` is the output scale.
+    /// The shape is computed via SDF in the fragment shader, so edges are smoothed without
+    /// a CPU layer (previously the entire `StrokeLine` went to `tiny-skia`).
     #[allow(clippy::too_many_arguments)]
     fn draw_capsule(
-        &self,
+        &mut self,
         from: Point,
         to: Point,
         width: f64,
@@ -1365,7 +1576,7 @@ impl GpuRenderer {
         );
     }
 
-    /// Trianguluje wielokąt do `self.tri_verts`; `false` = oddaj polecenie CPU.
+    /// Triangulates the polygon into `self.tri_verts`; `false` = hand the command to CPU.
     fn build_triangles(&mut self, points: &[Point], k: f64) -> bool {
         let mut out = std::mem::take(&mut self.tri_verts);
         out.clear();
@@ -1374,9 +1585,9 @@ impl GpuRenderer {
         ok
     }
 
-    /// Rysuje przygotowane w `build_triangles` trójkąty (11 f32 na wierzchołek:
-    /// `x, y`, potem trzy płaszczyzny krawędzi `nx, ny, c`).
-    fn draw_triangles(&self, color: Color, clip: Rect, round: Option<(Rect, f64)>) {
+    /// Draws triangles prepared in `build_triangles` (11 f32 per vertex:
+    /// `x, y`, then three edge planes `nx, ny, c`).
+    fn draw_triangles(&mut self, color: Color, clip: Rect, round: Option<(Rect, f64)>) {
         const STRIDE: usize = 11;
         let verts = &self.tri_verts;
         if verts.is_empty() || verts.len() % (STRIDE * 3) != 0 {
@@ -1436,6 +1647,7 @@ impl GpuRenderer {
                 }
             }
             (self.gl.draw_arrays)(GL_TRIANGLES, 0, (verts.len() / STRIDE) as i32);
+            self.note_draw_call();
         }
     }
 
@@ -1458,6 +1670,7 @@ impl GpuRenderer {
             return 0;
         }
         let id = upload_texture(&self.gl, data.width, data.height, &data.rgba);
+        self.last_stats.texture_uploads += 1;
         self.textures.insert(
             key,
             Tex {
@@ -1471,7 +1684,7 @@ impl GpuRenderer {
         id
     }
 
-    /// Importuje `dmabuf` klienta jako teksturę (leniwie, z cache per `Arc`).
+    /// Imports a client `dmabuf` as a texture (lazily, cached per `Arc`).
     fn dmabuf_texture(&mut self, data: &Arc<DmabufImage>) -> Gluint {
         let key = Arc::as_ptr(data) as usize;
         let frame = self.frame;
@@ -1583,20 +1796,20 @@ impl GpuRenderer {
         id
     }
 
-    /// Importuje `dmabuf` i odczytuje go jako premultiplied RGBA.
+    /// Imports `dmabuf` and reads it back as premultiplied RGBA.
     ///
-    /// Używane dla kursora klienta: GPUI/Zed i część toolkitów ustawia kursor
-    /// buforem GPU, a nie `wl_shm`. Kursor musi mieć piksele na CPU (płaszczyzna
-    /// sprzętowa DRM i rysowanie w scenie), więc renderujemy go przez GPU do FBO
-    /// i robimy readback. Brak EGL → `None` (zostaje poprzedni obraz kursora).
-    /// Odczytuje bufor `dmabuf` (np. kursor GPU) do RGBA.
+    /// Used for the client cursor: GPUI/Zed and some toolkits set the cursor
+    /// with a GPU buffer rather than `wl_shm`. The cursor must have pixels on the CPU (DRM
+    /// hardware plane and drawing in the scene), so we render it through the GPU to an FBO
+    /// and do a readback. No EGL → `None` (the previous cursor image remains).
+    /// Reads a `dmabuf` buffer (e.g. GPU cursor) into RGBA.
     ///
-    /// Kontekst EGL jest **cache'owany per wątek**: wcześniej każde wywołanie
-    /// tworzyło nowy `GpuRenderer` (nowy kontekst surfaceless), a dzieje się to
-    /// synchronicznie w wątku protokołu przy każdej zmianie kształtu kursora.
-    /// Kliknięcie zmienia kursor (strzałka ↔ I-beam), więc tworzenie kontekstu
-    /// na każde kliknięcie potrafiło zamrozić całą sesję na kilkadziesiąt ms.
-    /// Renderer rośnie tylko wtedy, gdy trafi się większy obraz.
+    /// The EGL context is **cached per thread**: previously each call
+    /// created a new `GpuRenderer` (a new surfaceless context), and this happens
+    /// synchronously in the protocol thread on every cursor shape change.
+    /// A click changes the cursor (arrow ↔ I-beam), so creating a context
+    /// on every click could freeze the whole session for tens of ms.
+    /// The renderer grows only when a larger image arrives.
     pub fn dmabuf_to_rgba(data: &Arc<DmabufImage>) -> Option<Vec<u8>> {
         use std::cell::RefCell;
         thread_local! {
@@ -1658,14 +1871,14 @@ impl GpuRenderer {
         }
     }
 
-    /// Rasteryzuje tekst/wektory przez CPU do małej warstwy i rysuje ją jako quad.
-    #[allow(clippy::too_many_arguments)]
-    /// Rysuje tekst glifami z atlasu (pozycje w pikselach fizycznych).
+    /// Draws text with glyphs from the atlas (positions in physical pixels).
     fn draw_text(&mut self, run: &TextRun, k: f64, clip_stack: &[(Rect, f64)]) {
         if run.text.is_empty() {
             return;
         }
-        let px = run.size * k;
+        // Spójnie z rendererem CPU: rasteryzujemy glify w pełnych pikselach
+        // fizycznych, zamiast obcinać ułamkowy rozmiar przy 125%.
+        let px = (run.size * k).round();
         if px < 1.0 {
             return;
         }
@@ -1686,47 +1899,90 @@ impl GpuRenderer {
         //
         // Shaping yields the same positions as `measure`; the atlas only
         // rasterises the resulting glyphs.
-        let shaped = self.text.shape(&run.text, px as f32, run.weight);
+        let shaped = self
+            .text
+            .shape_style(&run.text, px as f32, run.weight, run.italic);
         for glyph in &shaped {
-            let Some(g) = self.glyph_indexed(glyph.face, glyph.id, px as f32, run.weight) else {
+            let Some(g) =
+                self.glyph_indexed_style(glyph.face, glyph.id, px as f32, run.weight, run.italic)
+            else {
                 continue;
             };
             if g.tw > 0 && g.th > 0 {
-                // Glify muszą trafić na całkowite piksele: atlas jest filtrowany
-                // liniowo, a pozycja ułamkowa próbkuje go między tekselami i rozmywa
-                // napisy. `pen` dalej akumuluje dokładne `advance`, więc odstępy
-                // pozostają wierne, a bitmapa ląduje 1:1.
+                // Glify muszą trafić na całkowite piksele: pozycja ułamkowa
+                // próbkuje atlas między tekselami i rozmywa napisy. `pen` dalej
+                // akumuluje dokładne `advance`, więc odstępy pozostają wierne,
+                // a bitmapa ląduje 1:1 (atlas jest filtrowany `GL_NEAREST`).
                 //
-                // Glyphs must land on whole pixels: the atlas is filtered linearly,
-                // so a fractional position samples between texels and blurs the
-                // text. `pen` still accumulates the exact `advance`, keeping the
-                // spacing faithful while the bitmap maps 1:1.
+                // Glyphs must land on whole pixels: a fractional position would
+                // sample between atlas texels and blur the text. `pen` still
+                // accumulates the exact `advance`, keeping the spacing faithful
+                // while the bitmap maps 1:1 (the atlas uses `GL_NEAREST`).
                 let x = (pen + f64::from(glyph.dx) + f64::from(g.xmin)).round();
                 let y = (baseline - f64::from(glyph.dy) - f64::from(g.th as i32 + g.ymin)).round();
                 let rect = Rect::from_xywh(x, y, f64::from(g.tw), f64::from(g.th));
-                self.draw_glyph(g, rect, color, clip, round);
+                let page = if g.color {
+                    self.color_atlas.pages.get(g.page as usize)
+                } else {
+                    self.gray_atlas.pages.get(g.page as usize)
+                };
+                let Some(page) = page else {
+                    continue;
+                };
+                let page_tex = page.tex;
+                let single_channel = !g.color && self.gl.texture_rg;
+                self.push_glyph(g, rect, color, clip, round, page_tex, single_channel);
             }
             pen += f64::from(glyph.advance);
         }
     }
 
-    /// Zwraca glif z cache, w razie potrzeby rasteryzując go do atlasu.
-    /// `face` i `glyph` pochodzą z `TextEngine::shape`.
+    /// Returns a glyph from the cache, rasterizing it into the atlas if needed.
+    /// `face` and `glyph` come from `TextEngine::shape`.
     ///
-    /// `None` = brak fontu (tryb `TextEngine::none`).
-    fn glyph_indexed(&mut self, face: usize, glyph: u32, px: f32, weight: u16) -> Option<Glyph> {
+    /// `None` = no font (`TextEngine::none` mode).
+    fn glyph_indexed_style(
+        &mut self,
+        face: usize,
+        glyph: u32,
+        px: f32,
+        weight: u16,
+        italic: bool,
+    ) -> Option<Glyph> {
         let bold = weight >= libluna_core::style::weight::BOLD;
         let size_key = (px.max(1.0) * 2.0).round() as u32;
-        let key = (face as u32, glyph, size_key, bold);
+        let font_id = self.text.face_identity(face, weight, italic);
+        let face_color = self.text.face_is_color(face, weight, italic);
+        let mut flags = 0u16;
+        if bold {
+            flags |= GLYPH_FLAG_BOLD;
+        }
+        if italic {
+            flags |= GLYPH_FLAG_ITALIC;
+        }
+        if face_color {
+            flags |= GLYPH_FLAG_COLOR;
+        }
+        if self.text.hinted() {
+            flags |= GLYPH_FLAG_HINTED;
+        }
+        let key: GlyphKey = (font_id, glyph, size_key, flags);
         if let Some(g) = self.glyphs.get(&key) {
+            self.last_stats.glyph_cache_hits += 1;
             return Some(*g);
         }
-        let raster = self.text.glyph_indexed(face, glyph, px, weight)?;
+        self.last_stats.glyph_cache_misses += 1;
+        let raster = self
+            .text
+            .glyph_indexed_style(face, glyph, px, weight, italic)?;
         let (tw, th) = (raster.width as u32, raster.height as u32);
         let color = raster.rgba.is_some();
         let mut glyph = Glyph {
+            page: 0,
             u: 0.0,
             v: 0.0,
+            du: 0.0,
+            dv: 0.0,
             tw: 0,
             th: 0,
             xmin: raster.xmin,
@@ -1738,34 +1994,35 @@ impl GpuRenderer {
             self.glyphs.insert(key, glyph);
             return Some(glyph);
         }
-        if tw + 1 > self.atlas.size || th + 1 > self.atlas.size {
-            return None;
-        }
-        if self.atlas.x + tw + 1 > self.atlas.size {
-            self.atlas.x = 0;
-            self.atlas.y += self.atlas.row_h + 1;
-            self.atlas.row_h = 0;
-        }
-        if self.atlas.y + th + 1 > self.atlas.size {
-            // Atlas pełny — czyścimy i pakujemy od nowa; glify wrócą leniwie.
-            self.atlas.reset();
-            self.glyphs.clear();
-        }
-        let (ax, ay) = (self.atlas.x, self.atlas.y);
-        let size = self.atlas.size;
-        // Tymczasowo pakujemy krycie jako RGBA (RGB=0, A=krycie), bo
-        // `glTexSubImage2D` w GLES2 czyta wiersze bez odstępu.
-        let mut tmp = vec![0u8; (tw * th * 4) as usize];
-        if let Some(rgba) = &raster.rgba {
-            tmp.copy_from_slice(rgba);
-        } else {
-            for i in 0..(tw * th) as usize {
-                tmp[i * 4 + 3] = raster.coverage[i];
+        let slot = match self.alloc_atlas_slot(tw, th, color) {
+            Some(slot) => slot,
+            None => {
+                // Wszystkie strony pełne — najpierw domykamy bieżący batch glifów
+                // (korzysta jeszcze ze starych tekstur), potem czyścimy atlas.
+                self.flush_glyphs();
+                self.reset_atlas();
+                self.alloc_atlas_slot(tw, th, color)?
             }
-        }
-        self.atlas_ensure();
+        };
+        let (page, ax, ay, page_size) = slot;
+        let format = if color {
+            GL_RGBA
+        } else if self.gl.texture_rg {
+            GL_RED
+        } else {
+            GL_ALPHA
+        };
+        let data: &[u8] = match &raster.rgba {
+            Some(rgba) => rgba.as_slice(),
+            None => raster.coverage.as_slice(),
+        };
+        let page_tex = if color {
+            self.color_atlas.pages[page as usize].tex
+        } else {
+            self.gray_atlas.pages[page as usize].tex
+        };
         unsafe {
-            (self.gl.bind_texture)(GL_TEXTURE_2D, self.atlas.tex);
+            (self.gl.bind_texture)(GL_TEXTURE_2D, page_tex);
             (self.gl.tex_sub_image_2d)(
                 GL_TEXTURE_2D,
                 0,
@@ -1773,105 +2030,248 @@ impl GpuRenderer {
                 ay as i32,
                 tw as i32,
                 th as i32,
-                GL_RGBA,
+                format,
                 GL_UNSIGNED_BYTE,
-                tmp.as_ptr() as *const c_void,
+                data.as_ptr() as *const c_void,
             );
         }
-        self.atlas.x += tw + 1;
-        self.atlas.row_h = self.atlas.row_h.max(th);
-        glyph.u = ax as f32 / size as f32;
-        glyph.v = ay as f32 / size as f32;
+        self.last_stats.texture_uploads += 1;
+        glyph.page = page;
+        glyph.u = ax as f32 / page_size as f32;
+        glyph.v = ay as f32 / page_size as f32;
+        glyph.du = tw as f32 / page_size as f32;
+        glyph.dv = th as f32 / page_size as f32;
         glyph.tw = tw;
         glyph.th = th;
         self.glyphs.insert(key, glyph);
         Some(glyph)
     }
 
-    /// Tworzy teksturę atlasu przy pierwszym glifie.
-    fn atlas_ensure(&mut self) {
-        if self.atlas.tex != 0 {
-            return;
+    /// Finds space for a glyph in the appropriate atlas (single-channel or RGBA8),
+    /// creating a new page when the current pages are full.
+    fn alloc_atlas_slot(&mut self, tw: u32, th: u32, color: bool) -> Option<(u32, u32, u32, u32)> {
+        let pad = ATLAS_PAD;
+        if tw + pad * 2 > ATLAS_MAX_SIZE || th + pad * 2 > ATLAS_MAX_SIZE {
+            return None;
         }
-        let size = self.atlas.size;
+        let page_count = if color {
+            self.color_atlas.pages.len()
+        } else {
+            self.gray_atlas.pages.len()
+        };
+        for idx in 0..page_count {
+            let (size, mut x, mut y, mut row_h) = {
+                let page = if color {
+                    &self.color_atlas.pages[idx]
+                } else {
+                    &self.gray_atlas.pages[idx]
+                };
+                (page.size, page.x, page.y, page.row_h)
+            };
+            if x + tw + pad > size {
+                x = pad;
+                y += row_h + pad;
+                row_h = 0;
+            }
+            if y + th + pad <= size {
+                let page = if color {
+                    &mut self.color_atlas.pages[idx]
+                } else {
+                    &mut self.gray_atlas.pages[idx]
+                };
+                page.x = x + tw + pad;
+                page.y = y;
+                page.row_h = row_h.max(th);
+                return Some((idx as u32, x, y, size));
+            }
+        }
+        if page_count >= ATLAS_MAX_PAGES {
+            return None;
+        }
+        let need = (tw.max(th) + pad * 2)
+            .next_power_of_two()
+            .max(ATLAS_PAGE_SIZE)
+            .min(ATLAS_MAX_SIZE);
+        let tex = self.create_atlas_texture(need, color)?;
+        let page = AtlasPage {
+            tex,
+            size: need,
+            x: pad + tw + pad,
+            y: pad,
+            row_h: th,
+        };
+        let idx = page_count as u32;
+        if color {
+            self.color_atlas.pages.push(page);
+        } else {
+            self.gray_atlas.pages.push(page);
+        }
+        Some((idx, pad, pad, need))
+    }
+
+    /// Allocates a zeroed, NEAREST-filtered atlas page.
+    fn create_atlas_texture(&mut self, size: u32, color: bool) -> Option<Gluint> {
+        let bpp = if color { 4 } else { 1 };
+        let (internal, format) = if color {
+            (GL_RGBA as i32, GL_RGBA)
+        } else if self.gl.texture_rg {
+            (GL_R8 as i32, GL_RED)
+        } else {
+            (GL_ALPHA as i32, GL_ALPHA)
+        };
+        let zeros = vec![0u8; (size * size * bpp) as usize];
+        let mut tex = 0;
         unsafe {
-            let mut tex = 0;
             (self.gl.gen_textures)(1, &mut tex);
             (self.gl.bind_texture)(GL_TEXTURE_2D, tex);
             (self.gl.tex_image_2d)(
                 GL_TEXTURE_2D,
                 0,
-                GL_RGBA as i32,
+                internal,
                 size as i32,
                 size as i32,
                 0,
-                GL_RGBA,
+                format,
                 GL_UNSIGNED_BYTE,
-                std::ptr::null(),
+                zeros.as_ptr() as *const c_void,
             );
-            (self.gl.tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR as i32);
-            (self.gl.tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR as i32);
+            (self.gl.tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST as i32);
+            (self.gl.tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST as i32);
             (self.gl.tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE as i32);
             (self.gl.tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE as i32);
-            self.atlas.tex = tex;
         }
+        self.last_stats.texture_uploads += 1;
+        (tex != 0).then_some(tex)
     }
 
-    /// Rysuje pojedynczy glif (kolor premnożony, jak w `draw_shape`).
-    fn draw_glyph(
-        &self,
+    /// Drops all atlas pages and cached glyph entries (e.g. font reload or full atlas).
+    fn reset_atlas(&mut self) {
+        self.gray_atlas.release(&self.gl);
+        self.color_atlas.release(&self.gl);
+        self.glyphs.clear();
+    }
+
+    /// Appends one glyph quad to the batch, flushing when atlas page or mode changes.
+    #[allow(clippy::too_many_arguments)]
+    fn push_glyph(
+        &mut self,
         g: Glyph,
         rect: Rect,
         color: (f32, f32, f32, f32),
         clip: Rect,
         round: Option<(Rect, f64)>,
+        page_tex: Gluint,
+        single_channel: bool,
     ) {
+        const STRIDE: usize = 17;
+        let key = (page_tex, g.color, single_channel);
+        if self.glyph_batch != Some(key) {
+            self.flush_glyphs();
+            self.glyph_batch = Some(key);
+        }
+        let x0 = rect.x() as f32;
+        let y0 = rect.y() as f32;
+        let x1 = (rect.x() + rect.width()) as f32;
+        let y1 = (rect.y() + rect.height()) as f32;
+        let (u0, v0) = (g.u, g.v);
+        let (u1, v1) = (g.u + g.du, g.v + g.dv);
+        let corners = [
+            (x0, y0, u0, v0),
+            (x1, y0, u1, v0),
+            (x0, y1, u0, v1),
+            (x1, y0, u1, v0),
+            (x1, y1, u1, v1),
+            (x0, y1, u0, v1),
+        ];
+        let (cx, cy, cw, ch) = (
+            clip.x() as f32,
+            clip.y() as f32,
+            clip.width() as f32,
+            clip.height() as f32,
+        );
+        let (rx, ry, rw, rh, rr) = match round {
+            Some((r, radius)) => (
+                r.x() as f32,
+                r.y() as f32,
+                r.width() as f32,
+                r.height() as f32,
+                radius as f32,
+            ),
+            None => (0.0, 0.0, 0.0, 0.0, 0.0),
+        };
+        let v = &mut self.glyph_verts;
+        v.reserve(6 * STRIDE);
+        for (x, y, u, uv_v) in corners {
+            v.extend_from_slice(&[
+                x, y, u, uv_v, color.0, color.1, color.2, color.3, cx, cy, cw, ch, rx, ry, rw, rh,
+                rr,
+            ]);
+        }
+        self.last_stats.glyphs += 1;
+    }
+
+    /// Uploads and draws all queued glyph quads sharing one atlas texture in one call.
+    fn flush_glyphs(&mut self) {
+        const STRIDE: usize = 17;
+        if self.glyph_verts.is_empty() {
+            self.glyph_batch = None;
+            return;
+        }
+        let (tex, color, single_channel) = self.glyph_batch.take().unwrap_or((0, false, false));
+        let verts = std::mem::take(&mut self.glyph_verts);
         let p = &self.glyph_prog;
-        let size = self.atlas.size as f32;
+        let stride = (STRIDE * std::mem::size_of::<f32>()) as i32;
+        let f = std::mem::size_of::<f32>();
         unsafe {
             (self.gl.use_program)(p.id);
-            (self.gl.bind_buffer)(GL_ARRAY_BUFFER, self.vbo);
-            (self.gl.enable_vertex_attrib_array)(p.pos);
-            (self.gl.vertex_attrib_pointer)(p.pos, 2, GL_FLOAT, 0, 0, std::ptr::null());
+            (self.gl.bind_buffer)(GL_ARRAY_BUFFER, self.glyph_vbo);
+            (self.gl.buffer_data)(
+                GL_ARRAY_BUFFER,
+                (verts.len() * f) as isize,
+                verts.as_ptr() as *const c_void,
+                GL_STREAM_DRAW,
+            );
+            let attrs: [(Gluint, i32, usize); 6] = [
+                (p.pos, 2, 0),
+                (p.uv, 2, 2),
+                (p.color, 4, 4),
+                (p.clip, 4, 8),
+                (p.round, 4, 12),
+                (p.round_r, 1, 16),
+            ];
+            for (loc, size, offset) in attrs {
+                (self.gl.enable_vertex_attrib_array)(loc);
+                (self.gl.vertex_attrib_pointer)(
+                    loc,
+                    size,
+                    GL_FLOAT,
+                    0,
+                    stride,
+                    (offset * f) as *const c_void,
+                );
+            }
             (self.gl.active_texture)(GL_TEXTURE0);
-            (self.gl.bind_texture)(GL_TEXTURE_2D, self.atlas.tex);
+            (self.gl.bind_texture)(GL_TEXTURE_2D, tex);
             (self.gl.uniform_1i)(p.tex, 0);
             (self.gl.uniform_2f)(p.screen, self.width as f32, self.height as f32);
-            (self.gl.uniform_4f)(
-                p.rect,
-                rect.x() as f32,
-                rect.y() as f32,
-                rect.width() as f32,
-                rect.height() as f32,
-            );
-            (self.gl.uniform_4f)(p.uv, g.u, g.v, g.tw as f32 / size, g.th as f32 / size);
-            (self.gl.uniform_4f)(p.color, color.0, color.1, color.2, color.3);
-            (self.gl.uniform_1f)(p.color_glyph, if g.color { 1.0 } else { 0.0 });
-            (self.gl.uniform_4f)(
-                p.clip,
-                clip.x() as f32,
-                clip.y() as f32,
-                clip.width() as f32,
-                clip.height() as f32,
-            );
-            match round {
-                Some((r, radius)) => {
-                    (self.gl.uniform_4f)(
-                        p.round,
-                        r.x() as f32,
-                        r.y() as f32,
-                        r.width() as f32,
-                        r.height() as f32,
-                    );
-                    (self.gl.uniform_1f)(p.round_r, radius as f32);
-                }
-                None => {
-                    (self.gl.uniform_4f)(p.round, 0.0, 0.0, 0.0, 0.0);
-                    (self.gl.uniform_1f)(p.round_r, 0.0);
-                }
-            }
-            (self.gl.draw_arrays)(GL_TRIANGLE_STRIP, 0, 4);
+            (self.gl.uniform_1f)(p.color_glyph, if color { 1.0 } else { 0.0 });
+            (self.gl.uniform_1f)(p.single_channel, if single_channel { 1.0 } else { 0.0 });
+            (self.gl.draw_arrays)(GL_TRIANGLES, 0, (verts.len() / STRIDE) as i32);
         }
+        self.glyph_verts = verts;
+        self.glyph_verts.clear();
+        self.note_draw_call();
+        self.last_stats.batches += 1;
+    }
+
+    /// Flushes whichever batched geometry is pending (keeps painter order).
+    fn flush_pending(&mut self) {
+        self.flush_glyphs();
+        self.flush_shapes();
+    }
+
+    fn note_draw_call(&mut self) {
+        self.last_stats.draw_calls += 1;
     }
 
     fn flush_cpu_layer(
@@ -1909,13 +2309,14 @@ impl GpuRenderer {
         self.layer.resize(bw, bh);
         self.layer.draw(&layer, k, Color::rgba(0.0, 0.0, 0.0, 0.0));
         let tex = upload_texture(&self.gl, bw, bh, self.layer.data());
+        self.last_stats.texture_uploads += 1;
         let rect = Rect::from_xywh(px0, py0, f64::from(bw), f64::from(bh));
         self.draw_texture(tex, rect, clip, round);
         unsafe { (self.gl.delete_textures)(1, &tex) };
     }
 
-    /// Kończy klatkę: odczyt z GPU do `data()`. Gdy znany jest damage, czyta tylko
-    /// jego prostokąt — reszta `pixels` zostaje z poprzedniej klatki.
+    /// Finishes the frame: read back from GPU into `data()`. When damage is known, it reads only
+    /// its rectangle — the rest of `pixels` stays from the previous frame.
     fn finish(&mut self, damage: Option<Rect>, k: f64) {
         let t = std::time::Instant::now();
         let full = Rect::from_xywh(0.0, 0.0, self.width as f64, self.height as f64);
@@ -1928,6 +2329,7 @@ impl GpuRenderer {
             // Zmiana poza powierzchnią — nic nie trzeba odczytywać.
             self.last_readback = Some(Rect::ZERO);
             self.readback_ms = 0.0;
+            self.last_stats.readback_ms = 0.0;
             return;
         };
         let x0 = region.x().floor().max(0.0) as i32;
@@ -1938,6 +2340,7 @@ impl GpuRenderer {
         if w == 0 || h == 0 {
             self.last_readback = Some(Rect::ZERO);
             self.readback_ms = 0.0;
+            self.last_stats.readback_ms = 0.0;
             return;
         }
         if w == self.width as i32 && h == self.height as i32 {
@@ -1984,16 +2387,44 @@ impl GpuRenderer {
             ));
         }
         self.readback_ms = t.elapsed().as_secs_f32() * 1000.0;
+        self.last_stats.readback_ms = self.readback_ms;
     }
 
-    /// Czas `glReadPixels` z ostatniej klatki (ms).
+    /// `glReadPixels` time from the last frame (ms).
     pub fn readback_ms(&self) -> f32 {
         self.readback_ms
+    }
+
+    /// Profiling counters from the last drawn frame.
+    pub fn stats(&self) -> GpuStats {
+        self.last_stats
+    }
+
+    /// Cumulative profiling counters since renderer creation.
+    pub fn total_stats(&self) -> GpuStats {
+        self.total_stats
+    }
+
+    fn accumulate_stats(&mut self) {
+        let s = self.last_stats;
+        let t = &mut self.total_stats;
+        t.frames += s.frames;
+        t.commands += s.commands;
+        t.draw_calls += s.draw_calls;
+        t.batches += s.batches;
+        t.glyphs += s.glyphs;
+        t.glyph_cache_hits += s.glyph_cache_hits;
+        t.glyph_cache_misses += s.glyph_cache_misses;
+        t.texture_uploads += s.texture_uploads;
+        t.atlas_pages = s.atlas_pages;
+        t.cpu_commands_ms += s.cpu_commands_ms;
+        t.finish_ms += s.finish_ms;
+        t.readback_ms += s.readback_ms;
     }
 }
 
 impl GpuRenderer {
-    /// Przeładowuje czcionkę i czyści atlas/cache glifów (bez restartu aplikacji).
+    /// Reloads the font and clears the glyph atlas/cache (without restarting the application).
     ///
     /// Reloads the font and clears the glyph atlas/cache (no app restart).
     pub fn reload_fonts(&mut self) {
@@ -2002,16 +2433,66 @@ impl GpuRenderer {
         } else {
             TextEngine::system()
         };
-        self.glyphs.clear();
-        if self.atlas.tex != 0 {
-            let tex = self.atlas.tex;
-            unsafe {
-                (self.gl.delete_textures)(1, &tex);
-            }
-            self.atlas.tex = 0;
-        }
-        self.atlas.reset();
+        self.reset_atlas();
+        self.glyph_verts.clear();
+        self.shape_verts.clear();
+        self.glyph_batch = None;
         self.layer.reload_fonts();
+    }
+}
+
+impl GpuRenderer {
+    /// Text layout contract used by widgets and platform frames.
+    pub fn text_layout(&self) -> &dyn crate::TextLayout {
+        &self.text
+    }
+}
+
+impl Drop for GpuRenderer {
+    fn drop(&mut self) {
+        // `create_targets`/`evict_textures` reuse resources, so the final release must
+        // happen here; without it every closed window/monitor leaked its textures,
+        // buffers, shader programs and EGL context.
+        self.gl.bind();
+        unsafe {
+            for (_, tex) in self.textures.drain() {
+                let id = tex.id;
+                (self.gl.delete_textures)(1, &id);
+                if !tex.egl_image.is_null() {
+                    if let Some(destroy) = self.gl.destroy_image {
+                        destroy(self.gl.dpy, tex.egl_image);
+                    }
+                }
+            }
+            self.gray_atlas.release(&self.gl);
+            self.color_atlas.release(&self.gl);
+            for tex in [self.out_tex, self.out_tex2] {
+                if tex != 0 {
+                    (self.gl.delete_textures)(1, &tex);
+                }
+            }
+            for fbo in [self.fbo, self.fbo2] {
+                if fbo != 0 {
+                    (self.gl.delete_framebuffers)(1, &fbo);
+                }
+            }
+            for vbo in [self.vbo, self.tri_vbo, self.shape_vbo, self.glyph_vbo] {
+                if vbo != 0 {
+                    (self.gl.delete_buffers)(1, &vbo);
+                }
+            }
+            for program in [
+                self.tex_prog.id,
+                self.shape_prog.id,
+                self.glyph_prog.id,
+                self.tri_prog.id,
+            ] {
+                if program != 0 {
+                    (self.gl.delete_program)(program);
+                }
+            }
+        }
+        // The EGL context is destroyed in `Gl::drop` (after GL objects are released).
     }
 }
 
@@ -2054,6 +2535,10 @@ impl Renderer for GpuRenderer {
         // Kontekst EGL jest per wątek: przy kilku monitorach trzeba go przełączyć
         // na własny, inaczej rysujemy w obiekty innego renderera.
         self.gl.bind();
+        self.last_stats = GpuStats {
+            commands: scene.commands().len() as u64,
+            ..GpuStats::default()
+        };
         let mut damage = self.next_damage.take();
         self.last_readback = None;
         if self.scanout_only {
@@ -2071,6 +2556,7 @@ impl Renderer for GpuRenderer {
         }
         self.frame = self.frame.wrapping_add(1);
         self.begin(background);
+        let cpu_started = std::time::Instant::now();
 
         let k = scale.max(0.01);
         let screen = Rect::from_xywh(0.0, 0.0, self.width as f64, self.height as f64);
@@ -2119,6 +2605,7 @@ impl Renderer for GpuRenderer {
                 DrawCommand::Text(text_run) => {
                     // Tekst idzie glifami z atlasu — bez rasteryzacji warstwy CPU.
                     self.flush_run(&mut run, &mut run_bounds, k, &clip_stack);
+                    self.flush_shapes();
                     self.draw_text(text_run, k, &clip_stack);
                 }
                 DrawCommand::StrokeLine {
@@ -2129,9 +2616,11 @@ impl Renderer for GpuRenderer {
                 } => {
                     if self.native_paths {
                         self.flush_run(&mut run, &mut run_bounds, k, &clip_stack);
+                        self.flush_glyphs();
                         let (clip, round) = clip_for(&clip_stack, screen, k);
                         self.draw_capsule(*from, *to, *width, *color, k, clip, round);
                     } else {
+                        self.flush_pending();
                         extend(&mut run_bounds, crate::scene::command_area(cmd, &self.text));
                         run.push(cmd.clone());
                     }
@@ -2143,6 +2632,7 @@ impl Renderer for GpuRenderer {
                 } => {
                     if self.native_paths && points.len() >= 2 {
                         self.flush_run(&mut run, &mut run_bounds, k, &clip_stack);
+                        self.flush_glyphs();
                         let (clip, round) = clip_for(&clip_stack, screen, k);
                         // Każdy segment jako kapsułka: zaokrąglone końce dają
                         // dokładnie round-join, tak jak `tiny-skia`.
@@ -2150,6 +2640,7 @@ impl Renderer for GpuRenderer {
                             self.draw_capsule(seg[0], seg[1], *width, *color, k, clip, round);
                         }
                     } else {
+                        self.flush_pending();
                         extend(&mut run_bounds, crate::scene::command_area(cmd, &self.text));
                         run.push(cmd.clone());
                     }
@@ -2157,10 +2648,12 @@ impl Renderer for GpuRenderer {
                 DrawCommand::FillPolygon { points, color } => {
                     if self.native_paths && self.build_triangles(points, k) {
                         self.flush_run(&mut run, &mut run_bounds, k, &clip_stack);
+                        self.flush_pending();
                         let (clip, round) = clip_for(&clip_stack, screen, k);
                         self.draw_triangles(*color, clip, round);
                     } else {
                         // Niejednoznaczny wielokąt → dotychczasowa warstwa CPU.
+                        self.flush_pending();
                         extend(&mut run_bounds, crate::scene::command_area(cmd, &self.text));
                         run.push(cmd.clone());
                     }
@@ -2168,6 +2661,7 @@ impl Renderer for GpuRenderer {
                 // Reszta idzie na GPU; bieżący bieg CPU musi być najpierw wstawiony.
                 DrawCommand::Background { data } => {
                     self.flush_run(&mut run, &mut run_bounds, k, &clip_stack);
+                    self.flush_pending();
                     let tex = self.image_texture(data);
                     if tex != 0 {
                         self.draw_texture(tex, screen, screen, None);
@@ -2175,32 +2669,35 @@ impl Renderer for GpuRenderer {
                 }
                 DrawCommand::Image { rect, data } => {
                     self.flush_run(&mut run, &mut run_bounds, k, &clip_stack);
+                    self.flush_pending();
                     if rect.width() <= 0.0 || rect.height() <= 0.0 {
                         continue;
                     }
                     let tex = self.image_texture(data);
                     if tex != 0 {
                         let (clip, round) = clip_for(&clip_stack, screen, k);
-                        let phys = phys_rect(rect, k);
+                        let phys = image_rect(rect, k, data.width, data.height, data.nearest);
                         self.draw_texture(tex, phys, clip, round);
                     }
                 }
                 DrawCommand::ImageDmabuf { rect, data } => {
                     self.flush_run(&mut run, &mut run_bounds, k, &clip_stack);
+                    self.flush_pending();
                     if rect.width() <= 0.0 || rect.height() <= 0.0 {
                         continue;
                     }
                     let tex = self.dmabuf_texture(data);
                     if tex != 0 {
                         let (clip, round) = clip_for(&clip_stack, screen, k);
-                        let phys = phys_rect(rect, k);
+                        let phys = image_rect(rect, k, data.width, data.height, false);
                         self.draw_texture(tex, phys, clip, round);
                     }
                 }
                 DrawCommand::FillRect { rect, color } => {
                     self.flush_run(&mut run, &mut run_bounds, k, &clip_stack);
+                    self.flush_glyphs();
                     let (clip, round) = clip_for(&clip_stack, screen, k);
-                    self.draw_shape(phys_rect(rect, k), *color, 0, 0.0, 0.0, clip, round);
+                    self.draw_shape(phys_rect_snapped(rect, k), *color, 0, 0.0, 0.0, clip, round);
                 }
                 DrawCommand::FillRoundedRect {
                     rect,
@@ -2208,6 +2705,7 @@ impl Renderer for GpuRenderer {
                     color,
                 } => {
                     self.flush_run(&mut run, &mut run_bounds, k, &clip_stack);
+                    self.flush_glyphs();
                     let (clip, round) = clip_for(&clip_stack, screen, k);
                     let mode = if *radius <= 0.0 { 0 } else { 1 };
                     self.draw_shape(
@@ -2227,6 +2725,7 @@ impl Renderer for GpuRenderer {
                     color,
                 } => {
                     self.flush_run(&mut run, &mut run_bounds, k, &clip_stack);
+                    self.flush_glyphs();
                     let (clip, round) = clip_for(&clip_stack, screen, k);
                     // SDF rysuje obwódkę wokół ścieżki — poszerzamy prostokąt o pół
                     // grubości, żeby zewnętrzna krawędź wypadła jak w tiny-skia.
@@ -2253,6 +2752,7 @@ impl Renderer for GpuRenderer {
                     color,
                 } => {
                     self.flush_run(&mut run, &mut run_bounds, k, &clip_stack);
+                    self.flush_glyphs();
                     let (clip, round) = clip_for(&clip_stack, screen, k);
                     let r = radius * k;
                     let c = Point::new(center.x * k, center.y * k);
@@ -2273,6 +2773,7 @@ impl Renderer for GpuRenderer {
                     color,
                 } => {
                     self.flush_run(&mut run, &mut run_bounds, k, &clip_stack);
+                    self.flush_glyphs();
                     let (clip, round) = clip_for(&clip_stack, screen, k);
                     // SDF rysuje obwódkę wewnątrz podanego promienia, więc quad
                     // obejmuje promień ścieżki powiększony o pół grubości (jak
@@ -2297,8 +2798,34 @@ impl Renderer for GpuRenderer {
             }
         }
         self.flush_run(&mut run, &mut run_bounds, k, &clip_stack);
+        self.flush_pending();
+        self.last_stats.cpu_commands_ms = cpu_started.elapsed().as_secs_f32() * 1000.0;
         if !self.scanout_only {
+            let finish_started = std::time::Instant::now();
             self.finish(damage, k);
+            self.last_stats.finish_ms = finish_started.elapsed().as_secs_f32() * 1000.0;
+        }
+        self.last_stats.atlas_pages =
+            (self.gray_atlas.pages.len() + self.color_atlas.pages.len()) as u32;
+        self.last_stats.frames = 1;
+        self.accumulate_stats();
+        if std::env::var("LUNA_GPU_STATS").is_ok() && self.total_stats.frames % 60 == 0 {
+            let s = self.last_stats;
+            eprintln!(
+                "libluna-render: gpu frame={} cmd={} draws={} batches={} glyphs={} hits={} misses={} uploads={} atlas_pages={} cpu={:.2}ms finish={:.2}ms readback={:.2}ms",
+                self.total_stats.frames,
+                s.commands,
+                s.draw_calls,
+                s.batches,
+                s.glyphs,
+                s.glyph_cache_hits,
+                s.glyph_cache_misses,
+                s.texture_uploads,
+                s.atlas_pages,
+                s.cpu_commands_ms,
+                s.finish_ms,
+                s.readback_ms,
+            );
         }
         self.evict_textures();
         if self.gl.error() != 0 {
@@ -2321,8 +2848,8 @@ impl Renderer for GpuRenderer {
         pixmap.encode_png().ok()
     }
 
-    fn text_engine(&self) -> &TextEngine {
-        &self.text
+    fn text_layout(&self) -> &dyn crate::TextLayout {
+        GpuRenderer::text_layout(self)
     }
 
     fn reload_fonts(&mut self) {
@@ -2342,6 +2869,7 @@ impl GpuRenderer {
             run.clear();
             return;
         };
+        self.flush_pending();
         let screen = Rect::from_xywh(0.0, 0.0, self.width as f64, self.height as f64);
         let (clip, round) = clip_for(clip_stack, screen, scale);
         let cmds = std::mem::take(run);
@@ -2349,24 +2877,41 @@ impl GpuRenderer {
     }
 }
 
-/// Klucz cache glifów: indeks twarzy, indeks glifu, rozmiar w px×2 i pogrubienie.
-type GlyphKey = (u32, u32, u32, bool);
+/// Padding around every glyph in an atlas page (texels).
+const ATLAS_PAD: u32 = 1;
+/// Initial and default glyph atlas page size (texels).
+const ATLAS_PAGE_SIZE: u32 = 512;
+/// Maximum number of pages per atlas kind before the atlas is rebuilt.
+const ATLAS_MAX_PAGES: usize = 4;
+/// Largest page we will create for unusually large glyphs.
+const ATLAS_MAX_SIZE: u32 = 2048;
 
-/// Wpis w atlasie: pozycja UV, rozmiar bitmapy i metryki wstawienia.
+const GLYPH_FLAG_BOLD: u16 = 1;
+const GLYPH_FLAG_ITALIC: u16 = 2;
+const GLYPH_FLAG_COLOR: u16 = 4;
+const GLYPH_FLAG_HINTED: u16 = 8;
+
+/// Glyph cache key: font identity, glyph id, physical size (px×2) and raster flags.
+type GlyphKey = (u64, u32, u32, u16);
+
+/// Atlas entry: page index, UV rectangle, bitmap size and placement metrics.
 #[derive(Clone, Copy)]
 struct Glyph {
+    page: u32,
     u: f32,
     v: f32,
+    du: f32,
+    dv: f32,
     tw: u32,
     th: u32,
     xmin: i32,
     ymin: i32,
-    /// Czy bitmapa w atlasie jest kolorowa (emoji/COLR) — wtedy shader używa jej RGB.
+    /// Whether the atlas bitmap is coloured (emoji/COLR) — the shader then uses its RGB.
     color: bool,
 }
 
-/// Atlas glifów: jedna tekstura RGBA, krycie w alfie, pakowanie półkowe.
-struct Atlas {
+/// One atlas page with shelf packing (glyphs are appended left-to-right, rows top-to-bottom).
+struct AtlasPage {
     tex: Gluint,
     size: u32,
     x: u32,
@@ -2374,21 +2919,23 @@ struct Atlas {
     row_h: u32,
 }
 
-impl Atlas {
-    fn new(size: u32) -> Self {
-        Self {
-            tex: 0,
-            size,
-            x: 0,
-            y: 0,
-            row_h: 0,
-        }
+/// Collection of atlas pages for one pixel format (single-channel or RGBA8).
+struct AtlasSet {
+    pages: Vec<AtlasPage>,
+}
+
+impl AtlasSet {
+    fn new() -> Self {
+        Self { pages: Vec::new() }
     }
 
-    fn reset(&mut self) {
-        self.x = 0;
-        self.y = 0;
-        self.row_h = 0;
+    fn release(&mut self, gl: &Gl) {
+        for page in self.pages.drain(..) {
+            let tex = page.tex;
+            unsafe {
+                (gl.delete_textures)(1, &tex);
+            }
+        }
     }
 }
 
@@ -2416,7 +2963,7 @@ fn upload_texture(gl: &Gl, w: u32, h: u32, rgba: &[u8]) -> Gluint {
     }
 }
 
-/// Dwa razy pole ze znakiem (dodatnie = obrót CCW w układzie ekranowym).
+/// Twice the signed area (positive = CCW rotation in screen space).
 fn signed_area2(pts: &[(f64, f64)]) -> f64 {
     let mut a = 0.0;
     for i in 0..pts.len() {
@@ -2431,7 +2978,7 @@ fn cross3(a: (f64, f64), b: (f64, f64), c: (f64, f64)) -> f64 {
     (b.0 - a.0) * (c.1 - b.1) - (b.1 - a.1) * (c.0 - b.0)
 }
 
-/// Czy punkt leży **ściśle** wewnątrz trójkąta (krawędzie nie blokują ucha).
+/// Whether the point lies **strictly** inside the triangle (edges do not block an ear).
 fn point_in_tri(p: (f64, f64), a: (f64, f64), b: (f64, f64), c: (f64, f64)) -> bool {
     let eps = 1e-9;
     let d1 = (b.0 - a.0) * (p.1 - a.1) - (b.1 - a.1) * (p.0 - a.0);
@@ -2440,13 +2987,13 @@ fn point_in_tri(p: (f64, f64), a: (f64, f64), b: (f64, f64), c: (f64, f64)) -> b
     d1 > eps && d2 > eps && d3 > eps
 }
 
-/// Trianguluje prosty wielokąt (ear clipping) i zwraca wierzchołki shadera:
-/// 11 `f32` na wierzchołek — `x, y` oraz trzy płaszczyzny krawędzi obrysu.
+/// Triangulates a simple polygon (ear clipping) and returns shader vertices:
+/// 11 `f32` per vertex — `x, y` and three contour edge planes.
 ///
-/// Płaszczyzny dotyczą tylko krawędzi **obrysu** (przekątne triangulacji dostają
-/// `(0, 0, -1e6)`), więc fragment shader robi 1-px AA wyłącznie na brzegu
-/// wielokąta — bez jasnych szwów na wewnętrznych podziałach.
-/// `false` = kształt zdegenerowany/niejednoznaczny; wywołujący zostawia CPU.
+/// The planes apply only to **contour** edges (triangulation diagonals get
+/// `(0, 0, -1e6)`), so the fragment shader does 1-px AA only on the polygon
+/// boundary — without bright seams on internal subdivisions.
+/// `false` = degenerate/ambiguous shape; the caller leaves it to CPU.
 fn tessellate_polygon(points: &[Point], k: f64, out: &mut Vec<f32>) -> bool {
     let mut pts: Vec<(f64, f64)> = Vec::with_capacity(points.len());
     for p in points {
@@ -2587,7 +3134,7 @@ fn clip_for(stack: &[(Rect, f64)], screen: Rect, k: f64) -> (Rect, Option<(Rect,
     // Stos clipów jest w pikselach **logicznych** (tak budują go polecenia sceny),
     // a geometria GPU jest fizyczna. Bez tego przeliczenia przy skali 1.25/1.5
     // clip trafiał w złe miejsce i obcinał tekst (np. w kafelkach Quick Panelu).
-    let rect = phys_rect(&rect, k)
+    let rect = phys_rect_snapped(&rect, k)
         .intersection(&screen)
         .unwrap_or(Rect::ZERO);
     if radius > 0.0 {
@@ -2601,7 +3148,28 @@ fn phys_rect(r: &Rect, k: f64) -> Rect {
     Rect::from_xywh(r.x() * k, r.y() * k, r.width() * k, r.height() * k)
 }
 
-/// Przesuwa polecenie o `(dx, dy)` — do rasteryzacji warstwy CPU.
+/// Texture rectangle: pixel icons and 1:1 mapping land on whole pixels.
+fn image_rect(r: &Rect, k: f64, tex_w: u32, tex_h: u32, nearest: bool) -> Rect {
+    let phys = phys_rect(r, k);
+    let exact = phys.width().round().max(0.0) as u32 == tex_w
+        && phys.height().round().max(0.0) as u32 == tex_h;
+    if nearest || exact {
+        phys_rect_snapped(r, k)
+    } else {
+        phys
+    }
+}
+
+/// Physical rectangle with edges snapped to whole pixels.
+fn phys_rect_snapped(r: &Rect, k: f64) -> Rect {
+    let x0 = (r.x() * k).round();
+    let y0 = (r.y() * k).round();
+    let x1 = ((r.x() + r.width()) * k).round();
+    let y1 = ((r.y() + r.height()) * k).round();
+    Rect::from_xywh(x0, y0, (x1 - x0).max(0.0), (y1 - y0).max(0.0))
+}
+
+/// Translates a command by `(dx, dy)` — for CPU layer rasterization.
 fn translate(cmd: &DrawCommand, dx: f64, dy: f64) -> DrawCommand {
     match cmd {
         DrawCommand::FillRect { rect, color } => DrawCommand::FillRect {
@@ -2683,6 +3251,7 @@ fn translate(cmd: &DrawCommand, dx: f64, dy: f64) -> DrawCommand {
             text: run.text.clone(),
             size: run.size,
             weight: run.weight,
+            italic: run.italic,
             color: run.color,
         }),
         DrawCommand::Image { rect, data } => DrawCommand::Image {
@@ -2700,7 +3269,7 @@ fn translate(cmd: &DrawCommand, dx: f64, dy: f64) -> DrawCommand {
     }
 }
 
-/// Przybliżone granice polecenia (piksele logiczne) — do rozmiaru warstwy CPU.
+/// Approximate command bounds (logical pixels) — for CPU layer size.
 fn extend(acc: &mut Option<Rect>, r: Option<Rect>) {
     let Some(r) = r else { return };
     *acc = match *acc {
@@ -2730,24 +3299,22 @@ impl TexProgram {
 
 impl ShapeProgram {
     fn new(gl: &Gl) -> Result<Self, String> {
-        let id = link(gl, VS, FS_SHAPE)?;
+        let id = link(gl, VS_SHAPE, FS_SHAPE)?;
+        let attr = |name: &[u8]| -> Gluint {
+            unsafe { (gl.get_attrib_location)(id, name.as_ptr() as *const Glchar) as Gluint }
+        };
         unsafe {
             (gl.use_program)(id);
             Ok(Self {
                 id,
-                pos: (gl.get_attrib_location)(id, b"pos\0".as_ptr() as *const Glchar) as Gluint,
+                pos: attr(b"pos\0"),
+                rect: attr(b"rect\0"),
+                color: attr(b"color\0"),
+                params: attr(b"params\0"),
+                line: attr(b"line\0"),
+                clip: attr(b"clip\0"),
+                round: attr(b"round\0"),
                 screen: (gl.get_uniform_location)(id, b"screen\0".as_ptr() as *const Glchar),
-                rect: (gl.get_uniform_location)(id, b"rect\0".as_ptr() as *const Glchar),
-                color: (gl.get_uniform_location)(id, b"color\0".as_ptr() as *const Glchar),
-                mode: (gl.get_uniform_location)(id, b"mode\0".as_ptr() as *const Glchar),
-                radius: (gl.get_uniform_location)(id, b"radius\0".as_ptr() as *const Glchar),
-                // Shader deklaruje `border` (grubość obrysu), nie `width`.
-                // The shader declares `border` (stroke width), not `width`.
-                border: (gl.get_uniform_location)(id, b"border\0".as_ptr() as *const Glchar),
-                line: (gl.get_uniform_location)(id, b"line\0".as_ptr() as *const Glchar),
-                clip: (gl.get_uniform_location)(id, b"clip\0".as_ptr() as *const Glchar),
-                round: (gl.get_uniform_location)(id, b"round\0".as_ptr() as *const Glchar),
-                round_r: (gl.get_uniform_location)(id, b"round_r\0".as_ptr() as *const Glchar),
             })
         }
     }
@@ -2755,22 +3322,28 @@ impl ShapeProgram {
 
 impl GlyphProgram {
     fn new(gl: &Gl) -> Result<Self, String> {
-        let id = link(gl, VS, FS_GLYPH)?;
+        let id = link(gl, VS_GLYPH, FS_GLYPH)?;
+        let attr = |name: &[u8]| -> Gluint {
+            unsafe { (gl.get_attrib_location)(id, name.as_ptr() as *const Glchar) as Gluint }
+        };
         unsafe {
             (gl.use_program)(id);
             Ok(Self {
                 id,
-                pos: (gl.get_attrib_location)(id, b"pos\0".as_ptr() as *const Glchar) as Gluint,
+                pos: attr(b"pos\0"),
+                uv: attr(b"uv\0"),
+                color: attr(b"color\0"),
+                clip: attr(b"clip\0"),
+                round: attr(b"round\0"),
+                round_r: attr(b"round_r\0"),
                 screen: (gl.get_uniform_location)(id, b"screen\0".as_ptr() as *const Glchar),
-                rect: (gl.get_uniform_location)(id, b"rect\0".as_ptr() as *const Glchar),
-                uv: (gl.get_uniform_location)(id, b"uv\0".as_ptr() as *const Glchar),
-                color: (gl.get_uniform_location)(id, b"color\0".as_ptr() as *const Glchar),
-                clip: (gl.get_uniform_location)(id, b"clip\0".as_ptr() as *const Glchar),
-                round: (gl.get_uniform_location)(id, b"round\0".as_ptr() as *const Glchar),
-                round_r: (gl.get_uniform_location)(id, b"round_r\0".as_ptr() as *const Glchar),
                 color_glyph: (gl.get_uniform_location)(
                     id,
                     b"color_glyph\0".as_ptr() as *const Glchar,
+                ),
+                single_channel: (gl.get_uniform_location)(
+                    id,
+                    b"single_channel\0".as_ptr() as *const Glchar,
                 ),
                 tex: (gl.get_uniform_location)(id, b"tex\0".as_ptr() as *const Glchar),
             })
@@ -2801,7 +3374,26 @@ impl TriProgram {
 
 fn link(gl: &Gl, vs_src: &str, fs_src: &str) -> Result<Gluint, String> {
     let vs = shader(gl, GL_VERTEX_SHADER, vs_src)?;
-    let fs = shader(gl, GL_FRAGMENT_SHADER, fs_src)?;
+    let fs = match shader(gl, GL_FRAGMENT_SHADER, fs_src) {
+        Ok(fs) => fs,
+        Err(err) => {
+            // `highp` is optional in GLES2 fragment shaders; retry with mediump on such hardware.
+            if fs_src.contains("precision highp float;") {
+                let fallback =
+                    fs_src.replacen("precision highp float;", "precision mediump float;", 1);
+                match shader(gl, GL_FRAGMENT_SHADER, &fallback) {
+                    Ok(fs) => fs,
+                    Err(_) => {
+                        unsafe { (gl.delete_shader)(vs) };
+                        return Err(err);
+                    }
+                }
+            } else {
+                unsafe { (gl.delete_shader)(vs) };
+                return Err(err);
+            }
+        }
+    };
     let id = unsafe { (gl.create_program)() };
     unsafe {
         (gl.attach_shader)(id, vs);
@@ -2810,9 +3402,17 @@ fn link(gl: &Gl, vs_src: &str, fs_src: &str) -> Result<Gluint, String> {
     }
     let mut ok = 0;
     unsafe { (gl.get_programiv)(id, GL_LINK_STATUS, &mut ok) };
+    // Shaders are only needed until the program is linked.
+    unsafe {
+        (gl.delete_shader)(vs);
+        (gl.delete_shader)(fs);
+    }
     if ok == 0 {
         let mut log = [0 as Glchar; 2048];
-        unsafe { (gl.get_program_info_log)(id, 2048, ptr::null_mut(), log.as_mut_ptr()) };
+        unsafe {
+            (gl.get_program_info_log)(id, 2048, ptr::null_mut(), log.as_mut_ptr());
+            (gl.delete_program)(id);
+        }
         return Err(unsafe { CStr::from_ptr(log.as_ptr()) }
             .to_string_lossy()
             .into_owned());
@@ -2822,7 +3422,13 @@ fn link(gl: &Gl, vs_src: &str, fs_src: &str) -> Result<Gluint, String> {
 
 fn shader(gl: &Gl, kind: u32, src: &str) -> Result<Gluint, String> {
     let id = unsafe { (gl.create_shader)(kind) };
-    let c = std::ffi::CString::new(src).map_err(|_| "NUL w shaderze".to_owned())?;
+    let c = match std::ffi::CString::new(src) {
+        Ok(c) => c,
+        Err(_) => {
+            unsafe { (gl.delete_shader)(id) };
+            return Err("NUL w shaderze".to_owned());
+        }
+    };
     let ptrs = [c.as_ptr() as *const Glchar];
     unsafe {
         (gl.shader_source)(id, 1, ptrs.as_ptr(), ptr::null());
@@ -2832,7 +3438,10 @@ fn shader(gl: &Gl, kind: u32, src: &str) -> Result<Gluint, String> {
     unsafe { (gl.get_shaderiv)(id, GL_COMPILE_STATUS, &mut ok) };
     if ok == 0 {
         let mut log = [0 as Glchar; 2048];
-        unsafe { (gl.get_shader_info_log)(id, 2048, ptr::null_mut(), log.as_mut_ptr()) };
+        unsafe {
+            (gl.get_shader_info_log)(id, 2048, ptr::null_mut(), log.as_mut_ptr());
+            (gl.delete_shader)(id);
+        }
         return Err(unsafe { CStr::from_ptr(log.as_ptr()) }
             .to_string_lossy()
             .into_owned());
@@ -2841,7 +3450,7 @@ fn shader(gl: &Gl, kind: u32, src: &str) -> Result<Gluint, String> {
 }
 
 impl Scene {
-    /// Wewnętrzny helper: budowa warstwy CPU z przetłumaczonych poleceń.
+    /// Internal helper: building a CPU layer from translated commands.
     fn push(&mut self, cmd: DrawCommand) {
         match cmd {
             DrawCommand::FillRect { rect, color } => {
@@ -2926,10 +3535,26 @@ mod tests {
     use crate::scene::DmabufPlane;
     use libluna_core::Color;
 
-    /// Clip sceny jest logiczny, a geometria GPU fizyczna — musi być przeskalowany.
+    /// The scene clip is logical while GPU geometry is physical — it must be scaled.
     ///
-    /// Regresja: przy 1.25/1.5× clip trafiał w złe miejsce i obcinał tekst
-    /// (m.in. tytuły kafelków Quick Panelu i obraz awatara).
+    /// Regression: at 1.25/1.5× the clip hit the wrong place and cut off text
+    /// (including Quick Panel tile titles and the avatar image).
+    #[test]
+    fn fractional_physical_rect_snaps_edges() {
+        let r = Rect::from_xywh(2.0, 3.0, 5.0, 3.0);
+        let snapped = phys_rect_snapped(&r, 1.25);
+        assert_eq!(snapped, Rect::from_xywh(3.0, 4.0, 6.0, 4.0));
+    }
+
+    #[test]
+    fn nearest_image_rect_is_pixel_aligned() {
+        let r = Rect::from_xywh(1.0, 2.0, 5.0, 3.0);
+        let snapped = image_rect(&r, 1.25, 64, 64, true);
+        assert_eq!(snapped, phys_rect_snapped(&r, 1.25));
+        let smooth = image_rect(&r, 1.25, 64, 64, false);
+        assert_eq!(smooth, phys_rect(&r, 1.25));
+    }
+
     #[test]
     fn clip_is_scaled_to_physical_pixels() {
         let screen = Rect::from_xywh(0.0, 0.0, 2000.0, 1000.0);
@@ -2941,11 +3566,11 @@ mod tests {
         assert_eq!(radius, 6.0);
     }
 
-    /// Dwa renderery (jak dwa monitory) muszą rysować **własne** klatki.
+    /// Two renderers (like two monitors) must draw **their own** frames.
     ///
-    /// Regresja: każdy `GpuRenderer` tworzy własny kontekst EGL, a `eglMakeCurrent`
-    /// działa na wątek — bez przełączania kontekstu w `draw` drugi renderer rysował
-    /// w obiekty pierwszego (migotanie i treść w złym rozmiarze na drugim monitorze).
+    /// Regression: each `GpuRenderer` creates its own EGL context, and `eglMakeCurrent`
+    /// is per thread — without switching the context in `draw`, the second renderer drew
+    /// into the first one's objects (flicker and wrong-sized content on the second monitor).
     #[test]
     fn two_renderers_keep_their_own_context() {
         if !available() {
@@ -2975,8 +3600,8 @@ mod tests {
         assert_eq!(&b.data()[0..4], &[0, 0, 255, 255]);
     }
 
-    /// Renderer GPU musi dać dokładnie `width*height*4` bajtów i rysować obraz
-    /// w tym samym miejscu co CPU (z tolerancją na antyaliasing).
+    /// The GPU renderer must produce exactly `width*height*4` bytes and draw the image
+    /// in the same place as CPU (with antialiasing tolerance).
     #[test]
     fn gpu_matches_cpu_for_solid_rect() {
         if !available() {
@@ -3006,8 +3631,8 @@ mod tests {
         assert!(gpu.encode_png().is_some());
     }
 
-    /// Clip sceny jest logiczny, a geometria GPU fizyczna — przy skali ≠ 1 musi
-    /// zostać przeskalowany, inaczej obcina zły obszar (tekst w Quick Panelu).
+    /// The scene clip is logical while GPU geometry is physical — at scale ≠ 1 it must
+    /// be scaled, otherwise it clips the wrong area (text in Quick Panel).
     #[test]
     fn gpu_scaled_clip_stays_in_place() {
         if !available() {
@@ -3039,8 +3664,8 @@ mod tests {
         assert_eq!(px(150, 80), (0, 0, 0), "clip wyszedł za obszar");
     }
 
-    /// Tekstura z `wl_shm` (`DrawCommand::Image`) musi być widoczna — to treść
-    /// okien klientów. Test pilnuje, żeby GPU nie gubił obrazów w clipie.
+    /// The texture from `wl_shm` (`DrawCommand::Image`) must be visible — that is the content
+    /// of client windows. The test guards against the GPU losing images in a clip.
     #[test]
     fn gpu_draws_shm_image() {
         if !available() {
@@ -3092,8 +3717,8 @@ mod tests {
         (gpu.data()[i], gpu.data()[i + 1], gpu.data()[i + 2])
     }
 
-    /// Odczyt z damage: tylko wskazany prostokąt trafia do bufora, reszta zostaje
-    /// z poprzedniej klatki (tak działa kompozycja przy małych zmianach).
+    /// Damage readback: only the indicated rectangle goes into the buffer, the rest stays
+    /// from the previous frame (this is how composition works on small changes).
     #[test]
     fn partial_readback_keeps_previous_pixels() {
         if !available() {
@@ -3139,9 +3764,9 @@ mod tests {
         assert_eq!(gpu.last_readback(), Some(Rect::ZERO));
     }
 
-    /// Obrys i okrąg muszą mieć właściwą grubość i środek. Regresja: uniform
-    /// `border` nie był w ogóle wiązany (obrys miał zerową grubość), a okrąg
-    /// liczono względem lewego-górnego rogu quada zamiast jego środka.
+    /// The outline and circle must have the correct thickness and center. Regression: the
+    /// `border` uniform was never bound (the outline had zero thickness), and the circle
+    /// was computed relative to the quad's top-left corner instead of its center.
     ///
     /// Stoke width and circle centre must be correct. Regression: the `border`
     /// uniform was never bound (zero-width strokes) and the circle was placed
@@ -3186,8 +3811,8 @@ mod tests {
         assert_eq!(pixel(&gpu, 32, 32), (0, 0, 0), "środek okręgu pusty");
     }
 
-    /// Tekst musi iść z atlasu glifów (bez warstwy CPU) i być widoczny także
-    /// w clipie zaokrąglonym — to tekst okien i pasków tytułu.
+    /// Text must come from the glyph atlas (without a CPU layer) and be visible also
+    /// in a rounded clip — that is text of windows and title bars.
     #[test]
     fn gpu_draws_text_from_atlas() {
         if !available() {
@@ -3227,8 +3852,66 @@ mod tests {
         assert!(lit(&gpu) > 40, "tekst w clipie zaokrąglonym niewidoczny");
     }
 
-    /// Kolorowe emoji muszą przejść przez atlas RGBA i gałąź `color_glyph`
-    /// shadera, nie przez mnożenie szarości przez kolor tekstu.
+    /// Reusing a renderer across frames must render glyphs identically to a fresh
+    /// renderer. Stale atlas texels or low-precision UV sampling used to bleed
+    /// neighbouring glyph fragments into text (visible as corrupted letters).
+    #[test]
+    fn gpu_glyph_atlas_reuse_matches_fresh_renderer() {
+        if !available() {
+            eprintln!("pominięto: brak EGL/GPU");
+            return;
+        }
+        let (w, h) = (1073u32, 841u32);
+        let mut gpu = match GpuRenderer::new(w, h) {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("pominięto: {e}");
+                return;
+            }
+        };
+        if !gpu.text.has_font() {
+            eprintln!("pominięto: brak fontu systemowego");
+            return;
+        }
+        let white = Color::from_rgba8(0xff, 0xff, 0xff, 0xff);
+        let mut first = Scene::new();
+        for (i, size) in [11.0, 12.0, 13.0, 14.0, 15.0, 16.0, 18.0, 20.0, 22.0, 26.0]
+            .into_iter()
+            .enumerate()
+        {
+            let y = 20.0 + i as f64 * 26.0 + size;
+            first.text(
+                TextRun::new(
+                    Point::new(8.0, y),
+                    "Luna iClock: zegar światłowy, minutnik, stoper oraz kalendarz bez chmury.",
+                    size,
+                )
+                .with_color(white),
+            );
+        }
+        let mut second = Scene::new();
+        second.text(TextRun::new(Point::new(442.8, 154.875), "Witaj w ", 42.5).with_color(white));
+        second.text(TextRun::new(Point::new(601.9, 154.875), "Lunie", 42.5).with_color(white));
+
+        gpu.draw(&first, 1.25, Color::BLACK);
+        gpu.draw(&second, 1.25, Color::BLACK);
+        let mut fresh = match GpuRenderer::new(w, h) {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("pominięto: {e}");
+                return;
+            }
+        };
+        fresh.draw(&second, 1.25, Color::BLACK);
+        assert_eq!(
+            gpu.data(),
+            fresh.data(),
+            "atlas glifów po ponownym użyciu musi dawać ten sam tekst co świeży renderer"
+        );
+    }
+
+    /// Color emoji must go through the RGBA atlas and the `color_glyph`
+    /// shader branch, not by tinting gray coverage with the text color.
     ///
     /// Colour emoji must go through the RGBA atlas and the shader's `color_glyph`
     /// branch instead of tinting a grey coverage mask.
@@ -3276,11 +3959,15 @@ mod tests {
             .filter(|px| px[3] > 0 && (px[0] != px[1] || px[1] != px[2]))
             .count();
         assert!(coloured > 10, "brak kolorowych pikseli emoji na GPU");
+        assert!(
+            !gpu.color_atlas.pages.is_empty(),
+            "kolorowe glify muszą używać osobnego atlasu RGBA8"
+        );
     }
 
-    /// Pełny round-trip: tekstura GL → eksport MESA do `dmabuf` → import przez
-    /// `dmabuf_texture` → rysowanie. Sprawdza atrybuty EGL (fd/offset/stride/
-    /// modifier) i to, że kolory nie są zamieniane.
+    /// Full round-trip: GL texture → MESA export to `dmabuf` → import via
+    /// `dmabuf_texture` → drawing. It checks EGL attributes (fd/offset/stride/
+    /// modifier) and that colors are not swapped.
     #[test]
     fn dmabuf_import_roundtrip_from_egl_export() {
         use std::os::fd::{FromRawFd, OwnedFd};
@@ -3383,8 +4070,8 @@ mod tests {
         }
     }
 
-    /// Kwadrat → 2 trójkąty; każdy wierzchołek ma 11 f32 (pozycja + 3 płaszczyzny).
-    /// Płaszczyzny obrysu są skończone, przekątna triangulacji — nie.
+    /// Square → 2 triangles; each vertex has 11 f32 (position + 3 planes).
+    /// Contour planes are finite, the triangulation diagonal's are not.
     #[test]
     fn tessellate_square_is_two_triangles() {
         let p = [
@@ -3404,8 +4091,8 @@ mod tests {
         assert_eq!(finite, 4 * 3, "4 krawędzie obrysu × 3 wierzchołki");
     }
 
-    /// Wielokąt wklęsły (litera L) musi dać n-2 trójkątów — inaczej kształt
-    /// wyszedłby zły (ear clipping nie może zgubić wcięcia).
+    /// A concave polygon (letter L) must produce n-2 triangles — otherwise the shape
+    /// would come out wrong (ear clipping must not lose the notch).
     #[test]
     fn tessellate_concave_polygon() {
         let p = [
@@ -3432,8 +4119,8 @@ mod tests {
         assert!(!tessellate_polygon(&p, 1.0, &mut out));
     }
 
-    /// Wypełniony wielokąt rysuje się natywnie (bez warstwy CPU) i nie wychodzi
-    /// poza obrys.
+    /// A filled polygon draws natively (without a CPU layer) and does not go
+    /// outside its outline.
     #[test]
     fn gpu_draws_filled_polygon() {
         if !available() {
@@ -3466,7 +4153,7 @@ mod tests {
         assert_eq!(px(0, 0), (0x10, 0x20, 0x30), "tło poza wielokątem");
     }
 
-    /// Odcinek idzie SDF-em (kapsułka): środek w kolorze linii, daleko — tło.
+    /// The segment goes through SDF (capsule): center in line color, far away — background.
     #[test]
     fn gpu_draws_stroke_line() {
         if !available() {
@@ -3494,5 +4181,461 @@ mod tests {
         };
         assert_eq!(px(32, 32), (0xff, 0x40, 0x20), "środek linii");
         assert_eq!(px(32, 8), (0x10, 0x20, 0x30), "poza grubością linii");
+    }
+
+    /// Consecutive SDF shapes (rects, rounded rects, borders, circles, lines) are batched
+    /// into one vertex buffer and one draw call.
+    #[test]
+    fn gpu_batches_consecutive_shapes() {
+        if !available() {
+            eprintln!("pominięto: brak EGL/GPU");
+            return;
+        }
+        let mut gpu = match GpuRenderer::new(128, 64) {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("pominięto: {e}");
+                return;
+            }
+        };
+        let mut scene = Scene::new();
+        for i in 0..12 {
+            scene.fill_rect(
+                Rect::from_xywh(4.0 + i as f64 * 9.0, 8.0, 6.0, 16.0),
+                Color::from_rgba8(0xff, 0x40, 0x20, 0xff),
+            );
+        }
+        scene.fill_rounded_rect(
+            Rect::from_xywh(8.0, 30.0, 30.0, 20.0),
+            4.0,
+            Color::from_rgba8(0x20, 0x80, 0xff, 0xff),
+        );
+        scene.stroke_rounded_rect(
+            Rect::from_xywh(50.0, 30.0, 20.0, 16.0),
+            3.0,
+            2.0,
+            Color::from_rgba8(0xff, 0xff, 0xff, 0xff),
+        );
+        scene.fill_circle(Point::new(100.0, 40.0), 8.0, Color::WHITE);
+        scene.stroke_line(
+            Point::new(60.0, 10.0),
+            Point::new(120.0, 10.0),
+            3.0,
+            Color::WHITE,
+        );
+        gpu.draw(&scene, 1.0, Color::BLACK);
+        let stats = gpu.stats();
+        assert_eq!(
+            stats.draw_calls, 1,
+            "wszystkie kolejne kształty mają iść w jednym batchu"
+        );
+        assert_eq!(stats.batches, 1);
+        assert_eq!(stats.commands, 16);
+        let px = |x: usize, y: usize| {
+            let i = (y * 128 + x) * 4;
+            (gpu.data()[i], gpu.data()[i + 1], gpu.data()[i + 2])
+        };
+        assert_eq!(px(5, 12), (0xff, 0x40, 0x20));
+        assert_eq!(px(20, 40), (0x20, 0x80, 0xff));
+        assert_eq!(px(100, 40), (0xff, 0xff, 0xff));
+        assert_eq!(px(90, 10), (0xff, 0xff, 0xff));
+    }
+
+    /// A text run is one glyph batch (not one draw per glyph), cache hits avoid uploads,
+    /// and the counters expose glyph/draw/upload counts.
+    #[test]
+    fn gpu_batches_glyphs_and_tracks_cache() {
+        if !available() {
+            eprintln!("pominięto: brak EGL/GPU");
+            return;
+        }
+        let mut gpu = match GpuRenderer::new(420, 80) {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("pominięto: {e}");
+                return;
+            }
+        };
+        if !gpu.text.has_font() {
+            eprintln!("pominięto: brak fontu systemowego");
+            return;
+        }
+        let mut scene = Scene::new();
+        scene.text(
+            TextRun::new(
+                Point::new(8.0, 34.0),
+                "Luna iClock: zegar światłowy, minutnik, stoper",
+                14.0,
+            )
+            .with_color(Color::WHITE),
+        );
+        gpu.draw(&scene, 1.25, Color::BLACK);
+        let first = gpu.stats();
+        assert!(first.glyphs > 20, "run powinien wyrenderować wiele glifów");
+        assert_eq!(first.draw_calls, 1, "cały run to jeden draw call");
+        assert_eq!(first.batches, 1);
+        assert!(first.glyph_cache_misses > 0);
+        assert!(first.glyph_cache_hits + first.glyph_cache_misses >= first.glyphs);
+        assert!(first.texture_uploads >= first.glyph_cache_misses);
+        let lit = gpu.data().chunks_exact(4).filter(|p| p[0] > 100).count();
+        assert!(lit > 200, "tekst musi być widoczny");
+
+        gpu.draw(&scene, 1.25, Color::BLACK);
+        let second = gpu.stats();
+        assert_eq!(second.draw_calls, 1);
+        assert!(second.glyph_cache_hits >= second.glyphs);
+        assert_eq!(second.glyph_cache_misses, 0, "drugi rysunek to cache-hit");
+        assert_eq!(second.texture_uploads, 0, "brak ponownych uploadów glifów");
+    }
+
+    /// Atlas grows by pages for both grayscale (R8/ALPHA) and RGBA8 colour glyphs and is
+    /// released on reset/reload.
+    #[test]
+    fn gpu_glyph_atlas_uses_pages_and_fits_all_kinds() {
+        if !available() {
+            eprintln!("pominięto: brak EGL/GPU");
+            return;
+        }
+        let mut gpu = match GpuRenderer::new(64, 64) {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("pominięto: {e}");
+                return;
+            }
+        };
+        for _ in 0..30 {
+            assert!(gpu.alloc_atlas_slot(96, 96, false).is_some());
+        }
+        assert!(
+            gpu.gray_atlas.pages.len() >= 2,
+            "grayscale glyph atlas powinien dostać kolejne strony"
+        );
+        for _ in 0..30 {
+            assert!(gpu.alloc_atlas_slot(128, 128, true).is_some());
+        }
+        assert!(
+            gpu.color_atlas.pages.len() >= 2,
+            "colour glyph atlas powinien dostać kolejne strony"
+        );
+        assert_eq!(
+            gpu.stats().atlas_pages,
+            0,
+            "licznik aktualizuje się przy rysowaniu klatki"
+        );
+        gpu.reset_atlas();
+        assert!(gpu.gray_atlas.pages.is_empty() && gpu.color_atlas.pages.is_empty());
+    }
+
+    /// Text at all supported scaling factors stays visible and matches the CPU rasterizer
+    /// (same FreeType glyphs, tolerant comparison for blending differences).
+    #[test]
+    fn gpu_scaled_text_matches_cpu() {
+        if !available() {
+            eprintln!("pominięto: brak EGL/GPU");
+            return;
+        }
+        for scale in [1.0, 1.25, 1.5, 2.0] {
+            let (w, h) = ((220.0 * scale) as u32, (70.0 * scale) as u32);
+            let mut gpu = match GpuRenderer::new(w, h) {
+                Ok(r) => r,
+                Err(e) => {
+                    eprintln!("pominięto: {e}");
+                    return;
+                }
+            };
+            if !gpu.text.has_font() {
+                eprintln!("pominięto: brak fontu systemowego");
+                return;
+            }
+            let mut scene = Scene::new();
+            scene.text(
+                TextRun::new(Point::new(8.0, 24.0), "Luna iClock — Witaj", 14.0)
+                    .with_color(Color::WHITE),
+            );
+            scene.text(
+                TextRun::new(Point::new(8.0, 52.0), "Witaj w Lunie", 26.0).with_color(Color::WHITE),
+            );
+            gpu.draw(&scene, scale, Color::BLACK);
+            let mut cpu = SoftwareRenderer::new(w, h);
+            cpu.draw(&scene, scale, Color::BLACK);
+            let (mut lit_gpu, mut lit_cpu, mut mean_diff) = (0u64, 0u64, 0u64);
+            for (a, b) in gpu.data().chunks_exact(4).zip(cpu.data().chunks_exact(4)) {
+                let g = u16::from(a[0]) + u16::from(a[1]) + u16::from(a[2]);
+                let c = u16::from(b[0]) + u16::from(b[1]) + u16::from(b[2]);
+                if g > 90 {
+                    lit_gpu += 1;
+                }
+                if c > 90 {
+                    lit_cpu += 1;
+                }
+                mean_diff += u64::from(g.abs_diff(c));
+            }
+            assert!(lit_gpu > 100, "scale {scale}: GPU text invisible");
+            let ratio = lit_gpu as f64 / lit_cpu.max(1) as f64;
+            assert!(
+                (0.6..=1.4).contains(&ratio),
+                "scale {scale}: GPU/CPU lit ratio {ratio:.2}"
+            );
+            let mean = mean_diff as f64 / (w * h * 3) as f64;
+            assert!(
+                mean < 20.0,
+                "scale {scale}: średnia różnica GPU-CPU {mean:.2}"
+            );
+        }
+    }
+
+    /// Text and shapes from the same Scene must line up on both backends at every
+    /// supported scale factor (100–200%).
+    #[test]
+    fn gpu_scaled_mixed_scene_matches_cpu() {
+        if !available() {
+            eprintln!("pominięto: brak EGL/GPU");
+            return;
+        }
+        for scale in [1.0, 1.25, 1.5, 2.0] {
+            let (w, h) = ((180.0 * scale) as u32, (110.0 * scale) as u32);
+            let mut gpu = match GpuRenderer::new(w, h) {
+                Ok(r) => r,
+                Err(e) => {
+                    eprintln!("pominięto: {e}");
+                    return;
+                }
+            };
+            let mut scene = Scene::new();
+            scene.fill_rounded_rect(
+                Rect::from_xywh(8.0, 8.0, 100.0, 36.0),
+                8.0,
+                Color::from_rgba8(40, 120, 220, 255),
+            );
+            scene.stroke_rounded_rect(
+                Rect::from_xywh(8.0, 8.0, 100.0, 36.0),
+                8.0,
+                2.0,
+                Color::from_rgba8(255, 255, 255, 255),
+            );
+            scene.fill_rect(
+                Rect::from_xywh(120.0, 10.0, 40.0, 24.0),
+                Color::from_rgba8(230, 80, 40, 170),
+            );
+            scene.push_clip(Rect::from_xywh(10.0, 54.0, 120.0, 20.0));
+            scene.fill_rect(
+                Rect::from_xywh(0.0, 50.0, 180.0, 40.0),
+                Color::from_rgba8(0, 200, 120, 255),
+            );
+            scene.pop_clip();
+            if gpu.text.has_font() {
+                scene.text(
+                    TextRun::new(Point::new(14.0, 78.0), "Luna 100%", 16.0)
+                        .with_color(Color::WHITE),
+                );
+            }
+            gpu.draw(&scene, scale, Color::BLACK);
+            let mut cpu = SoftwareRenderer::new(w, h);
+            cpu.draw(&scene, scale, Color::BLACK);
+            let (mut lit_gpu, mut lit_cpu, mut mean_diff) = (0u64, 0u64, 0u64);
+            for (a, b) in gpu.data().chunks_exact(4).zip(cpu.data().chunks_exact(4)) {
+                let g = u16::from(a[0]) + u16::from(a[1]) + u16::from(a[2]);
+                let c = u16::from(b[0]) + u16::from(b[1]) + u16::from(b[2]);
+                if g > 90 {
+                    lit_gpu += 1;
+                }
+                if c > 90 {
+                    lit_cpu += 1;
+                }
+                mean_diff += u64::from(g.abs_diff(c));
+            }
+            assert!(lit_gpu > 100, "scale {scale}: mixed scene invisible");
+            let ratio = lit_gpu as f64 / lit_cpu.max(1) as f64;
+            assert!(
+                (0.6..=1.4).contains(&ratio),
+                "scale {scale}: GPU/CPU lit ratio {ratio:.2}"
+            );
+            let mean = mean_diff as f64 / (w * h * 3) as f64;
+            assert!(
+                mean < 20.0,
+                "scale {scale}: średnia różnica GPU-CPU {mean:.2}"
+            );
+        }
+    }
+
+    /// Without `GL_EXT_texture_rg` the grayscale atlas must fall back to single-channel
+    /// `GL_ALPHA` and the shader must read coverage from `.a`.
+    #[test]
+    fn gpu_glyph_atlas_falls_back_to_alpha_texture() {
+        if !available() {
+            eprintln!("pominięto: brak EGL/GPU");
+            return;
+        }
+        let mut gpu = match GpuRenderer::new(220, 60) {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("pominięto: {e}");
+                return;
+            }
+        };
+        if !gpu.text.has_font() {
+            eprintln!("pominięto: brak fontu systemowego");
+            return;
+        }
+        gpu.gl.texture_rg = false;
+        gpu.reset_atlas();
+        let mut scene = Scene::new();
+        scene.text(
+            TextRun::new(Point::new(8.0, 34.0), "Witaj w Lunie", 20.0).with_color(Color::WHITE),
+        );
+        gpu.draw(&scene, 1.0, Color::BLACK);
+        let lit = gpu.data().chunks_exact(4).filter(|p| p[0] > 100).count();
+        assert!(lit > 100, "tekst z atlasem ALPHA musi być widoczny");
+    }
+
+    /// Filling all atlas pages mid-frame must flush the current glyph batch before
+    /// replacing textures, then continue rendering correctly.
+    #[test]
+    fn gpu_glyph_atlas_reset_mid_frame_is_safe() {
+        if !available() {
+            eprintln!("pominięto: brak EGL/GPU");
+            return;
+        }
+        let mut gpu = match GpuRenderer::new(700, 520) {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("pominięto: {e}");
+                return;
+            }
+        };
+        if !gpu.text.has_font() {
+            eprintln!("pominięto: brak fontu systemowego");
+            return;
+        }
+        let mut scene = Scene::new();
+        for (i, size) in [
+            8.0, 10.0, 12.0, 14.0, 16.0, 18.0, 20.0, 24.0, 28.0, 32.0, 36.0,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            scene.text(
+                TextRun::new(
+                    Point::new(8.0, 22.0 + i as f64 * 42.0),
+                    "Luna iClock: zegar światłowy, minutnik, stoper oraz kalendarz",
+                    size,
+                )
+                .with_color(Color::WHITE),
+            );
+        }
+        gpu.draw(&scene, 1.25, Color::BLACK);
+        let stats = gpu.stats();
+        assert!(stats.glyphs > 200);
+        assert!(stats.draw_calls >= 1);
+        let lit = gpu.data().chunks_exact(4).filter(|p| p[0] > 100).count();
+        assert!(lit > 2000, "tekst po resecie atlasu musi być widoczny");
+    }
+
+    /// Repeated resizes, font reload and redraw must keep resources and pixels consistent.
+    #[test]
+    fn gpu_survives_resize_and_font_reload() {
+        if !available() {
+            eprintln!("pominięto: brak EGL/GPU");
+            return;
+        }
+        let mut gpu = match GpuRenderer::new(64, 48) {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("pominięto: {e}");
+                return;
+            }
+        };
+        let mut scene = Scene::new();
+        scene.fill_rounded_rect(
+            Rect::from_xywh(4.0, 4.0, 40.0, 24.0),
+            6.0,
+            Color::from_rgba8(0x40, 0x80, 0xff, 0xff),
+        );
+        for step in 0..12 {
+            let (w, h) = (64 + step * 8, 48 + step * 4);
+            gpu.resize(w, h);
+            gpu.draw(&scene, 1.0, Color::BLACK);
+            assert_eq!(gpu.data().len(), (w * h * 4) as usize);
+            let i = ((12 * w + 12) as usize) * 4;
+            assert_eq!(gpu.data()[i], 0x40, "step {step}: kolor po resize");
+        }
+        if gpu.text.has_font() {
+            let mut text_scene = Scene::new();
+            text_scene
+                .text(TextRun::new(Point::new(4.0, 24.0), "Luna", 14.0).with_color(Color::WHITE));
+            gpu.draw(&text_scene, 1.0, Color::BLACK);
+            assert!(gpu.stats().glyphs > 0);
+            gpu.reload_fonts();
+            gpu.draw(&text_scene, 1.0, Color::BLACK);
+            assert!(gpu.stats().glyphs > 0, "tekst po reload_fonts");
+            assert!(gpu.stats().glyph_cache_misses > 0, "reload czyści cache");
+        }
+    }
+
+    /// Creating and dropping renderers (closed windows/monitors) must release their
+    /// GL objects and EGL contexts; otherwise repeated open/close leaks GPU memory.
+    #[test]
+    fn gpu_renderer_releases_resources_on_drop() {
+        if !available() {
+            eprintln!("pominięto: brak EGL/GPU");
+            return;
+        }
+        let image = Arc::new(ImageData::new(4, 4, vec![255; 64]));
+        let mut scene = Scene::new();
+        scene.fill_rounded_rect(
+            Rect::from_xywh(2.0, 2.0, 20.0, 12.0),
+            4.0,
+            Color::from_rgba8(0x20, 0x40, 0x80, 0xff),
+        );
+        scene.image(Rect::from_xywh(0.0, 0.0, 4.0, 4.0), image);
+        for _ in 0..8 {
+            let mut gpu = match GpuRenderer::new(32, 32) {
+                Ok(r) => r,
+                Err(e) => {
+                    eprintln!("pominięto: {e}");
+                    return;
+                }
+            };
+            gpu.draw(&scene, 1.0, Color::BLACK);
+            assert_eq!(gpu.data().len(), 32 * 32 * 4);
+            // `gpu` drops here; its textures, buffers, programs and EGL context must be freed.
+        }
+        // A new renderer still works after the previous contexts were destroyed.
+        let mut last = GpuRenderer::new(16, 16).expect("kolejny kontekst EGL");
+        last.draw(&scene, 1.0, Color::BLACK);
+        assert_eq!(last.data().len(), 16 * 16 * 4);
+    }
+
+    /// Overlapping translucent shapes blend in the same order as the CPU renderer.
+    #[test]
+    fn gpu_translucent_overlap_matches_cpu() {
+        if !available() {
+            eprintln!("pominięto: brak EGL/GPU");
+            return;
+        }
+        let mut gpu = match GpuRenderer::new(32, 32) {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("pominięto: {e}");
+                return;
+            }
+        };
+        let mut scene = Scene::new();
+        scene.fill_rect(
+            Rect::from_xywh(4.0, 4.0, 16.0, 16.0),
+            Color::from_rgba8(255, 0, 0, 160),
+        );
+        scene.fill_rect(
+            Rect::from_xywh(12.0, 12.0, 16.0, 16.0),
+            Color::from_rgba8(0, 0, 255, 128),
+        );
+        gpu.draw(&scene, 1.0, Color::BLACK);
+        let mut cpu = SoftwareRenderer::new(32, 32);
+        cpu.draw(&scene, 1.0, Color::BLACK);
+        let i = (14 * 32 + 14) * 4;
+        for c in 0..3 {
+            let diff = (i16::from(gpu.data()[i + c]) - i16::from(cpu.data()[i + c])).abs();
+            assert!(diff <= 8, "overlap kanał {c}: różnica {diff}");
+        }
     }
 }

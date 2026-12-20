@@ -1,14 +1,14 @@
-//! `ColorChooser` — wybór koloru z palety (GTK4, w duchu libLuny).
+//! `ColorChooser` — color picker from a palette (GTK4, in the spirit of libLuna).
 //!
-//! To nie jest pełny `GtkColorChooser` z kolem barw — libLuna daje zwięzłą **paletę
-//! próbek** (`swatch`): kwadratowa siatka kolorów z wyborem. Idealna do wyboru akcentu
-//! w ustawieniach.
+//! This is not a full `GtkColorChooser` with a color wheel — libLuna provides a concise **palette
+//! of swatches** (`swatch`): a square color grid with selection. Ideal for choosing an accent
+//! in settings.
 
 use libluna_core::{Color, Point, Rect, Theme};
 
 use crate::ctx::PaintCtx;
 
-/// Paleta próbek kolorów.
+/// Palette of color swatches.
 #[derive(Debug, Clone, Default)]
 pub struct ColorChooser {
     colors: Vec<Color>,
@@ -17,7 +17,7 @@ pub struct ColorChooser {
 }
 
 impl ColorChooser {
-    /// Paleta domyślna (osiem wyrazistych kolorów w duchu libadwaita).
+    /// Default palette (eight vivid colors in the spirit of libadwaita).
     pub fn default_palette() -> Vec<Color> {
         vec![
             Color::from_rgba8(0x35, 0x84, 0xe4, 0xff),
@@ -31,7 +31,7 @@ impl ColorChooser {
         ]
     }
 
-    /// Paleta z listy kolorów (wybrany pierwszy, 4 kolumny).
+    /// Palette from a list of colors (first selected, 4 columns).
     pub fn new(colors: Vec<Color>) -> Self {
         Self {
             colors,
@@ -48,7 +48,7 @@ impl ColorChooser {
         self.columns
     }
 
-    /// Ustawia liczbę kolumn siatki.
+    /// Sets the number of grid columns.
     pub fn set_columns(&mut self, columns: usize) {
         self.columns = columns.max(1);
     }
@@ -61,14 +61,14 @@ impl ColorChooser {
         self.colors.get(self.selected).copied()
     }
 
-    /// Ustawia wybraną próbkę (poza zakresem jest ignorowane).
+    /// Sets the selected swatch (out-of-range values are ignored).
     pub fn set_selected(&mut self, index: usize) {
         if index < self.colors.len() {
             self.selected = index;
         }
     }
 
-    /// Prostokąty próbek (kwadraty wypełniające szerokość, wierszami).
+    /// Swatch rectangles (squares filling the width, row by row).
     pub fn cells(&self, rect: Rect, theme: &Theme) -> Vec<Rect> {
         if self.colors.is_empty() {
             return Vec::new();
@@ -92,12 +92,12 @@ impl ColorChooser {
             .collect()
     }
 
-    /// Indeks próbki pod punktem `p` (lub `None`).
+    /// Index of the swatch at point `p` (or `None`).
     pub fn index_at(&self, rect: Rect, theme: &Theme, p: Point) -> Option<usize> {
         self.cells(rect, theme).iter().position(|c| c.contains(p))
     }
 
-    /// Obsługuje klik: wybiera próbkę. Zwraca `true`, gdy wybór się zmienił.
+    /// Handles a click: selects the swatch. Returns `true` when the selection changed.
     pub fn click_at(&mut self, rect: Rect, theme: &Theme, p: Point) -> bool {
         match self.index_at(rect, theme, p) {
             Some(i) if i != self.selected => {
@@ -108,7 +108,7 @@ impl ColorChooser {
         }
     }
 
-    /// Wysokość potrzebna na całą siatkę.
+    /// Height needed for the entire grid.
     pub fn height(&self, rect_width: f64, theme: &Theme) -> f64 {
         if self.colors.is_empty() {
             return 0.0;
@@ -120,7 +120,7 @@ impl ColorChooser {
         rows * side + (rows - 1.0) * gap
     }
 
-    /// Rysuje siatkę próbek; wybrana dostaje obwódkę akcentu.
+    /// Draws the swatch grid; the selected one gets an accent outline.
     pub fn paint(&self, ctx: &mut PaintCtx, rect: Rect) {
         let theme = *ctx.theme;
         let cells = self.cells(rect, &theme);

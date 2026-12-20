@@ -5,8 +5,8 @@ use libluna_core::{
     ButtonState, Color, Event, IconTheme, Insets, KeyEvent, Point, PointerButton, Rect, Size,
     Theme, WindowEvent,
 };
-use libluna_i18n::tr;
-use libluna_render::{Scene, TextEngine};
+use libluna_i18n::LunaI18n;
+use libluna_render::{Scene, TextLayout};
 use libluna_widgets::{
     clipboard_command, hover_fill, paint_icon, paint_icon_themed, sidebar_icon, Button,
     ButtonVariant, ControlsSide, HeaderBar, IconName, PaintCtx, PreferencesDialog, Switch,
@@ -250,7 +250,7 @@ pub fn layout(
     }
 }
 
-pub fn paint(app: &mut App, scene: &mut Scene, size: Size, theme: &Theme, text: &TextEngine) {
+pub fn paint(app: &mut App, scene: &mut Scene, size: Size, theme: &Theme, text: &dyn TextLayout) {
     let chat_button = crate::chat::available(app);
     let lay = layout(
         size,
@@ -351,6 +351,13 @@ pub fn paint(app: &mut App, scene: &mut Scene, size: Size, theme: &Theme, text: 
             .menu
             .place(tree.anchor, width, Rect::from_size(size), theme);
         tree.menu.paint(&mut ctx, panel);
+    }
+    if let Some(menu) = &app.editor_menu {
+        let width = menu.menu.width(text, theme);
+        let panel = menu
+            .menu
+            .place(menu.anchor, width, Rect::from_size(size), theme);
+        menu.menu.paint(&mut ctx, panel);
     }
     crate::rail::paint_menu(app, &mut ctx, size);
 
@@ -510,7 +517,7 @@ fn paint_preview(app: &App, ctx: &mut PaintCtx, lay: &Layout) {
         ctx.label_center(
             card.center().x,
             card.center().y,
-            &tr("Select a file to preview"),
+            &app.tr("Select a file to preview"),
             theme.typography.caption.size,
             weight::NORMAL,
             colors.dim_text,
@@ -535,7 +542,7 @@ fn paint_preview(app: &App, ctx: &mut PaintCtx, lay: &Layout) {
     );
     y += 18.0;
     let meta = if preview.is_dir {
-        tr("Folder")
+        app.tr("Folder")
     } else {
         format!("{} · {}", preview.size_label(), preview.language.name())
     };
@@ -581,7 +588,7 @@ fn paint_preview(app: &App, ctx: &mut PaintCtx, lay: &Layout) {
     }
     if !preview.is_dir {
         let button = Rect::from_xywh(card.right() - 86.0, card.bottom() - 34.0, 76.0, 26.0);
-        let mut action = Button::new(tr("Open"));
+        let mut action = Button::new(app.tr("Open"));
         action.set_hovered(app.hover_workspace_open);
         action.paint(ctx, button);
     }
@@ -598,7 +605,7 @@ fn paint_find_bar(app: &App, ctx: &mut PaintCtx, lay: &Layout) {
             if find.entry.is_empty() {
                 String::new()
             } else {
-                tr("No matches")
+                app.tr("No matches")
             }
         } else {
             format!("{}/{}", find.index + 1, find.matches.len())
@@ -658,7 +665,7 @@ fn paint_status(app: &App, ctx: &mut PaintCtx, lay: &Layout) {
     );
 
     let (line, column) = app.view().line_col();
-    let position = format!("{} {}, {} {}", tr("Ln"), line, tr("Col"), column);
+    let position = format!("{} {}, {} {}", app.tr("Ln"), line, app.tr("Col"), column);
     let mut right = lay.status.right() - pad;
     let mut first = true;
     for value in ["UTF-8", app.line_ending().label()] {
@@ -847,7 +854,7 @@ fn paint_browser(app: &App, ctx: &mut PaintCtx, size: Size) {
 
     // Miejsca XDG.
     let mut y = lay.places.y();
-    for (name, path) in crate::browser::places() {
+    for (name, path) in crate::browser::places(&app.i18n().borrow()) {
         let rect = Rect::from_xywh(lay.places.x(), y, lay.places.width(), 26.0);
         if browser.dir == path {
             ctx.scene
@@ -953,7 +960,7 @@ fn paint_browser(app: &App, ctx: &mut PaintCtx, size: Size) {
     let mut action = Button::new(browser.action_label()).variant(ButtonVariant::Suggested);
     action.set_hovered(hovered(lay.action));
     action.paint(ctx, lay.action);
-    let mut cancel = Button::new(tr("Cancel"));
+    let mut cancel = Button::new(app.tr("Cancel"));
     cancel.set_hovered(hovered(lay.cancel));
     cancel.paint(ctx, lay.cancel);
 }
@@ -970,7 +977,13 @@ struct PromptLayout {
     cancel: Rect,
 }
 
-fn prompt_layout(size: Size, theme: &Theme, text: &TextEngine, label: &str) -> PromptLayout {
+fn prompt_layout(
+    size: Size,
+    theme: &Theme,
+    text: &dyn TextLayout,
+    label: &str,
+    i18n: &LunaI18n,
+) -> PromptLayout {
     let width = (size.width - 160.0).clamp(380.0, 540.0);
     let height = 196.0_f64.min(size.height - 60.0);
     let card = Rect::from_xywh(
@@ -1006,7 +1019,7 @@ fn prompt_layout(size: Size, theme: &Theme, text: &TextEngine, label: &str) -> P
         submit_w,
         button_h,
     );
-    let cancel_w = Button::new(tr("Cancel")).width(text, theme).max(88.0);
+    let cancel_w = Button::new(i18n.tr("Cancel")).width(text, theme).max(88.0);
     let cancel = Rect::from_xywh(submit.x() - 8.0 - cancel_w, submit.y(), cancel_w, button_h);
     PromptLayout {
         card,
@@ -1024,8 +1037,8 @@ fn paint_prompt(app: &App, ctx: &mut PaintCtx, size: Size) {
         return;
     };
     let theme = *ctx.theme;
-    let label = prompt.kind.submit_label();
-    let lay = prompt_layout(size, &theme, ctx.text, &label);
+    let label = prompt.kind.submit_label(app);
+    let lay = prompt_layout(size, &theme, ctx.text, &label, &app.i18n().borrow());
     ctx.scene
         .fill_rect(Rect::from_size(size), Color::rgba(0.0, 0.0, 0.0, 0.45));
     ctx.scene
@@ -1035,7 +1048,7 @@ fn paint_prompt(app: &App, ctx: &mut PaintCtx, size: Size) {
     ctx.label_left(
         lay.title.x(),
         lay.title.center().y,
-        &prompt.kind.title(),
+        &prompt.kind.title(app),
         theme.typography.heading.size,
         weight::BOLD,
         theme.colors.text,
@@ -1046,7 +1059,7 @@ fn paint_prompt(app: &App, ctx: &mut PaintCtx, size: Size) {
         Some(prompt.target.as_path())
     };
     let hint = dir
-        .map(|dir| format!("{} · {}", tr("Folder"), dir.display()))
+        .map(|dir| format!("{} · {}", app.tr("Folder"), dir.display()))
         .unwrap_or_default();
     ctx.label_left(
         lay.hint.x(),
@@ -1071,16 +1084,16 @@ fn paint_prompt(app: &App, ctx: &mut PaintCtx, size: Size) {
     let mut submit = Button::new(label).variant(ButtonVariant::Suggested);
     submit.set_hovered(pointer.is_some_and(|p| lay.submit.contains(p)));
     submit.paint(ctx, lay.submit);
-    let mut cancel = Button::new(tr("Cancel"));
+    let mut cancel = Button::new(app.tr("Cancel"));
     cancel.set_hovered(pointer.is_some_and(|p| lay.cancel.contains(p)));
     cancel.paint(ctx, lay.cancel);
 }
 
 // ── Ustawienia programu ─────────────────────────────────────────────
 
-const SETTINGS_ROWS: usize = 5;
+const SETTINGS_ROWS: usize = 6;
 const SETTINGS_ROW_H: f64 = 40.0;
-const SETTINGS_HEIGHT: f64 = 380.0;
+const SETTINGS_HEIGHT: f64 = 420.0;
 
 /// Trafienie w oknie Ustawień.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1091,6 +1104,7 @@ enum SettingsHit {
     ShowHidden,
     SkipBuild,
     ShowWorkspace,
+    Autosave,
 }
 
 struct SettingsLayout {
@@ -1100,15 +1114,16 @@ struct SettingsLayout {
     show_hidden: Rect,
     skip_build: Rect,
     show_workspace: Rect,
+    autosave: Rect,
     done: Rect,
 }
 
-fn settings_dialog() -> PreferencesDialog {
-    PreferencesDialog::new(tr("Editor Settings"), SETTINGS_HEIGHT)
+fn settings_dialog(i18n: &LunaI18n) -> PreferencesDialog {
+    PreferencesDialog::new(i18n.tr("Editor Settings"), SETTINGS_HEIGHT)
 }
 
-fn settings_layout(size: Size, theme: &Theme) -> SettingsLayout {
-    let rects = settings_dialog().rects(size, theme);
+fn settings_layout(size: Size, theme: &Theme, i18n: &LunaI18n) -> SettingsLayout {
+    let rects = settings_dialog(i18n).rects(size, theme);
     let pad = theme.spacing.lg;
     let inner = rects.content.deflate(Insets::new(pad, pad, pad, pad));
     let rows: [Rect; SETTINGS_ROWS] = std::array::from_fn(|index| {
@@ -1149,21 +1164,24 @@ fn settings_layout(size: Size, theme: &Theme) -> SettingsLayout {
         show_hidden: switch_rect(rows[2]),
         skip_build: switch_rect(rows[3]),
         show_workspace: switch_rect(rows[4]),
+        autosave: switch_rect(rows[5]),
         done,
     }
 }
 
 fn paint_settings(app: &App, ctx: &mut PaintCtx, size: Size) {
     let theme = *ctx.theme;
-    settings_dialog().paint(ctx, size);
-    let lay = settings_layout(size, &theme);
+    let i18n = app.i18n().borrow();
+    settings_dialog(&i18n).paint(ctx, size);
+    let lay = settings_layout(size, &theme, &i18n);
     let body = theme.typography.body.size;
     let labels = [
-        tr("Tab width"),
-        tr("Auto-indent"),
-        tr("Show hidden files"),
-        tr("Skip build folders"),
-        tr("Show project panel at startup"),
+        i18n.tr("Tab width").to_owned(),
+        i18n.tr("Auto-indent").to_owned(),
+        i18n.tr("Show hidden files").to_owned(),
+        i18n.tr("Skip build folders").to_owned(),
+        i18n.tr("Show project panel at startup").to_owned(),
+        i18n.tr("Autosave").to_owned(),
     ];
     for (index, label) in labels.iter().enumerate() {
         ctx.label_left(
@@ -1212,15 +1230,18 @@ fn paint_settings(app: &App, ctx: &mut PaintCtx, size: Size) {
     let mut show_workspace = Switch::new(app.prefs.show_workspace);
     show_workspace.set_hovered(hovered(lay.show_workspace));
     show_workspace.paint(ctx, lay.show_workspace);
+    let mut autosave = Switch::new(app.prefs.autosave);
+    autosave.set_hovered(hovered(lay.autosave));
+    autosave.paint(ctx, lay.autosave);
 
-    let mut done = Button::new(tr("Done"));
+    let mut done = Button::new(i18n.tr("Done"));
     done.set_hovered(hovered(lay.done));
     done.paint(ctx, lay.done);
 }
 
-fn settings_hit(size: Size, theme: &Theme, point: Point) -> Option<SettingsHit> {
-    let lay = settings_layout(size, theme);
-    let dialog = settings_dialog();
+fn settings_hit(size: Size, theme: &Theme, i18n: &LunaI18n, point: Point) -> Option<SettingsHit> {
+    let lay = settings_layout(size, theme, i18n);
+    let dialog = settings_dialog(i18n);
     if dialog.close_at(size, theme, point)
         || dialog.scrim_at(size, theme, point)
         || lay.done.contains(point)
@@ -1243,6 +1264,9 @@ fn settings_hit(size: Size, theme: &Theme, point: Point) -> Option<SettingsHit> 
     if lay.show_workspace.contains(point) {
         return Some(SettingsHit::ShowWorkspace);
     }
+    if lay.autosave.contains(point) {
+        return Some(SettingsHit::Autosave);
+    }
     None
 }
 
@@ -1251,7 +1275,8 @@ fn handle_settings(app: &mut App, event: &Event, size: Size, theme: &Theme) {
         Event::PointerButton(button)
             if button.button == PointerButton::Left && button.state == ButtonState::Pressed =>
         {
-            match settings_hit(size, theme, button.position) {
+            let hit = settings_hit(size, theme, &app.i18n().borrow(), button.position);
+            match hit {
                 Some(SettingsHit::Close) => app.close_settings(),
                 Some(SettingsHit::TabWidth(index)) => {
                     if let Some(width) = TAB_WIDTHS.get(index) {
@@ -1262,6 +1287,7 @@ fn handle_settings(app: &mut App, event: &Event, size: Size, theme: &Theme) {
                 Some(SettingsHit::ShowHidden) => app.toggle_show_hidden(),
                 Some(SettingsHit::SkipBuild) => app.toggle_skip_build_dirs(),
                 Some(SettingsHit::ShowWorkspace) => app.toggle_show_workspace(),
+                Some(SettingsHit::Autosave) => app.toggle_autosave(),
                 None => {}
             }
         }
@@ -1274,8 +1300,8 @@ fn handle_settings(app: &mut App, event: &Event, size: Size, theme: &Theme) {
 
 /// Prostokąt okna Ustawień (dla testów).
 #[cfg(test)]
-fn settings_panel(size: Size, theme: &Theme) -> Rect {
-    settings_dialog().rects(size, theme).panel
+fn settings_panel(size: Size, theme: &Theme, i18n: &LunaI18n) -> Rect {
+    settings_dialog(i18n).rects(size, theme).panel
 }
 
 // ── Dialog „Idź do linii” ──────────────────────────────────────────────────
@@ -1352,7 +1378,7 @@ fn paint_goto(app: &App, ctx: &mut PaintCtx, size: Size) {
     ctx.label_left(
         lay.title.x(),
         lay.title.center().y,
-        &tr("Go to line"),
+        &app.tr("Go to line"),
         theme.typography.heading.size,
         weight::BOLD,
         theme.colors.text,
@@ -1360,7 +1386,7 @@ fn paint_goto(app: &App, ctx: &mut PaintCtx, size: Size) {
     ctx.label_left(
         lay.hint.x(),
         lay.hint.center().y,
-        &tr("Pass a line number and confirm with Enter"),
+        &app.tr("Pass a line number and confirm with Enter"),
         theme.typography.caption.size,
         weight::NORMAL,
         theme.colors.dim_text,
@@ -1379,10 +1405,10 @@ fn paint_goto(app: &App, ctx: &mut PaintCtx, size: Size) {
         );
     }
     let pointer = app.pointer;
-    let mut submit = Button::new(tr("Go")).variant(ButtonVariant::Suggested);
+    let mut submit = Button::new(app.tr("Go")).variant(ButtonVariant::Suggested);
     submit.set_hovered(pointer.is_some_and(|p| lay.submit.contains(p)));
     submit.paint(ctx, lay.submit);
-    let mut cancel = Button::new(tr("Cancel"));
+    let mut cancel = Button::new(app.tr("Cancel"));
     cancel.set_hovered(pointer.is_some_and(|p| lay.cancel.contains(p)));
     cancel.paint(ctx, lay.cancel);
 }
@@ -1392,7 +1418,7 @@ fn menu_panel(
     lay: &Layout,
     size: Size,
     theme: &Theme,
-    text: &TextEngine,
+    text: &dyn TextLayout,
 ) -> Option<Rect> {
     if !app.menu_open {
         return None;
@@ -1408,7 +1434,7 @@ fn menu_panel(
 }
 
 /// Prostokąt palety historii schowka (albo `None`, gdy zamknięta).
-fn paste_panel(app: &App, lay: &Layout, theme: &Theme, text: &TextEngine) -> Option<Rect> {
+fn paste_panel(app: &App, lay: &Layout, theme: &Theme, text: &dyn TextLayout) -> Option<Rect> {
     let menu = app.paste_menu.as_ref()?;
     let viewport = lay.editor.deflate(Insets::splat(8.0));
     let width = menu
@@ -1453,7 +1479,7 @@ pub fn handle_events(
     events: &[Event],
     size: Size,
     theme: &Theme,
-    text: &TextEngine,
+    text: &dyn TextLayout,
 ) {
     let lay = layout(
         size,
@@ -1488,6 +1514,7 @@ pub fn handle_events(
                     crate::plugin_ui::dismiss(app);
                     app.settings_open = false;
                     app.tree_menu = None;
+                    app.editor_menu = None;
                     app.menu.reset_scroll();
                     app.menu_open = !app.menu_open;
                     continue;
@@ -1525,6 +1552,8 @@ pub fn handle_events(
             handle_goto(app, event, size, theme);
         } else if app.tree_menu.is_some() {
             handle_tree_menu(app, event, size, theme, text);
+        } else if app.editor_menu.is_some() {
+            handle_editor_menu(app, event, size, theme, text);
         } else if crate::chat::handle_events(app, event, &lay, theme, text) {
             // Zdarzenie obsłużone przez panel czatu.
         } else if crate::rail::handle_click(app, event, lay.rail) {
@@ -1557,7 +1586,7 @@ fn handle_alert(
     event: &Event,
     size: Size,
     theme: &Theme,
-    text: &TextEngine,
+    text: &dyn TextLayout,
     target: AlertTarget,
 ) {
     let result = match (&target, event) {
@@ -1623,7 +1652,7 @@ fn handle_alert(
     }
 }
 
-fn handle_confirm(app: &mut App, event: &Event, size: Size, theme: &Theme, text: &TextEngine) {
+fn handle_confirm(app: &mut App, event: &Event, size: Size, theme: &Theme, text: &dyn TextLayout) {
     let result = match event {
         Event::PointerButton(button)
             if button.button == PointerButton::Left && button.state == ButtonState::Pressed =>
@@ -1736,12 +1765,12 @@ fn handle_goto(app: &mut App, event: &Event, size: Size, theme: &Theme) {
     }
 }
 
-fn handle_prompt(app: &mut App, event: &Event, size: Size, theme: &Theme, text: &TextEngine) {
+fn handle_prompt(app: &mut App, event: &Event, size: Size, theme: &Theme, text: &dyn TextLayout) {
     let Some(kind) = app.prompt.as_ref().map(|prompt| prompt.kind) else {
         return;
     };
-    let label = kind.submit_label();
-    let lay = prompt_layout(size, theme, text, &label);
+    let label = kind.submit_label(app);
+    let lay = prompt_layout(size, theme, text, &label, &app.i18n().borrow());
     match event {
         Event::PointerButton(button)
             if button.button == PointerButton::Left && button.state == ButtonState::Pressed =>
@@ -1819,7 +1848,13 @@ fn handle_prompt(app: &mut App, event: &Event, size: Size, theme: &Theme, text: 
     }
 }
 
-fn handle_tree_menu(app: &mut App, event: &Event, size: Size, theme: &Theme, text: &TextEngine) {
+fn handle_tree_menu(
+    app: &mut App,
+    event: &Event,
+    size: Size,
+    theme: &Theme,
+    text: &dyn TextLayout,
+) {
     let Some(tree) = app.tree_menu.as_ref() else {
         return;
     };
@@ -1855,19 +1890,91 @@ fn handle_tree_menu(app: &mut App, event: &Event, size: Size, theme: &Theme, tex
     }
 }
 
-fn handle_right_click(app: &mut App, lay: &Layout, point: Point) {
+fn handle_right_click(
+    app: &mut App,
+    lay: &Layout,
+    theme: &Theme,
+    text: &dyn TextLayout,
+    point: Point,
+) {
     app.tree_menu = None;
-    if !app.workspace.visible || !lay.workspace_tree.contains(point) {
+    app.editor_menu = None;
+    if lay.tabs.contains(point) {
+        if let Some(index) = app.tabs.index_at(lay.tabs, text, theme, point) {
+            let segments = app.tabs.segments(lay.tabs, text, theme);
+            let anchor = segments
+                .get(index)
+                .copied()
+                .unwrap_or_else(|| Rect::from_xywh(point.x, point.y, 1.0, 1.0));
+            app.open_tab_menu(index, anchor);
+        }
         return;
     }
-    let index = ((point.y - lay.workspace_tree.y() + app.workspace.scroll) / WORKSPACE_ROW_H)
-        .floor()
-        .max(0.0) as usize;
-    if index >= app.workspace.rows.len() {
+    if app.workspace.visible && lay.workspace_tree.contains(point) {
+        let index = ((point.y - lay.workspace_tree.y() + app.workspace.scroll) / WORKSPACE_ROW_H)
+            .floor()
+            .max(0.0) as usize;
+        if index >= app.workspace.rows.len() {
+            return;
+        }
+        if let Some(anchor) = workspace_row_anchor(app, lay, index) {
+            app.open_tree_menu(index, anchor);
+        }
         return;
     }
-    if let Some(anchor) = workspace_row_anchor(app, lay, index) {
-        app.open_tree_menu(index, anchor);
+    if lay.editor.contains(point) {
+        app.open_editor_menu(Rect::from_xywh(point.x, point.y, 1.0, 1.0));
+    }
+}
+
+fn handle_editor_menu(
+    app: &mut App,
+    event: &Event,
+    size: Size,
+    theme: &Theme,
+    text: &dyn TextLayout,
+) {
+    let Some(menu) = app.editor_menu.as_ref() else {
+        return;
+    };
+    let width = menu.menu.width(text, theme);
+    let panel = menu
+        .menu
+        .place(menu.anchor, width, Rect::from_size(size), theme);
+    match event {
+        Event::PointerMotion { position, .. } => {
+            app.pointer = Some(*position);
+            if let Some(menu) = app.editor_menu.as_mut() {
+                menu.menu.hover_at(panel, Some(*position), theme);
+            }
+        }
+        Event::PointerButton(button) if button.state == ButtonState::Pressed => {
+            if button.button == PointerButton::Left {
+                let action = app
+                    .editor_menu
+                    .as_mut()
+                    .and_then(|menu| menu.menu.click_at(panel, button.position, theme));
+                if let Some(action) = action {
+                    app.editor_menu_action(action);
+                } else if !panel.contains(button.position) {
+                    app.editor_menu = None;
+                }
+            } else {
+                app.editor_menu = None;
+            }
+        }
+        Event::Key(key) if key.state == ButtonState::Pressed && key.keysym == 0xff1b => {
+            app.editor_menu = None;
+        }
+        Event::Scroll(scroll) => {
+            if panel.contains(scroll.position) {
+                if let Some(menu) = app.editor_menu.as_mut() {
+                    menu.menu
+                        .scroll_by(scroll.notches_y() * SCROLL_STEP, panel.height(), theme);
+                }
+            }
+        }
+        _ => {}
     }
 }
 
@@ -1947,7 +2054,8 @@ fn handle_browser(app: &mut App, event: &Event, size: Size) {
             }
             // Miejsca XDG.
             let mut y = lay.places.y();
-            for (_, path) in crate::browser::places() {
+            let places = crate::browser::places(&app.i18n().borrow());
+            for (_, path) in places {
                 let rect = Rect::from_xywh(lay.places.x(), y, lay.places.width(), 26.0);
                 if rect.contains(point) {
                     if let Some(browser) = app.browser.as_mut() {
@@ -2097,7 +2205,7 @@ fn handle_menu(
     lay: &Layout,
     size: Size,
     theme: &Theme,
-    text: &TextEngine,
+    text: &dyn TextLayout,
 ) {
     let panel = menu_panel(app, lay, size, theme, text);
     match event {
@@ -2145,7 +2253,7 @@ fn handle_paste_menu(
     event: &Event,
     lay: &Layout,
     theme: &Theme,
-    text: &TextEngine,
+    text: &dyn TextLayout,
 ) -> bool {
     let Some(panel) = paste_panel(app, lay, theme, text) else {
         return false;
@@ -2221,7 +2329,7 @@ fn handle_normal(
     lay: &Layout,
     size: Size,
     theme: &Theme,
-    text: &TextEngine,
+    text: &dyn TextLayout,
 ) {
     if handle_paste_menu(app, event, lay, theme, text) {
         return;
@@ -2295,7 +2403,7 @@ fn handle_normal(
                     button.modifiers.alt,
                 ),
                 PointerButton::Right => {
-                    handle_right_click(app, lay, button.position);
+                    handle_right_click(app, lay, theme, text, button.position);
                 }
                 // Środkowy przycisk = wklejenie selekcji pierwotnej.
                 PointerButton::Middle => app.primary_paste_requested = true,
@@ -2385,7 +2493,7 @@ fn handle_click(
     lay: &Layout,
     _size: Size,
     theme: &Theme,
-    text: &TextEngine,
+    text: &dyn TextLayout,
     point: Point,
     alt: bool,
 ) {
@@ -2820,7 +2928,7 @@ mod tests {
     use super::*;
     use crate::app::{TREE_DELETE, TREE_NEW_FILE};
     use libluna_core::{ButtonState, Modifiers, PointerButton, PointerEvent, ScrollEvent};
-    use libluna_render::Scene;
+    use libluna_render::{Scene, TextEngine};
 
     /// Ten sam układ, jaki widzi obsługa zdarzeń (zależny od wtyczek w systemie).
     fn test_layout(app: &App, theme: &Theme) -> Layout {
@@ -3499,6 +3607,7 @@ mod tests {
                 position: tree_point,
                 dx: 0.0,
                 dy: 10.0,
+                modifiers: Default::default(),
             })],
             size(),
             &theme,
@@ -3512,6 +3621,7 @@ mod tests {
                 position: tree_point,
                 dx: 0.0,
                 dy: -10.0,
+                modifiers: Default::default(),
             })],
             size(),
             &theme,
@@ -3529,6 +3639,7 @@ mod tests {
                 position: lay.editor.center(),
                 dx: 0.0,
                 dy: 10.0,
+                modifiers: Default::default(),
             })],
             size(),
             &theme,
@@ -3547,7 +3658,7 @@ mod tests {
         let theme = theme();
         let mut scene = Scene::new();
         paint(&mut app, &mut scene, size(), &theme, &TextEngine::none());
-        let lay = settings_layout(size(), &theme);
+        let lay = settings_layout(size(), &theme, &app.i18n().borrow());
         click(
             &mut app,
             Point::new(
@@ -3570,7 +3681,7 @@ mod tests {
 
         click(&mut app, lay.done.center());
         assert!(!app.settings_open);
-        assert!(settings_panel(size(), &theme).width() > 0.0);
+        assert!(settings_panel(size(), &theme, &app.i18n().borrow()).width() > 0.0);
     }
 
     #[test]
@@ -3655,8 +3766,8 @@ mod tests {
         let theme = theme();
         let text = TextEngine::none();
         app.begin_prompt(PromptKind::NewFile, dir.clone());
-        let label = app.prompt.as_ref().unwrap().kind.submit_label();
-        let lay = prompt_layout(size(), &theme, &text, &label);
+        let label = app.prompt.as_ref().unwrap().kind.submit_label(&app);
+        let lay = prompt_layout(size(), &theme, &text, &label, &app.i18n().borrow());
         click(&mut app, lay.cancel.center());
         assert!(app.prompt.is_none());
         assert!(dir.join("README.md").is_file());

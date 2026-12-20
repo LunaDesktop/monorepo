@@ -15,4 +15,6 @@
 /docs/Screenshot_.png
 *.wazne
 /docs/*.md
+!/docs/performance-report.md
 /docs/github/*.md
+/tools

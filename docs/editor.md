@@ -44,8 +44,8 @@ do `libluna-widgets` razem z tą aplikacją.
 - **Wbudowany manager plików** dla „Otwórz”, „Zapisz jako…” i „Otwórz folder”:
   lista katalogów (katalogi pierwsze), miejsca XDG (Domowy, Pobrane, Obrazy,
   Pulpit, `/`) i pole nazwy pliku — bez przepisywania ścieżki z pamięci.
-- **Panel projektu (workspace)**: drzewo katalogów z rozwijaniem, podgląd pliku
-  (9 linii, wykrywanie plików binarnych), dwuklik otwiera plik w zakładce,
+- **Panel projektu (workspace)**: drzewo katalogów z rozwijaniem, karta
+  podglądu pliku (wykrywanie plików binarnych), dwuklik otwiera plik w zakładce,
   przycisk „Otwórz” w karcie podglądu. Prawy przycisk myszy otwiera menu
   kontekstowe (otwórz, nowy plik/folder, zmień nazwę, usuń, odśwież),
   a klawiatura obsługuje strzałki, `Enter`, `F2` i `Delete`.
@@ -57,8 +57,13 @@ do `libluna-widgets` razem z tą aplikacją.
   zachowuje uprawnienia i końce linii (LF/CRLF) oraz BOM.
 - **Ustawienia programu** (`Ctrl+,` lub menu): szerokość tabulatora (2/4/8),
   automatyczne wcięcie, pokazywanie plików ukrytych, pomijanie `target`
-  i `node_modules` oraz panel projektu przy starcie. Preferencje zapisują się
+  i `node_modules`, panel projektu przy starcie oraz **autozapis** plików
+  z ścieżką po chwili bez edycji. Preferencje zapisują się
   w `~/.config/luna/editor.conf`.
+- **Menu kontekstowe (PPM)**: w obszarze tekstu — wytnij, kopiuj, wklej,
+  zaznacz wszystko, cofnij, ponów i idź do linii; na zakładce (nazwie pliku) —
+  zamknij kartę, kopiuj ścieżkę i kopiuj nazwę pliku. Pasek zakładek jest
+  płaski, a aktywna karta ma akcentowe podkreślenie.
 - **Bezpieczeństwo**: pliki binarne, niepoprawne UTF-8 i pliki większe niż
   32 MiB są odrzucane z czytelnym komunikatem.
 - **Wtyczki**: instalowane z GitHuba (albo z archiwum `.tar.gz`), uruchamiane

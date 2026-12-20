@@ -1,18 +1,18 @@
-//! Wykrywanie uszkodzeń (damage) na podstawie różnicy klatek.
+//! Damage detection based on frame differences.
 //!
-//! Pełny damage tracking (raportowany przez widgety) jest osobnym etapem. Ten
-//! moduł daje bezpieczny pierwszy krok: porównuje dwa bufory RGBA8888 i zwraca
-//! **najmniejszy prostokąt obejmujący wszystkie zmienione piksele**. Platforma
-//! używa go, żeby:
+//! Full damage tracking (reported by widgets) is a separate stage. This
+//! module provides a safe first step: it compares two RGBA8888 buffers and returns
+//! **the smallest rectangle covering all changed pixels**. The platform
+//! uses it to:
 //!
-//! - pominąć `wl_surface.commit`, gdy klatka jest identyczna z poprzednią,
-//! - zawęzić `wl_surface.damage_buffer` do realnie zmienionego obszaru.
+//! - skip `wl_surface.commit` when the frame is identical to the previous one,
+//! - narrow `wl_surface.damage_buffer` to the actually changed area.
 //!
-//! To nie zastępuje pamięci poprzedniej klatki po stronie aplikacji — bufor
-//! renderera nadal jest budowany od zera. Oszczędza jednak pracę kompozytora
-//! (upload/kompozycja) i eliminuje puste commity przy timerach.
+//! This does not replace remembering the previous frame on the application side — the renderer's
+//! buffer is still built from scratch. It does, however, save compositor work
+//! (upload/composition) and eliminates empty commits on timers.
 
-/// Prostokąt uszkodzenia w pikselach fizycznych.
+/// Damage rectangle in physical pixels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DamageRect {
     pub x: u32,
@@ -32,11 +32,11 @@ impl DamageRect {
     }
 }
 
-/// Zwraca najmniejszy prostokąt różniący się między `prev` i `next`.
+/// Returns the smallest rectangle that differs between `prev` and `next`.
 ///
-/// Oba bufory muszą mieć `width * height * 4` bajtów w kolejności RGBA8888.
-/// `None` = klatki są identyczne (nic nie trzeba wysyłać). Gdy rozmiary się nie
-/// zgadzają (np. po `resize`), zwracany jest pełny prostokąt.
+/// Both buffers must have `width * height * 4` bytes in RGBA8888 order.
+/// `None` = frames are identical (nothing needs to be sent). When the sizes do not
+/// match (e.g. after `resize`), a full rectangle is returned.
 pub fn diff_bounds(prev: &[u8], next: &[u8], width: u32, height: u32) -> Option<DamageRect> {
     let w = width as usize;
     let h = height as usize;
@@ -91,10 +91,10 @@ pub fn diff_bounds(prev: &[u8], next: &[u8], width: u32, height: u32) -> Option<
     }
 }
 
-/// Jak [`diff_bounds`], ale porównuje **tylko** podany prostokąt.
+/// Like [`diff_bounds`], but compares **only** the given rectangle.
 ///
-/// Używane po odczycie z GPU ograniczonym do damage: reszta bufora jest z założenia
-/// identyczna z poprzednią klatką, więc przeglądanie jej to strata czasu.
+/// Used after a GPU readback limited to damage: the rest of the buffer is by assumption
+/// identical to the previous frame, so scanning it is a waste of time.
 pub fn diff_bounds_in(
     prev: &[u8],
     next: &[u8],

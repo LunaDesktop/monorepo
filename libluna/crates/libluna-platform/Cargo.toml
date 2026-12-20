@@ -9,7 +9,6 @@ description = "Warstwa platformy libLuny: okna Wayland (xdg-shell) i wejście."
 
 [dependencies]
 libluna-core.workspace = true
-libluna-i18n.workspace = true
 libluna-render.workspace = true
 
 smithay-client-toolkit = "0.19"

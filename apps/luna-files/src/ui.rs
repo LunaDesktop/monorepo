@@ -1,6 +1,7 @@
 //! Warstwa UI: układ, rysowanie i obsługa wejścia.
 //!
-//! Wszystkie napisy idą przez `libluna_i18n::tr` (klucz = angielski tekst).
+//! Wszystkie napisy idą przez instancję `LunaI18n` należącą do aplikacji
+//! (klucz = angielski tekst).
 
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -10,7 +11,8 @@ use libluna_core::{
     ButtonState, Color, Event, Insets, KeyEvent, Modifiers, Point, PointerButton, Rect, Size,
     Theme, ThemePreference,
 };
-use libluna_render::{Scene, TextEngine};
+use libluna_i18n::LunaI18n;
+use libluna_render::{Scene, TextLayout};
 use libluna_widgets::{
     clipboard_command, icon, AlertDialog, Button, ButtonVariant, ControlsSide, Dialog,
     Entry as TextEntry, HeaderBar, IconName, Menu, MenuEntry, PaintCtx, PathBar, PreferencesDialog,
@@ -27,7 +29,7 @@ use crate::list;
 use crate::model::{format_mtime, human_size, SortKey};
 use crate::open_with::{self, DesktopApp, OpenWithDialog, ROW_H as OPEN_ROW_H};
 use crate::ops::{self, Job};
-use crate::places;
+use crate::places::{self, FormatFs};
 use crate::prefs;
 use crate::trash;
 
@@ -103,7 +105,7 @@ fn tab_bar(app: &App) -> TabBar {
     bar
 }
 
-fn layout(app: &App, size: Size, theme: &Theme, text: &TextEngine) -> Layout {
+fn layout(app: &App, size: Size, theme: &Theme, text: &dyn TextLayout) -> Layout {
     let hh = theme.metrics.headerbar.height;
     let multi = app.pane().tabs.len() > 1;
     // Pasek jest **jeden**: nawigacja siedzi w tym samym wierszu co kontrolki okna.
@@ -283,7 +285,7 @@ fn pane_rects(app: &App, lay: &Layout, i: usize, theme: &Theme) -> PaneRects {
 // Rysowanie
 // ---------------------------------------------------------------------------
 
-pub fn paint(app: &App, scene: &mut Scene, size: Size, theme: &Theme, text: &TextEngine) {
+pub fn paint(app: &App, scene: &mut Scene, size: Size, theme: &Theme, text: &dyn TextLayout) {
     let lay = layout(app, size, theme, text);
     let ch = chrome(app, &lay, theme);
     let mut ctx = PaintCtx::new(scene, theme, text);
@@ -309,6 +311,9 @@ pub fn paint(app: &App, scene: &mut Scene, size: Size, theme: &Theme, text: &Tex
     if let Some(confirm) = &app.confirm_empty {
         confirm.paint(&mut ctx, size);
     }
+    if let Some(prompt) = &app.confirm_format {
+        prompt.dialog.paint(&mut ctx, size);
+    }
     if app.settings_open {
         paint_settings(&mut ctx, app, size);
     }
@@ -316,7 +321,8 @@ pub fn paint(app: &App, scene: &mut Scene, size: Size, theme: &Theme, text: &Tex
         about.paint(&mut ctx, size);
     }
     if let Some(open_with) = &app.open_with {
-        paint_open_with(&mut ctx, open_with, size, app.pointer);
+        let i18n = app.i18n().borrow();
+        paint_open_with(&mut ctx, open_with, size, app.pointer, &i18n);
     }
 }
 
@@ -502,7 +508,8 @@ fn paint_panes(ctx: &mut PaintCtx, app: &App, lay: &Layout) {
         sv.paint_scrollbar(ctx, rows);
 
         if pane.view.mode() == ViewMode::List {
-            list::paint(
+            let i18n = app.i18n().borrow();
+            list::paint_with_i18n(
                 ctx,
                 pr.items,
                 &pane.dir,
@@ -510,6 +517,7 @@ fn paint_panes(ctx: &mut PaintCtx, app: &App, lay: &Layout) {
                 pane.view.hovered(),
                 pane.view.scroll(),
                 ctx.theme,
+                &i18n,
             );
         } else {
             pane.view.paint(ctx, rows);
@@ -517,9 +525,9 @@ fn paint_panes(ctx: &mut PaintCtx, app: &App, lay: &Layout) {
 
         if pane.view.is_empty() {
             let msg = if !pane.dir.filter().is_empty() {
-                libluna_i18n::tr("No matching files")
+                app.tr("No matching files")
             } else {
-                libluna_i18n::tr("Folder is empty")
+                app.tr("Folder is empty")
             };
             ctx.label_center(
                 rows.center().x,
@@ -532,7 +540,7 @@ fn paint_panes(ctx: &mut PaintCtx, app: &App, lay: &Layout) {
         }
 
         if let Some(prect) = pr.preview {
-            paint_preview(ctx, pane, prect);
+            paint_preview(ctx, app, pane, prect);
         }
     }
 }
@@ -574,10 +582,10 @@ fn paint_drag(ctx: &mut PaintCtx, app: &App, size: Size) {
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_else(|| drag.paths[0].display().to_string())
     } else {
-        libluna_i18n::tr_args("{n} items", &[("n", &n.to_string())])
+        app.tr_args("{n} items", &[("n", &n.to_string())])
     };
     if drag.copy {
-        label = format!("{} · {label}", libluna_i18n::tr("Copy"));
+        label = format!("{} · {label}", app.tr("Copy"));
     }
     let label = libluna_widgets::display::ellipsize(&label, 260.0, caption, ctx.text);
     let w = ctx.text.measure(&label, caption, weight::NORMAL).width + 24.0;
@@ -611,6 +619,7 @@ fn paint_hover_tip(ctx: &mut PaintCtx, app: &App, size: Size) {
         || app.about.is_some()
         || app.conflict.is_some()
         || app.confirm_empty.is_some()
+        || app.confirm_format.is_some()
     {
         return;
     }
@@ -625,9 +634,9 @@ fn paint_hover_tip(ctx: &mut PaintCtx, app: &App, size: Size) {
     let max_w = 420.0;
     let entry = &tip.entry;
     let kind = if entry.is_dir {
-        libluna_i18n::tr("Folder")
+        app.tr("Folder")
     } else {
-        entry.kind.label()
+        entry.kind.label_in(&app.i18n().borrow())
     };
     let size_text = if entry.is_dir {
         String::new()
@@ -643,11 +652,7 @@ fn paint_hover_tip(ctx: &mut PaintCtx, app: &App, size: Size) {
         (entry.name.clone(), body, weight::BOLD, theme.colors.text),
         (second, caption, weight::NORMAL, theme.colors.dim_text),
         (
-            format!(
-                "{}: {}",
-                libluna_i18n::tr("Modified"),
-                format_mtime(entry.modified)
-            ),
+            format!("{}: {}", app.tr("Modified"), format_mtime(entry.modified)),
             caption,
             weight::NORMAL,
             theme.colors.dim_text,
@@ -706,17 +711,18 @@ fn paint_hover_tip(ctx: &mut PaintCtx, app: &App, size: Size) {
     }
 }
 
-fn paint_preview(ctx: &mut PaintCtx, pane: &Pane, rect: Rect) {
+fn paint_preview(ctx: &mut PaintCtx, app: &App, pane: &Pane, rect: Rect) {
     ctx.scene
         .fill_rounded_rect(rect, 8.0, ctx.theme.colors.card_bg);
     ctx.scene
         .stroke_rounded_rect(rect, 8.0, 1.0, ctx.theme.colors.border);
     let inner = rect.deflate(Insets::splat(10.0));
     let Some(entry) = pane.primary() else {
+        let msg = app.tr("No preview");
         ctx.label_center(
             inner.center().x,
             inner.center().y,
-            &libluna_i18n::tr("No preview"),
+            &msg,
             ctx.theme.typography.body.size,
             weight::NORMAL,
             ctx.theme.colors.dim_text,
@@ -772,12 +778,15 @@ fn paint_preview(ctx: &mut PaintCtx, pane: &Pane, rect: Rect) {
         }
         _ => {
             let mut y = below.y() + 8.0;
-            for (label, value) in [
-                (libluna_i18n::tr("Type"), entry.kind.label()),
-                (libluna_i18n::tr("Size"), human_size(entry.size)),
-                (libluna_i18n::tr("Modified"), format_mtime(entry.modified)),
-                (libluna_i18n::tr("Path"), entry.path.display().to_string()),
-            ] {
+            let i18n = app.i18n().borrow();
+            let pairs = [
+                (app.tr("Type"), entry.kind.label_in(&i18n)),
+                (app.tr("Size"), human_size(entry.size)),
+                (app.tr("Modified"), format_mtime(entry.modified)),
+                (app.tr("Path"), entry.path.display().to_string()),
+            ];
+            drop(i18n);
+            for (label, value) in pairs {
                 ctx.label_left(
                     below.x(),
                     y,
@@ -846,7 +855,7 @@ fn paint_status(ctx: &mut PaintCtx, app: &App, lay: &Layout) {
         }
         if !eta.is_empty() {
             label.push_str(" · ");
-            label.push_str(&libluna_i18n::tr_args("{time} left", &[("time", &eta)]));
+            label.push_str(&app.tr_args("{time} left", &[("time", &eta)]));
         }
         if !app.op_current.is_empty() {
             label.push_str(" — ");
@@ -1013,12 +1022,18 @@ struct SettingsLayout {
     done: Rect,
 }
 
-fn settings_dialog() -> PreferencesDialog {
-    PreferencesDialog::new(libluna_i18n::tr("Settings"), 376.0)
+fn settings_dialog_with_i18n(i18n: &LunaI18n) -> PreferencesDialog {
+    PreferencesDialog::new(i18n.tr("Settings").to_owned(), 376.0)
 }
 
-fn settings_layout(size: Size, theme: &Theme) -> SettingsLayout {
-    let rects = settings_dialog().rects(size, theme);
+#[cfg(test)]
+fn settings_dialog() -> PreferencesDialog {
+    let i18n = crate::i18n::new("en");
+    settings_dialog_with_i18n(&i18n)
+}
+
+fn settings_layout_with_i18n(size: Size, theme: &Theme, i18n: &LunaI18n) -> SettingsLayout {
+    let rects = settings_dialog_with_i18n(i18n).rects(size, theme);
     let pad = theme.spacing.lg;
     let inner = rects.content.deflate(Insets::new(pad, pad, pad, pad));
     let row_h = 46.0;
@@ -1053,16 +1068,23 @@ fn settings_layout(size: Size, theme: &Theme) -> SettingsLayout {
     }
 }
 
+#[cfg(test)]
+fn settings_layout(size: Size, theme: &Theme) -> SettingsLayout {
+    let i18n = crate::i18n::new("en");
+    settings_layout_with_i18n(size, theme, &i18n)
+}
+
 fn paint_settings(ctx: &mut PaintCtx, app: &App, size: Size) {
-    settings_dialog().paint(ctx, size);
+    let i18n = app.i18n().borrow();
+    settings_dialog_with_i18n(&i18n).paint(ctx, size);
     let theme = *ctx.theme;
-    let lay = settings_layout(size, &theme);
+    let lay = settings_layout_with_i18n(size, &theme, &i18n);
     let body = theme.typography.body.size;
     let labels = [
-        libluna_i18n::tr("Theme"),
-        libluna_i18n::tr("View"),
-        libluna_i18n::tr("Language"),
-        libluna_i18n::tr("Show hidden files"),
+        i18n.tr("Theme").to_owned(),
+        i18n.tr("View").to_owned(),
+        i18n.tr("Language").to_owned(),
+        i18n.tr("Show hidden files").to_owned(),
     ];
     for (i, label) in labels.iter().enumerate() {
         ctx.label_left(
@@ -1082,9 +1104,9 @@ fn paint_settings(ctx: &mut PaintCtx, app: &App, size: Size) {
     }
 
     let mut theme_switcher = ViewSwitcher::new([
-        libluna_i18n::tr("Light"),
-        libluna_i18n::tr("Dark"),
-        libluna_i18n::tr("Auto"),
+        i18n.tr("Light").to_owned(),
+        i18n.tr("Dark").to_owned(),
+        i18n.tr("Auto").to_owned(),
     ]);
     let theme_index = ThemePreference::ALL
         .iter()
@@ -1097,7 +1119,8 @@ fn paint_settings(ctx: &mut PaintCtx, app: &App, size: Size) {
     theme_switcher.set_hovered(hover);
     theme_switcher.paint(ctx, lay.theme_seg);
 
-    let mut view_switcher = ViewSwitcher::new([libluna_i18n::tr("List"), libluna_i18n::tr("Grid")]);
+    let mut view_switcher =
+        ViewSwitcher::new([i18n.tr("List").to_owned(), i18n.tr("Grid").to_owned()]);
     view_switcher.set_selected(match app.pane().view.mode() {
         ViewMode::List => 0,
         ViewMode::Grid => 1,
@@ -1120,7 +1143,7 @@ fn paint_settings(ctx: &mut PaintCtx, app: &App, size: Size) {
     let mut hidden = Switch::new(app.pane().dir.show_hidden());
     hidden.set_hovered(is_hovered(app, lay.hidden_switch));
     hidden.paint(ctx, lay.hidden_switch);
-    let mut done = Button::new(libluna_i18n::tr("Done"));
+    let mut done = Button::new(i18n.tr("Done").to_owned());
     done.set_hovered(is_hovered(app, lay.done));
     done.paint(ctx, lay.done);
 }
@@ -1141,7 +1164,12 @@ struct OpenWithLayout {
     cancel: Rect,
 }
 
-fn open_with_dialog(count: usize, remember: bool, theme: &Theme) -> Dialog {
+fn open_with_dialog_with_i18n(
+    count: usize,
+    remember: bool,
+    theme: &Theme,
+    i18n: &LunaI18n,
+) -> Dialog {
     let pad = theme.spacing.lg;
     let gap = theme.spacing.md;
     let rows = count.clamp(1, open_with::MAX_VISIBLE_ROWS) as f64;
@@ -1160,17 +1188,24 @@ fn open_with_dialog(count: usize, remember: bool, theme: &Theme) -> Dialog {
         + gap
         + theme.metrics.button.height
         + pad;
-    Dialog::new(libluna_i18n::tr("Open with")).size(OPEN_WITH_WIDTH, height)
+    Dialog::new(i18n.tr("Open with").to_owned()).size(OPEN_WITH_WIDTH, height)
 }
 
-fn open_with_layout(
+#[cfg(test)]
+fn open_with_dialog(count: usize, remember: bool, theme: &Theme) -> Dialog {
+    let i18n = crate::i18n::new("en");
+    open_with_dialog_with_i18n(count, remember, theme, &i18n)
+}
+
+fn open_with_layout_with_i18n(
     ow: &OpenWithDialog,
     size: Size,
     theme: &Theme,
-    text: &TextEngine,
+    text: &dyn TextLayout,
+    i18n: &LunaI18n,
 ) -> OpenWithLayout {
     let remember = ow.can_remember();
-    let rects = open_with_dialog(ow.apps.len(), remember, theme).rects(size, theme);
+    let rects = open_with_dialog_with_i18n(ow.apps.len(), remember, theme, i18n).rects(size, theme);
     let pad = theme.spacing.lg;
     let gap = theme.spacing.md;
     let inner = rects.content.deflate(Insets::new(pad, pad, pad, pad));
@@ -1201,10 +1236,10 @@ fn open_with_layout(
     y += switch_h + gap;
 
     let btn_h = theme.metrics.button.height;
-    let open_w = Button::new(libluna_i18n::tr("Open"))
+    let open_w = Button::new(i18n.tr("Open").to_owned())
         .variant(ButtonVariant::Suggested)
         .width(text, theme);
-    let cancel_w = Button::new(libluna_i18n::tr("Cancel")).width(text, theme);
+    let cancel_w = Button::new(i18n.tr("Cancel").to_owned()).width(text, theme);
     let button_y = (inner.bottom() - btn_h).max(y);
     let open = Rect::from_xywh(inner.right() - open_w, button_y, open_w, btn_h);
     let cancel = Rect::from_xywh(open.x() - gap - cancel_w, button_y, cancel_w, btn_h);
@@ -1219,11 +1254,28 @@ fn open_with_layout(
     }
 }
 
-fn paint_open_with(ctx: &mut PaintCtx, ow: &OpenWithDialog, size: Size, pointer: Option<Point>) {
+#[cfg(test)]
+fn open_with_layout(
+    ow: &OpenWithDialog,
+    size: Size,
+    theme: &Theme,
+    text: &dyn TextLayout,
+) -> OpenWithLayout {
+    let i18n = crate::i18n::new("en");
+    open_with_layout_with_i18n(ow, size, theme, text, &i18n)
+}
+
+fn paint_open_with(
+    ctx: &mut PaintCtx,
+    ow: &OpenWithDialog,
+    size: Size,
+    pointer: Option<Point>,
+    i18n: &LunaI18n,
+) {
     let theme = *ctx.theme;
-    let lay = open_with_layout(ow, size, &theme, ctx.text);
+    let lay = open_with_layout_with_i18n(ow, size, &theme, ctx.text, i18n);
     let hovered = |rect: Rect| pointer.is_some_and(|p| rect.contains(p));
-    open_with_dialog(ow.apps.len(), ow.can_remember(), &theme).paint(ctx, size);
+    open_with_dialog_with_i18n(ow.apps.len(), ow.can_remember(), &theme, i18n).paint(ctx, size);
 
     let body = theme.typography.body.size;
     let caption = theme.typography.caption.size;
@@ -1275,16 +1327,17 @@ fn paint_open_with(ctx: &mut PaintCtx, ow: &OpenWithDialog, size: Size, pointer:
         if row.bottom() < lay.list.y() || row.y() > lay.list.bottom() {
             continue;
         }
-        paint_open_with_row(ctx, ow, index, row);
+        paint_open_with_row(ctx, ow, index, row, i18n);
     }
     ctx.scene.pop_clip();
     scroll.paint_scrollbar(ctx, lay.list);
 
     if ow.apps.is_empty() {
+        let msg = i18n.tr("No applications found").to_owned();
         ctx.label_center(
             lay.list.center().x,
             lay.list.center().y,
-            &libluna_i18n::tr("No applications found"),
+            &msg,
             body,
             weight::NORMAL,
             theme.colors.dim_text,
@@ -1293,10 +1346,11 @@ fn paint_open_with(ctx: &mut PaintCtx, ow: &OpenWithDialog, size: Size, pointer:
 
     if ow.can_remember() {
         Switch::new(ow.remember).paint(ctx, lay.remember);
+        let label = i18n.tr("Always use for this file type").to_owned();
         ctx.label_left(
             lay.remember_label.x(),
             lay.remember.center().y,
-            &libluna_i18n::tr("Always use for this file type"),
+            &label,
             body,
             weight::NORMAL,
             theme.colors.text,
@@ -1304,17 +1358,23 @@ fn paint_open_with(ctx: &mut PaintCtx, ow: &OpenWithDialog, size: Size, pointer:
     }
 
     let enabled = ow.selected_app().is_some_and(|app| app.available());
-    let mut open = Button::new(libluna_i18n::tr("Open"))
+    let mut open = Button::new(i18n.tr("Open").to_owned())
         .variant(ButtonVariant::Suggested)
         .enabled(enabled);
     open.set_hovered(hovered(lay.open));
     open.paint(ctx, lay.open);
-    let mut cancel = Button::new(libluna_i18n::tr("Cancel"));
+    let mut cancel = Button::new(i18n.tr("Cancel").to_owned());
     cancel.set_hovered(hovered(lay.cancel));
     cancel.paint(ctx, lay.cancel);
 }
 
-fn paint_open_with_row(ctx: &mut PaintCtx, ow: &OpenWithDialog, index: usize, row: Rect) {
+fn paint_open_with_row(
+    ctx: &mut PaintCtx,
+    ow: &OpenWithDialog,
+    index: usize,
+    row: Rect,
+    i18n: &LunaI18n,
+) {
     let theme = *ctx.theme;
     let app = &ow.apps[index];
     let selected = ow.selected == Some(index);
@@ -1340,9 +1400,9 @@ fn paint_open_with_row(ctx: &mut PaintCtx, ow: &OpenWithDialog, index: usize, ro
 
     let body = theme.typography.body.size;
     let caption = theme.typography.caption.size;
-    let name = app.display_name(libluna_i18n::locale().language());
+    let name = app.display_name(i18n.language_code());
     let badge = if ow.default_id.as_deref() == Some(app.desktop_id.as_str()) {
-        libluna_i18n::tr("Default")
+        i18n.tr("Default").to_owned()
     } else {
         String::new()
     };
@@ -1401,7 +1461,7 @@ fn on_open_with_events(
     events: &[Event],
     size: Size,
     theme: &Theme,
-    text: &TextEngine,
+    text: &dyn TextLayout,
 ) {
     let mut finish = None;
     for event in events {
@@ -1409,8 +1469,9 @@ fn on_open_with_events(
             let Some(ow) = app.open_with.as_ref() else {
                 return;
             };
-            let lay = open_with_layout(ow, size, theme, text);
-            let dialog = open_with_dialog(ow.apps.len(), ow.can_remember(), theme);
+            let i18n = app.i18n().borrow();
+            let lay = open_with_layout_with_i18n(ow, size, theme, text, &i18n);
+            let dialog = open_with_dialog_with_i18n(ow.apps.len(), ow.can_remember(), theme, &i18n);
             match event {
                 Event::PointerButton(pe)
                     if pe.button == PointerButton::Left && pe.state == ButtonState::Pressed =>
@@ -1539,29 +1600,42 @@ fn open_with_confirm(app: &mut App) {
                 if crate::app::debug() {
                     eprintln!("luna-files: xdg-mime default: {err}");
                 }
-                app.show_toast(libluna_i18n::tr("Could not set the default application"));
+                let msg = app.tr("Could not set the default application");
+                app.show_toast(msg);
             }
         }
     }
-    if let Err(err) = open_with::launch(&chosen, &ow.path) {
+    let launched = {
+        let i18n = app.i18n().borrow();
+        open_with::launch_with_i18n(&chosen, &ow.path, &i18n)
+    };
+    if let Err(err) = launched {
         app.show_toast(err);
     }
 }
 
 /// Obsługuje klik w otwartym oknie Ustawień (modal blokuje resztę).
 fn on_settings_press(app: &mut App, p: Point, size: Size, theme: &Theme) {
-    let lay = settings_layout(size, theme);
-    let dialog = settings_dialog();
+    let (lay, dialog) = {
+        let i18n = app.i18n().borrow();
+        (
+            settings_layout_with_i18n(size, theme, &i18n),
+            settings_dialog_with_i18n(&i18n),
+        )
+    };
     if dialog.close_at(size, theme, p) || dialog.scrim_at(size, theme, p) || lay.done.contains(p) {
         app.settings_open = false;
         return;
     }
 
-    let theme_switcher = ViewSwitcher::new([
-        libluna_i18n::tr("Light"),
-        libluna_i18n::tr("Dark"),
-        libluna_i18n::tr("Auto"),
-    ]);
+    let theme_switcher = {
+        let i18n = app.i18n().borrow();
+        ViewSwitcher::new([
+            i18n.tr("Light").to_owned(),
+            i18n.tr("Dark").to_owned(),
+            i18n.tr("Auto").to_owned(),
+        ])
+    };
     if let Some(i) = theme_switcher.index_at(lay.theme_seg, p) {
         let pref = ThemePreference::ALL[i];
         app.theme_pref = pref;
@@ -1569,7 +1643,10 @@ fn on_settings_press(app: &mut App, p: Point, size: Size, theme: &Theme) {
         return;
     }
 
-    let view_switcher = ViewSwitcher::new([libluna_i18n::tr("List"), libluna_i18n::tr("Grid")]);
+    let view_switcher = {
+        let i18n = app.i18n().borrow();
+        ViewSwitcher::new([i18n.tr("List").to_owned(), i18n.tr("Grid").to_owned()])
+    };
     if let Some(i) = view_switcher.index_at(lay.view_seg, p) {
         app.set_view(if i == 0 {
             ViewMode::List
@@ -1596,7 +1673,7 @@ pub fn handle_events(
     events: &[Event],
     size: Size,
     theme: &Theme,
-    text: &TextEngine,
+    text: &dyn TextLayout,
 ) {
     let lay = layout(app, size, theme, text);
     let ch = chrome(app, &lay, theme);
@@ -1655,6 +1732,45 @@ pub fn handle_events(
         return;
     }
 
+    // Modal potwierdzenia formatowania nośnika.
+    if app.confirm_format.is_some() {
+        let mut confirmed = None;
+        let mut cancelled = false;
+        for event in events {
+            match event {
+                Event::PointerButton(pe)
+                    if pe.button == PointerButton::Left && pe.state == ButtonState::Pressed =>
+                {
+                    let index = app
+                        .confirm_format
+                        .as_ref()
+                        .and_then(|p| p.dialog.action_at(size, theme, text, pe.position));
+                    match index {
+                        Some(0) => {
+                            confirmed = app
+                                .confirm_format
+                                .as_ref()
+                                .map(|p| (p.dev.clone(), p.fs, p.label.clone()));
+                        }
+                        Some(_) => cancelled = true,
+                        None => {}
+                    }
+                }
+                Event::Key(ke) if ke.state == ButtonState::Pressed && ke.keysym == 0xff1b => {
+                    cancelled = true;
+                }
+                _ => {}
+            }
+        }
+        if let Some((dev, fs, label)) = confirmed {
+            app.confirm_format = None;
+            app.submit(Job::FormatDevice { dev, fs, label });
+        } else if cancelled {
+            app.confirm_format = None;
+        }
+        return;
+    }
+
     // Modal potwierdzenia (opróżnienie kosza).
     if app.confirm_empty.is_some() {
         for event in events {
@@ -1673,7 +1789,8 @@ pub fn handle_events(
                             app.confirm_empty = None;
                             app.reload_all();
                             app.refresh_devices();
-                            app.show_toast(libluna_i18n::tr("Trash emptied"));
+                            let msg = app.tr("Trash emptied");
+                            app.show_toast(msg);
                         }
                         Some(_) => {
                             if crate::app::debug() {
@@ -1929,7 +2046,7 @@ fn on_left_press(
     ch: &Chrome,
     size: Size,
     theme: &Theme,
-    text: &TextEngine,
+    text: &dyn TextLayout,
 ) {
     app.tooltip = None;
     app.drag = None;
@@ -2067,14 +2184,16 @@ fn on_left_press(
                     SideAction::Unmount(i) => {
                         if let Some(m) = app.mounts.get(*i) {
                             places::unmount_device(&m.dev);
-                            app.show_toast(libluna_i18n::tr("Unmounting…"));
+                            let msg = app.tr("Unmounting…");
+                            app.show_toast(msg);
                             app.last_mount_refresh = Instant::now() - Duration::from_secs(10);
                         }
                     }
                     SideAction::Mount(i) => {
                         if let Some(m) = app.mounts.get(*i) {
                             places::mount_device(&m.dev);
-                            app.show_toast(libluna_i18n::tr("Mounting…"));
+                            let msg = app.tr("Mounting…");
+                            app.show_toast(msg);
                             app.last_mount_refresh = Instant::now() - Duration::from_secs(10);
                         }
                     }
@@ -2351,7 +2470,7 @@ fn on_right_press(
     lay: &Layout,
     size: Size,
     theme: &Theme,
-    text: &TextEngine,
+    text: &dyn TextLayout,
 ) {
     app.tooltip = None;
     app.drag = None;
@@ -2465,7 +2584,7 @@ fn on_key(
     ch: &Chrome,
     _size: Size,
     theme: &Theme,
-    text: &TextEngine,
+    text: &dyn TextLayout,
 ) {
     app.tooltip = None;
     // Menu kontekstowe: Escape zamyka.
@@ -2561,7 +2680,11 @@ fn on_key(
             0x6c => {
                 // Ctrl+L — edycja ścieżki
                 let path = app.pane().dir.path.clone();
-                app.pane_mut().edit = Some(EditState::path(&path));
+                let edit = {
+                    let i18n = app.i18n().borrow();
+                    EditState::path_with(&path, &i18n)
+                };
+                app.pane_mut().edit = Some(edit);
             }
             0x66 => {
                 // Ctrl+F — szukanie
@@ -2612,10 +2735,17 @@ fn on_key(
         0xffbf => {
             // F2 — zmiana nazwy (wielu plików, gdy zaznaczono więcej niż jeden)
             let selection = app.pane().selection();
-            if selection.len() > 1 {
-                app.pane_mut().edit = Some(EditState::batch_rename(&selection));
+            let edit = if selection.len() > 1 {
+                let i18n = app.i18n().borrow();
+                Some(EditState::batch_rename_with(&selection, &i18n))
             } else if let Some(entry) = app.pane().primary().cloned() {
-                app.pane_mut().edit = Some(EditState::rename(&entry.path));
+                let i18n = app.i18n().borrow();
+                Some(EditState::rename_with(&entry.path, &i18n))
+            } else {
+                None
+            };
+            if let Some(edit) = edit {
+                app.pane_mut().edit = Some(edit);
             }
         }
         0xffc0 => {
@@ -2878,9 +3008,12 @@ fn toggle_hidden(app: &mut App) {
 
 fn new_folder_edit(app: &mut App) {
     let dir = app.pane().dir.path.clone();
-    let mut edit = EditState::path(&dir);
-    let mut entry = TextEntry::new(libluna_i18n::tr("Name"));
-    entry.set_text(libluna_i18n::tr("New Folder"));
+    let mut edit = {
+        let i18n = app.i18n().borrow();
+        EditState::path_with(&dir, &i18n)
+    };
+    let mut entry = TextEntry::new(app.tr("Name"));
+    entry.set_text(app.tr("New Folder"));
     entry.set_focused(true);
     entry.select_all();
     edit.entry = entry;
@@ -2896,11 +3029,12 @@ fn copy_selection(app: &mut App, cut: bool) {
     }
     let n = paths.len();
     app.clipboard = Some(crate::app::Clipboard { paths, cut });
-    app.show_toast(if cut {
-        libluna_i18n::tr_args("{n} items cut", &[("n", &n.to_string())])
+    let msg = if cut {
+        app.tr_args("{n} items cut", &[("n", &n.to_string())])
     } else {
-        libluna_i18n::tr_args("{n} items copied", &[("n", &n.to_string())])
-    });
+        app.tr_args("{n} items copied", &[("n", &n.to_string())])
+    };
+    app.show_toast(msg);
 }
 
 fn paste(app: &mut App) {
@@ -2944,7 +3078,7 @@ fn open_menu(
     target: MenuTarget,
     size: Size,
     theme: &Theme,
-    text: &TextEngine,
+    text: &dyn TextLayout,
 ) {
     let (entries, cmds) = menu_entries(app, &target);
     let menu = Menu::new(entries);
@@ -2993,7 +3127,8 @@ impl MenuBuild {
 }
 
 fn menu_entries(app: &App, target: &MenuTarget) -> (Vec<MenuEntry>, Vec<Option<MenuCmd>>) {
-    let tr = libluna_i18n::tr;
+    let i18n = app.i18n().borrow();
+    let tr = |key: &str| i18n.tr(key).to_owned();
     let mut m = MenuBuild::new();
     match target {
         MenuTarget::Item(..) => {
@@ -3043,6 +3178,16 @@ fn menu_entries(app: &App, target: &MenuTarget) -> (Vec<MenuEntry>, Vec<Option<M
                 m.action(tr("Unmount"), None, MenuCmd::Unmount(*i));
             } else {
                 m.action(tr("Mount"), None, MenuCmd::Mount(*i));
+            }
+            if app.mounts.get(*i).is_some_and(|m| m.is_formatable()) {
+                m.sep();
+                for fs in FormatFs::ALL {
+                    m.action(
+                        i18n.tr_args("Format as {fs}…", &[("fs", fs.name())]),
+                        None,
+                        MenuCmd::FormatDevice(*i, fs),
+                    );
+                }
             }
         }
         MenuTarget::Background | MenuTarget::AppMenu => {
@@ -3098,7 +3243,11 @@ fn menu_entries(app: &App, target: &MenuTarget) -> (Vec<MenuEntry>, Vec<Option<M
                 } else {
                     "  "
                 };
-                m.action(format!("{mark}{}", key.label()), None, MenuCmd::Sort(key));
+                m.action(
+                    format!("{mark}{}", key.label_in(&i18n)),
+                    None,
+                    MenuCmd::Sort(key),
+                );
             }
             m.action(
                 if pane.dir.ascending() {
@@ -3176,10 +3325,17 @@ fn run_menu(app: &mut App, index: usize) {
         }
         MenuCmd::Rename => {
             let selection = app.pane().selection();
-            if selection.len() > 1 {
-                app.pane_mut().edit = Some(EditState::batch_rename(&selection));
+            let edit = if selection.len() > 1 {
+                let i18n = app.i18n().borrow();
+                Some(EditState::batch_rename_with(&selection, &i18n))
             } else if let Some((path, _)) = target {
-                app.pane_mut().edit = Some(EditState::rename(&path));
+                let i18n = app.i18n().borrow();
+                Some(EditState::rename_with(&path, &i18n))
+            } else {
+                None
+            };
+            if let Some(edit) = edit {
+                app.pane_mut().edit = Some(edit);
             }
         }
         MenuCmd::Trash => {
@@ -3231,26 +3387,25 @@ fn run_menu(app: &mut App, index: usize) {
         }
         MenuCmd::Refresh => app.reload_pane(app.active),
         MenuCmd::EmptyTrash => {
-            app.confirm_empty = Some(
-                AlertDialog::new(
-                    libluna_i18n::tr("Empty Trash"),
-                    libluna_i18n::tr("Permanently delete all items in the Trash?"),
-                )
-                .button(libluna_i18n::tr("Empty Trash"))
-                .button(libluna_i18n::tr("Cancel")),
-            );
+            let title = app.tr("Empty Trash");
+            let body = app.tr("Permanently delete all items in the Trash?");
+            let confirm = app.tr("Empty Trash");
+            let cancel = app.tr("Cancel");
+            app.confirm_empty = Some(AlertDialog::new(title, body).button(confirm).button(cancel));
         }
         MenuCmd::Unmount(i) => {
             if let Some(m) = app.mounts.get(i) {
                 places::unmount_device(&m.dev);
-                app.show_toast(libluna_i18n::tr("Unmounting…"));
+                let msg = app.tr("Unmounting…");
+                app.show_toast(msg);
                 app.last_mount_refresh = Instant::now() - Duration::from_secs(10);
             }
         }
         MenuCmd::Mount(i) => {
             if let Some(m) = app.mounts.get(i) {
                 places::mount_device(&m.dev);
-                app.show_toast(libluna_i18n::tr("Mounting…"));
+                let msg = app.tr("Mounting…");
+                app.show_toast(msg);
                 app.last_mount_refresh = Instant::now() - Duration::from_secs(10);
             }
         }
@@ -3262,6 +3417,7 @@ fn run_menu(app: &mut App, index: usize) {
                 }
             }
         }
+        MenuCmd::FormatDevice(i, fs) => app.request_format(i, fs),
         MenuCmd::Settings => app.settings_open = true,
         MenuCmd::About => app.show_about(),
         MenuCmd::Compress => {
@@ -3292,6 +3448,7 @@ fn set_sort(app: &mut App, key: SortKey) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use libluna_render::TextEngine;
 
     fn app() -> App {
         App::new(std::env::temp_dir())
@@ -3360,6 +3517,7 @@ mod tests {
                 position: rows.center(),
                 dx: 0.0,
                 dy: libluna_core::SCROLL_NOTCH_PX,
+                modifiers: Modifiers::default(),
             })],
             size,
             &theme,
@@ -3608,6 +3766,7 @@ mod tests {
             free: 0,
             size: 16_000_000_000,
             mounted: false,
+            removable: true,
         }
     }
 

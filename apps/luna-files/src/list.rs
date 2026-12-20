@@ -7,6 +7,7 @@
 
 use libluna_core::style::weight;
 use libluna_core::{Point, Rect, Theme};
+use libluna_i18n::LunaI18n;
 use libluna_widgets::{icon, IconName, PaintCtx};
 
 use crate::model::{format_mtime, human_size, DirView, Kind, SortKey};
@@ -104,6 +105,22 @@ pub fn paint(
     scroll: f64,
     theme: &Theme,
 ) {
+    let i18n = crate::i18n::new("en");
+    paint_with_i18n(ctx, rect, dir, selection, hovered, scroll, theme, &i18n);
+}
+
+/// Rysuje nagłówek + widoczne wiersze z tłumaczeniami aplikacji.
+#[allow(clippy::too_many_arguments)]
+pub fn paint_with_i18n(
+    ctx: &mut PaintCtx,
+    rect: Rect,
+    dir: &DirView,
+    selection: &[usize],
+    hovered: Option<usize>,
+    scroll: f64,
+    theme: &Theme,
+    i18n: &LunaI18n,
+) {
     let colors = theme.colors;
     let c = columns(rect, theme);
     let rows = rows_rect(rect);
@@ -125,9 +142,9 @@ pub fn paint(
     ];
     for (area, key, label, right) in labels {
         let text = if dir.sort_key() == key {
-            format!("{} {arrow}", libluna_i18n::tr(label))
+            format!("{} {arrow}", i18n.tr(label))
         } else {
-            libluna_i18n::tr(label)
+            i18n.tr(label).to_owned()
         };
         let color = if dir.sort_key() == key {
             colors.text
@@ -152,6 +169,7 @@ pub fn paint(
     // Wiersze (wirtualizacja)
     ctx.scene.push_clip(rows);
     let row_h = theme.metrics.itemview.row_h;
+    let icon_side = (theme.metrics.itemview.icon * 0.64).clamp(12.0, (row_h - 8.0).max(12.0));
     let first = ((0.0f64).max(scroll / row_h)).floor() as usize;
     let visible = (rows.height() / row_h).ceil() as usize + 2;
     let visible_indices = dir.visible();
@@ -165,7 +183,12 @@ pub fn paint(
             ctx.scene
                 .fill_rounded_rect(r, theme.radius.small, colors.shade);
         }
-        let icon_box = Rect::from_xywh(r.x() + 10.0, r.center().y - 9.0, 18.0, 18.0);
+        let icon_box = Rect::from_xywh(
+            r.x() + 10.0,
+            r.center().y - icon_side / 2.0,
+            icon_side,
+            icon_side,
+        );
         draw_kind(ctx, entry.kind, icon_box, colors.accent, colors.dim_text);
         let name_color = if entry.hidden {
             colors.dim_text
@@ -173,7 +196,7 @@ pub fn paint(
             colors.text
         };
         ctx.label_left(
-            c.name.x() + 38.0,
+            icon_box.right() + 10.0,
             r.center().y,
             &entry.name,
             theme.typography.body.size,
@@ -193,7 +216,7 @@ pub fn paint(
         ctx.label_left(
             c.kind.x() + 10.0,
             r.center().y,
-            &entry.kind.label(),
+            &entry.kind.label_in(i18n),
             theme.typography.caption.size,
             weight::NORMAL,
             colors.dim_text,

@@ -1,45 +1,136 @@
 //! Stan i akcje aplikacji Luna Welcome.
 //!
-//! Powitanie nie wykonuje żadnych operacji systemowych poza uruchomieniem
-//! wybranej aplikacji. Na obrazie live główną akcją jest przekierowanie do
-//! `luna-installer`; na zainstalowanym systemie zostają skróty do Sklepu,
-//! Ustawień i dokumentacji.
+//! Powitanie nie wykonuje operacji systemowych poza uruchomieniem wybranej
+//! aplikacji przeglądarki/dokumentacji. Pierwsze kroki są **weryfikowane** na
+//! podstawie realnego stanu systemu (patrz [`crate::steps`]).
 
+use std::cell::RefCell;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use libluna_core::Point;
-use libluna_widgets::{CheckButton, FocusModel, ScrollArea};
+use libluna_i18n::LunaI18n;
+use libluna_widgets::{CheckButton, FocusModel, IconName, ScrollArea};
 
 use crate::live::LiveEnvironment;
-use crate::news::{self, Notes};
+use crate::news::{self, NewsSource, Notes};
+use crate::os_info::{self, SystemInfo};
 use crate::settings::WelcomeSettings;
+use crate::steps::{self, Capabilities, StepState};
+
+/// Strona w panelu bocznym.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Page {
+    Home,
+    FirstSteps,
+    Updates,
+    Apps,
+    Customize,
+    Help,
+    About,
+}
+
+impl Page {
+    pub const ALL: [Page; 7] = [
+        Page::Home,
+        Page::FirstSteps,
+        Page::Updates,
+        Page::Apps,
+        Page::Customize,
+        Page::Help,
+        Page::About,
+    ];
+
+    pub fn title_key(self) -> &'static str {
+        match self {
+            Self::Home => "Home page",
+            Self::FirstSteps => "First steps",
+            Self::Updates => "Updates",
+            Self::Apps => "Apps and capabilities",
+            Self::Customize => "Customize system",
+            Self::Help => "Help and documentation",
+            Self::About => "About Luna",
+        }
+    }
+
+    pub fn title(self, app: &App) -> String {
+        app.tr(self.title_key())
+    }
+
+    pub fn icon(self) -> IconName {
+        match self {
+            Self::Home => IconName::Home,
+            Self::FirstSteps => IconName::Star,
+            Self::Updates => IconName::Refresh,
+            Self::Apps => IconName::Grid,
+            Self::Customize => IconName::Sliders,
+            Self::Help => IconName::Info,
+            Self::About => IconName::Moon,
+        }
+    }
+}
 
 /// Akcja dostępna z poziomu powitania.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
     Install,
     Store,
+    StoreUpdates,
     Settings,
+    SettingsPage(&'static str),
+    Files,
+    Editor,
+    Terminal,
+    Media,
+    Clock,
+    Calculator,
     Docs,
-    /// Otwiera w Ustawieniach stronę „Pomoc i zgłaszanie problemów”.
+    Support,
+    Community,
+    Develop,
     Diagnostics,
+    OpenPage(Page),
+    RefreshSteps,
+    RefreshNews,
+    SetNewsSource(NewsSource),
+    ToggleAutostart,
     Close,
 }
 
 impl Action {
-    pub fn label(self) -> String {
+    pub fn label(self, app: &App) -> String {
         match self {
             Self::Install => {
-                let system = libluna_core::os_name();
-                libluna_i18n::tr_args("Install {system}", &[("system", &system)])
+                let system = libluna_services::os::name();
+                app.tr_args("Install {system}", &[("system", &system)])
             }
-            Self::Store => libluna_i18n::tr("Open the Store"),
-            Self::Settings => libluna_i18n::tr("Open Settings"),
-            Self::Docs => libluna_i18n::tr("Read the documentation"),
-            Self::Diagnostics => libluna_i18n::tr("Review in Settings"),
-            Self::Close => libluna_i18n::tr("Close"),
+            Self::Store => app.tr("Open the Store"),
+            Self::StoreUpdates => app.tr("Open Updates"),
+            Self::Settings => app.tr("Open Settings"),
+            Self::SettingsPage(_) => app.tr("Open Settings"),
+            Self::Files => app.tr("Files"),
+            Self::Editor => app.tr("Editor"),
+            Self::Terminal => app.tr("Terminal"),
+            Self::Media => app.tr("Media"),
+            Self::Clock => app.tr("Time"),
+            Self::Calculator => app.tr("Calculator"),
+            Self::Docs => app.tr("Read the documentation"),
+            Self::Support => app.tr("Support the project"),
+            Self::Community => app.tr("Join the community"),
+            Self::Develop => app.tr("Develop Luna"),
+            Self::Diagnostics => app.tr("Review in Settings"),
+            Self::OpenPage(page) => page.title(app),
+            Self::RefreshSteps => app.tr("Check again"),
+            Self::RefreshNews => app.tr("Refresh news"),
+            Self::SetNewsSource(source) => match source {
+                NewsSource::Auto => app.tr("Automatic source"),
+                NewsSource::File => app.tr("Local file"),
+                NewsSource::Network => app.tr("Network"),
+            },
+            Self::ToggleAutostart => app.tr("Don't show again at login"),
+            Self::Close => app.tr("Close"),
         }
     }
 }
@@ -55,38 +146,74 @@ pub struct Pending {
 
 /// Stan aplikacji.
 pub struct App {
+    /// Instancja tłumaczeń należąca do aplikacji (nie do biblioteki).
+    i18n: Rc<RefCell<LunaI18n>>,
     pub live: LiveEnvironment,
     pub notes: Notes,
+    pub system: SystemInfo,
     pub version: String,
+    pub page: Page,
     pub scroll: ScrollArea,
     /// Fokus klawiatury (`Tab`) — akcje ekranu, na końcu checkbox w stopce.
     pub focus: FocusModel,
     pub pointer: Option<Point>,
-    pub hover: Option<Action>,
+    /// Indeks akcji pod kursorem w bieżącym układzie (`Layout::actions`).
+    pub hover: Option<usize>,
+    pub hover_page: Option<Page>,
     pub pending: Pending,
     pub error: Option<String>,
-    /// Checkbox w stopce: „Nie uruchamiaj ponownie po zalogowaniu”.
+    /// Checkbox „Nie uruchamiaj ponownie po zalogowaniu” (strona O Lunie).
     pub dont_show_again: CheckButton,
-    /// Czy kursor jest nad checkboxem (podgląd przy najechaniu).
     pub dont_show_again_hovered: bool,
-    /// Dokąd prowadzi „Read the documentation” (os-info → domyślny adres Luny).
+    /// Dokąd prowadzi „Dokumentacja” (os-info → domyślny adres Luny).
     pub docs: String,
-    settings: WelcomeSettings,
+    pub support_url: String,
+    pub community_url: String,
+    pub develop_url: String,
+    pub settings: WelcomeSettings,
+    pub steps: StepState,
+    pub capabilities: Capabilities,
     error_until: Option<Instant>,
     started: Instant,
 }
 
 impl App {
     pub fn new() -> Self {
+        Self::new_with_i18n(Rc::new(RefCell::new(crate::i18n::new("en"))))
+    }
+
+    /// Aplikacja z instancją i18n przekazaną przez aplikację.
+    pub fn new_with_i18n(i18n: Rc<RefCell<LunaI18n>>) -> Self {
+        let settings = WelcomeSettings::load();
         let live = LiveEnvironment::detect();
-        let notes = news::load();
-        let version = news::system_version(&notes);
-        Self::with_settings(live, notes, version, WelcomeSettings::load())
+        let source = std::env::var("LUNA_WELCOME_NEWS_SOURCE")
+            .ok()
+            .and_then(|value| NewsSource::from_name(&value))
+            .unwrap_or(settings.news_source);
+        let language = i18n.borrow().language_code().to_owned();
+        let notes = news::load_with(source, &language);
+        let system = os_info::system_info();
+        let version = if system.short_version().is_empty() {
+            news::system_version(&notes)
+        } else {
+            system.short_version()
+        };
+        Self::with_settings_and_i18n(live, notes, version, settings, i18n)
     }
 
     /// Wariant bez czytania konfiguracji użytkownika (podgląd/testy).
     pub fn with_environment(live: LiveEnvironment, notes: Notes, version: String) -> Self {
         Self::with_settings(live, notes, version, WelcomeSettings::default())
+    }
+
+    /// Wariant headless z jawną instancją i18n (podglądy, testy).
+    pub fn with_environment_and_i18n(
+        live: LiveEnvironment,
+        notes: Notes,
+        version: String,
+        i18n: Rc<RefCell<LunaI18n>>,
+    ) -> Self {
+        Self::with_settings_and_i18n(live, notes, version, WelcomeSettings::default(), i18n)
     }
 
     pub fn with_settings(
@@ -95,28 +222,99 @@ impl App {
         version: String,
         settings: WelcomeSettings,
     ) -> Self {
-        let mut dont_show_again = CheckButton::new(libluna_i18n::tr("Don't show again at login"));
-        dont_show_again.set_checked(!settings.autostart);
-        Self {
+        Self::with_settings_and_i18n(
             live,
             notes,
             version,
+            settings,
+            Rc::new(RefCell::new(crate::i18n::new("en"))),
+        )
+    }
+
+    pub fn with_settings_and_i18n(
+        live: LiveEnvironment,
+        notes: Notes,
+        version: String,
+        settings: WelcomeSettings,
+        i18n: Rc<RefCell<LunaI18n>>,
+    ) -> Self {
+        let dont_show_label = i18n.borrow().tr("Don't show again at login").to_owned();
+        let mut dont_show_again = CheckButton::new(dont_show_label);
+        dont_show_again.set_checked(!settings.autostart);
+        let docs = os_info::documentation_target();
+        let support_url = os_info::support_url().unwrap_or_else(|| docs.clone());
+        let community_url = os_info::community_url().unwrap_or_else(|| docs.clone());
+        let develop_url = os_info::develop_url().unwrap_or_else(|| docs.clone());
+        let system = os_info::system_info();
+        let steps_state = steps::verify(settings.explored);
+        let capabilities = steps::detect_capabilities();
+        Self {
+            i18n,
+            live,
+            notes,
+            system,
+            version,
+            page: Page::Home,
             scroll: ScrollArea::new(),
             focus: FocusModel::new(),
             pointer: None,
             hover: None,
+            hover_page: None,
             pending: Pending::default(),
             error: None,
             dont_show_again,
             dont_show_again_hovered: false,
-            docs: crate::os_info::documentation_target(),
+            docs,
+            support_url,
+            community_url,
+            develop_url,
             settings,
+            steps: steps_state,
+            capabilities,
             error_until: None,
             started: Instant::now(),
         }
     }
 
-    /// Przełącza checkbox „nie uruchamiaj ponownie” (klik w stopce).
+    /// Tłumaczy klucz w instancji i18n tej aplikacji.
+    pub fn tr(&self, key: &str) -> String {
+        self.i18n.borrow().tr(key).to_owned()
+    }
+
+    /// Tłumaczy klucz z podstawieniem `{argumentów}`.
+    pub fn tr_args(&self, key: &str, args: &[(&str, &str)]) -> String {
+        self.i18n.borrow().tr_args(key, args)
+    }
+
+    /// Kod języka wybranego w instancji aplikacji.
+    pub fn language_code(&self) -> String {
+        self.i18n.borrow().language_code().to_owned()
+    }
+
+    /// Przełącza stronę panelu bocznego.
+    pub fn go_to_page(&mut self, page: Page) {
+        if self.page == page {
+            return;
+        }
+        self.page = page;
+        self.scroll = ScrollArea::new();
+        self.focus.clear();
+        self.hover = None;
+        if page == Page::Apps && !self.settings.explored {
+            self.settings.explored = true;
+            self.settings.autostart = !self.dont_show_again.checked();
+            let _ = self.settings.save();
+            self.steps.explore_done = true;
+        }
+    }
+
+    /// Ponownie sprawdza pierwsze kroki i możliwości środowiska.
+    pub fn refresh_steps(&mut self) {
+        self.steps = steps::verify(self.settings.explored);
+        self.capabilities = steps::detect_capabilities();
+    }
+
+    /// Przełącza checkbox „nie uruchamiaj ponownie” (klik w stronie O Lunie).
     pub fn toggle_dont_show_again(&mut self) {
         let checked = !self.dont_show_again.checked();
         self.dont_show_again.set_checked(checked);
@@ -137,10 +335,43 @@ impl App {
 
     /// Wykonuje akcję; błąd trafia do paska komunikatu, nie zamyka aplikacji.
     pub fn launch(&mut self, action: Action) {
-        if action == Action::Close {
-            self.pending.close = true;
-            return;
+        match action {
+            Action::Close => {
+                self.pending.close = true;
+                return;
+            }
+            Action::OpenPage(page) => {
+                self.go_to_page(page);
+                return;
+            }
+            Action::ToggleAutostart => {
+                self.toggle_dont_show_again();
+                return;
+            }
+            Action::RefreshSteps => {
+                self.refresh_steps();
+                return;
+            }
+            Action::RefreshNews => {
+                let source = std::env::var("LUNA_WELCOME_NEWS_SOURCE")
+                    .ok()
+                    .and_then(|value| NewsSource::from_name(&value))
+                    .unwrap_or(self.settings.news_source);
+                let language = self.language_code();
+                self.notes = news::load_with(source, &language);
+                self.refresh_steps();
+                return;
+            }
+            Action::SetNewsSource(source) => {
+                self.settings.news_source = source;
+                let _ = self.settings.save();
+                let language = self.language_code();
+                self.notes = news::load_with(source, &language);
+                return;
+            }
+            _ => {}
         }
+
         let result = match action {
             Action::Install => self.spawn(
                 std::env::var_os("LUNA_INSTALLER")
@@ -150,13 +381,32 @@ impl App {
                     .unwrap_or_else(|| std::path::Path::new("luna-installer")),
             ),
             Action::Store => self.spawn(std::path::Path::new("luna-store")),
+            Action::StoreUpdates => {
+                self.spawn_with(std::path::Path::new("luna-store"), &["--updates"])
+            }
             Action::Settings => self.spawn(std::path::Path::new("luna-settings")),
-            Action::Docs => open_uri(&self.docs),
-            Action::Diagnostics => self.spawn_with(
-                std::path::Path::new("luna-settings"),
-                &["--page", "support"],
-            ),
-            Action::Close => Ok(()),
+            Action::SettingsPage(slug) => {
+                self.spawn_with(std::path::Path::new("luna-settings"), &["--page", slug])
+            }
+            Action::Files => self.spawn(std::path::Path::new("luna-files")),
+            Action::Editor => self.spawn(std::path::Path::new("luna-editor")),
+            Action::Terminal => self.spawn(std::path::Path::new("luna-terminal")),
+            Action::Media => self.spawn(std::path::Path::new("luna-media")),
+            Action::Clock => self.spawn(std::path::Path::new("luna-clock")),
+            Action::Calculator => self.spawn(std::path::Path::new("luna-calculator")),
+            Action::Docs => self.open_uri(&self.docs),
+            Action::Support => self.open_uri(&self.support_url),
+            Action::Community => self.open_uri(&self.community_url),
+            Action::Develop => self.open_uri(&self.develop_url),
+            Action::Diagnostics => {
+                self.spawn_with(std::path::Path::new("luna-settings"), &["--page", "system"])
+            }
+            Action::OpenPage(_)
+            | Action::RefreshSteps
+            | Action::RefreshNews
+            | Action::SetNewsSource(_)
+            | Action::ToggleAutostart
+            | Action::Close => Ok(()),
         };
         if let Err(error) = result {
             self.show_error(error);
@@ -180,7 +430,7 @@ impl App {
             .stdout(Stdio::null())
             .stderr(Stdio::null());
         command.spawn().map(|_| ()).map_err(|err| {
-            libluna_i18n::tr_args(
+            self.tr_args(
                 "Could not start {program}: {error}",
                 &[
                     ("program", &program.display().to_string()),
@@ -188,6 +438,22 @@ impl App {
                 ],
             )
         })
+    }
+
+    fn open_uri(&self, uri: &str) -> Result<(), String> {
+        Command::new("xdg-open")
+            .arg(uri)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map(|_| ())
+            .map_err(|err| {
+                self.tr_args(
+                    "Could not open {uri}: {error}",
+                    &[("uri", uri), ("error", &err.to_string())],
+                )
+            })
     }
 
     /// Aktualizuje licznik czasu (wygaszanie komunikatu błędu).
@@ -236,22 +502,6 @@ impl Default for App {
     }
 }
 
-fn open_uri(uri: &str) -> Result<(), String> {
-    Command::new("xdg-open")
-        .arg(uri)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .map(|_| ())
-        .map_err(|err| {
-            libluna_i18n::tr_args(
-                "Could not open {uri}: {error}",
-                &[("uri", uri), ("error", &err.to_string())],
-            )
-        })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -297,7 +547,10 @@ mod tests {
             },
             notes,
             "0.0.8".to_owned(),
-            WelcomeSettings { autostart: false },
+            WelcomeSettings {
+                autostart: false,
+                ..WelcomeSettings::default()
+            },
         );
         assert!(app.dont_show_again.checked());
     }
@@ -305,5 +558,17 @@ mod tests {
     #[test]
     fn autostart_enabled_leaves_the_box_unchecked() {
         assert!(!app(false).dont_show_again.checked());
+    }
+
+    #[test]
+    fn visiting_apps_page_marks_explore_step_done() {
+        let mut app = app(false);
+        app.settings.explored = false;
+        app.refresh_steps();
+        assert!(!app.steps.explore_done);
+        app.page = Page::Home;
+        app.go_to_page(Page::Apps);
+        assert!(app.settings.explored);
+        assert!(app.steps.explore_done);
     }
 }

@@ -1,20 +1,20 @@
-//! `Calendar` — kalendarz miesięczny (GTK4): siatka tygodni + wybór dnia.
+//! `Calendar` — monthly calendar (GTK4): week grid + day selection.
 //!
-//! Widget immediate: trzyma rok, miesiąc i wybrany dzień, liczy geometrię dni i obsługuje
-//! trafienia. Nazwy dni tygodnia i tytuł miesiąca pochodzą z aplikacji (i18n), bo widgety
-//! libLuny nie zależą od warstwy językowej.
+//! Immediate widget: holds the year, month and selected day, computes day geometry and handles
+//! hit tests. Weekday names and the month title come from the application (i18n), because libLuna
+//! widgets do not depend on the language layer.
 
 use libluna_core::style::weight;
 use libluna_core::{Point, Rect, Theme};
 
 use crate::ctx::PaintCtx;
 
-/// Kolumny tygodnia.
+/// Week columns.
 const COLS: usize = 7;
-/// Stała liczba wierszy dni (miesiąc zajmuje do 6 tygodni) — stabilny układ.
+/// Fixed number of day rows (a month spans up to 6 weeks) — stable layout.
 const ROWS: usize = 6;
 
-/// Kalendarz miesięczny.
+/// Monthly calendar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Calendar {
     year: i32,
@@ -23,7 +23,7 @@ pub struct Calendar {
 }
 
 impl Calendar {
-    /// Kalendarz na dany miesiąc (`month` 1..=12), z wybranym dniem 1.
+    /// Calendar for the given month (`month` 1..=12), with day 1 selected.
     pub fn new(year: i32, month: u32) -> Self {
         Self {
             year,
@@ -44,23 +44,23 @@ impl Calendar {
         self.selected
     }
 
-    /// Wybiera dzień (przycięty do zakresu miesiąca).
+    /// Selects a day (clamped to the month range).
     pub fn set_selected(&mut self, day: u32) {
         self.selected = day.clamp(1, self.days_in_month());
     }
 
-    /// Liczba dni w bieżącym miesiącu.
+    /// Number of days in the current month.
     pub fn days_in_month(&self) -> u32 {
         days_in_month(self.year, self.month)
     }
 
-    /// Dzień tygodnia pierwszego dnia miesiąca (`0` = poniedziałek … `6` = niedziela).
+    /// Weekday of the first day of the month (`0` = Monday … `6` = Sunday).
     pub fn first_weekday(&self) -> u32 {
         let w = days_from_civil(self.year, self.month, 1);
         ((w + 4).rem_euclid(7) as u32 + 6) % 7
     }
 
-    /// Przechodzi do poprzedniego miesiąca.
+    /// Moves to the previous month.
     pub fn prev_month(&mut self) {
         if self.month == 1 {
             self.month = 12;
@@ -71,7 +71,7 @@ impl Calendar {
         self.set_selected(self.selected);
     }
 
-    /// Przechodzi do następnego miesiąca.
+    /// Moves to the next month.
     pub fn next_month(&mut self) {
         if self.month == 12 {
             self.month = 1;
@@ -100,7 +100,7 @@ impl Calendar {
         )
     }
 
-    /// Prostokąt komórki `(row, col)` w siatce dni.
+    /// Rect of cell `(row, col)` in the day grid.
     pub fn cell_rect(&self, rect: Rect, theme: &Theme, row: usize, col: usize) -> Rect {
         let g = self.grid_rect(rect, theme);
         let cw = g.width() / COLS as f64;
@@ -108,7 +108,7 @@ impl Calendar {
         Rect::from_xywh(g.x() + col as f64 * cw, g.y() + row as f64 * ch, cw, ch)
     }
 
-    /// Prostokąt dnia miesiąca.
+    /// Rect of the day of the month.
     pub fn day_rect(&self, rect: Rect, theme: &Theme, day: u32) -> Rect {
         let idx = self.first_weekday() + day - 1;
         let row = (idx / COLS as u32) as usize;
@@ -116,12 +116,12 @@ impl Calendar {
         self.cell_rect(rect, theme, row.min(ROWS - 1), col)
     }
 
-    /// Dzień pod punktem `p` (lub `None`).
+    /// Day under point `p` (or `None`).
     pub fn day_at(&self, rect: Rect, theme: &Theme, p: Point) -> Option<u32> {
         (1..=self.days_in_month()).find(|d| self.day_rect(rect, theme, *d).contains(p))
     }
 
-    /// Rysuje kalendarz: tytuł, nagłówek dni tygodnia (`weekdays` = 7 napisów) i dni.
+    /// Draws the calendar: title, weekday header (`weekdays` = 7 strings) and days.
     pub fn paint(&self, ctx: &mut PaintCtx, rect: Rect, title: &str, weekdays: &[String]) {
         let theme = *ctx.theme;
         let body = theme.typography.body.size;
@@ -196,7 +196,7 @@ fn days_in_month(year: i32, month: u32) -> u32 {
     }
 }
 
-/// Liczba dni od 1970-01-01 (algorytm Howarda Hinnanta). 1970-01-01 = 0 (czwartek).
+/// Number of days since 1970-01-01 (Howard Hinnant's algorithm). 1970-01-01 = 0 (Thursday).
 fn days_from_civil(y: i32, m: u32, d: u32) -> i64 {
     let y = if m <= 2 { y - 1 } else { y } as i64;
     let m = m as i64;

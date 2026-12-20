@@ -1,0 +1,71 @@
+# Receptura PaganOS (pagbuild) — natywny backend portali XDG Luny.
+# Target w repo receptur: de/xdg-desktop-portal-luna/PAGBUILD.yaml
+#
+# Buduje się z tego samego tarballa co libLuna/Selene (`luna-${pkgver}.tar.gz`),
+# ale z własnego workspace'u `apps/xdg-desktop-portal-luna/`.
+#
+# Backend obsługuje:
+#   * org.freedesktop.impl.portal.FileChooser — okno wyboru pliku na libLunie,
+#   * org.freedesktop.impl.portal.Settings     — motyw i kolor akcentu.
+#
+# Nie linkuje GTK ani żadnego komponentu GNOME. `xdg-desktop-portal` wybiera go
+# przez `luna-portals.conf` (dla pozostałych interfejsów zostaje fallback `gtk`).
+
+pkgname: xdg-desktop-portal-luna
+pkgver: '0.1.0'
+pkgrel: '1'
+pkgdesc: 'Natywny backend xdg-desktop-portal dla Luny: wybór plików i ustawienia wyglądu bez GTK/GNOME'
+url: 'https://git.paganlinux.eu/luna.git'
+arch: x86_64
+license:
+- GPL-3.0-or-later
+depends:
+- xdg-desktop-portal
+# Toolkit linkuje libxkbcommon dynamicznie i ładuje DejaVu Sans przez fontconfig.
+- libxkbcommon
+- dejavu-ttf
+makedepends:
+- rustc
+source:
+- luna-${pkgver}.tar.gz
+sha256sums:
+- __TARBALL_SHA256__
+build: |
+  cd luna-${pkgver}
+
+  ( cd apps/xdg-desktop-portal-luna && cargo build --release --locked )
+
+  install -Dm755 apps/xdg-desktop-portal-luna/target/release/xdg-desktop-portal-luna \
+      "${PKGDIR}/usr/libexec/xdg-desktop-portal-luna"
+
+  # Rejestracja backendu i wybór w sesji Luny.
+  install -Dm644 de/portal/luna.portal \
+      "${PKGDIR}/usr/share/xdg-desktop-portal/portals/luna.portal"
+  install -Dm644 de/session/luna-portals.conf \
+      "${PKGDIR}/usr/share/xdg-desktop-portal/luna-portals.conf"
+
+  # Aktywacja przez D-Bus + jednostka `systemd --user`.
+  install -d "${PKGDIR}/usr/share/dbus-1/services" "${PKGDIR}/usr/lib/systemd/user"
+  printf '%s\n' \
+      '[D-BUS Service]' \
+      'Name=org.freedesktop.impl.portal.desktop.luna' \
+      'Exec=/usr/libexec/xdg-desktop-portal-luna' \
+      >"${PKGDIR}/usr/share/dbus-1/services/org.freedesktop.impl.portal.desktop.luna.service"
+  printf '%s\n' \
+      '[Unit]' \
+      'Description=Luna portal backend (FileChooser, Settings)' \
+      'PartOf=graphical-session.target' \
+      'After=graphical-session.target' \
+      '' \
+      '[Service]' \
+      'Type=dbus' \
+      'BusName=org.freedesktop.impl.portal.desktop.luna' \
+      'ExecStart=/usr/libexec/xdg-desktop-portal-luna' \
+      '' \
+      '[Install]' \
+      'WantedBy=graphical-session.target' \
+      >"${PKGDIR}/usr/lib/systemd/user/xdg-desktop-portal-luna.service"
+
+  install -Dm644 LICENSE "${PKGDIR}/usr/share/licenses/${pkgname}/LICENSE"
+package: |
+  true

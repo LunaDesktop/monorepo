@@ -19,8 +19,10 @@ Podświetlanie składni rysuje `CodeView` z `libluna-widgets`, a zakładki —
 - `Ctrl+F` (znajdź), `Ctrl+G` (idź do linii), `Ctrl+O`/`Ctrl+S`/`Ctrl+Shift+S`,
 - `Ctrl+W` zamyka kartę, `Ctrl+Tab` przełącza zakładki,
 - ustawienia programu (`Ctrl+,`): szerokość tabulatora, auto-wcięcie, pliki
-  ukryte, foldery budowania i panel projektu przy starcie — zapis w
+  ukryte, foldery budowania, panel projektu przy starcie i autozapis — zapis w
   `~/.config/luna/editor.conf`,
+- menu kontekstowe (PPM) w obszarze tekstu i na zakładce pliku (schowek,
+  zaznaczanie, cofnij/ponów, kopiowanie ścieżki/nazwy, zamknięcie karty),
 - zachowanie LF/CRLF i BOM, atomowy zapis, ochrona przed plikami binarnymi
   i zbyt dużymi,
 - dialogi i powiadomienia bez zależności od GTK,

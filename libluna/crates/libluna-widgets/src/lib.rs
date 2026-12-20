@@ -1,73 +1,74 @@
 //! # libluna-widgets
 //!
-//! Zestaw widgetów libLuny w modelu **immediate**: widget to zwykła struktura ze stanem,
-//! a aplikacja woła dla niego `paint` (rysunek) i `*_at`/`click_at` (trafianie i zmiana
-//! stanu). Dzięki temu widgety są łatwe do testowania (hit-test bez okna) i tanie.
+//! A set of libLuna widgets in the **immediate** model: a widget is an ordinary struct with state,
+//! and the application calls `paint` (drawing) and `*_at`/`click_at` (hit-testing and state
+//! changes) for it. This makes widgets easy to test (hit-test without a window) and cheap.
 //!
-//! Docelowo (M2) powstanie nad tym retencyjne drzewo z `measure`/`allocate`; te widgety
-//! staną się jego liśćmi, ale kontrakt (`paint`/`hit`) zostaje.
+//! Eventually (M2) a retained tree with `measure`/`allocate` will be built on top of this; these widgets
+//! will become its leaves, but the contract (`paint`/`hit`) remains.
 //!
-//! Widgety:
-//! - [`ViewSwitcher`] — segmentowy przełącznik (`Lista | Siatka`, `Jasny | Ciemny | Auto`).
-//! - [`NavList`] — menu nawigacji (sekcje + pozycje).
-//! - [`Menu`] — popover z pozycjami, separatorami i skrótami (menu `☰`).
-//! - [`Button`] — przycisk z etykietą i wariantami.
-//! - [`Switch`] — przełącznik wł./wył.
-//! - [`Slider`] — suwak 0..1.
-//! - [`DropDown`] — lista rozwijana (rozwinięcie przez [`Menu`]).
-//! - [`HeaderBar`] — pasek tytułu okna (CSD) z kontrolkami okna i obszarem na treść.
-//! - [`TabBar`] / [`TabView`] — pasek zakładek i model stron (dodawanie, zamykanie, wybór).
-//! - [`BottomSheet`] — dolny panel (modalny) z „grabberem” i zamykaniem.
-//! - [`Pager`] — karuzela stron (przewijanie w poziomie + kropki-wskaźniki).
-//! - [`PathBar`] — pasek ścieżki (okruszki) z separatorami i zwijaniem w wielokropek.
-//! - [`Entry`] — pole tekstowe (kursor, edycja, opcjonalna ikona i czyszczenie).
-//! - [`SearchEntry`] — pole tekstowe wyszukiwania (lupka, kursor, czyszczenie).
-//! - [`ItemView`] — widok elementów (pliki/katalogi) w siatce lub liście.
-//! - [`ScrollView`] — przewijanie pionowe (rolka + „kciuk”).
-//! - [`Stepper`] — krokowiec (`−` wartość `+`).
-//! - [`CheckButton`] — pole wyboru (checkbox) z etykietą.
-//! - [`RadioGroup`] — lista opcji z pojedynczym wyborem.
-//! - [`Card`] — karta z nagłówkiem i obszarem treści.
-//! - [`ActionRow`] — wiersz ustawień (tytuł/podtytuł + obszar na kontrolkę).
-//! - [`Toast`] — krótkie powiadomienie (nakładka) z opcjonalną akcją.
-//! - [`StatusPage`] — ekran stanu (pusty/powitalny): ikona, tytuł, opis, akcja.
-//! - [`Spinner`] — wskaźnik zajętości (obracający się łuk).
-//! - [`Tooltip`] — dymek podpowiedzi nad elementem.
-//! - [`Banner`] — pasek komunikatu (info/ostrzeżenie/błąd) z akcjami.
-//! - [`Avatar`] — okrągły awatar z inicjałami.
-//! - [`ShortcutLabel`] — skrót klawiszowy jako klawisze (`Ctrl` `+` `N`).
-//! - [`ToggleGroup`] — grupa przełączników (wielokrotny wybór).
-//! - [`SplitButton`] — przycisk dzielony (akcja + strzałka).
-//! - [`Bin`] — kontener jednego dziecka (wcięcie + wyrównanie).
-//! - [`Row`] — wiersz listy (switch/combo/expander/entry/spin…) — rodzina „boxed list”.
-//! - [`PreferencesGroup`] / [`PreferencesPage`] — grupa i strona ustawień.
-//! - [`Dialog`] (+ [`AlertDialog`], [`AboutDialog`], [`ShortcutsDialog`], [`PreferencesDialog`]) — okna modalne.
-//! - [`NavigationView`] / [`NavigationSplitView`] / [`OverlaySplitView`] / [`Sidebar`] — nawigacja.
+//! Widgets:
+//! - [`ViewSwitcher`] — segmented switcher (`Lista | Siatka`, `Jasny | Ciemny | Auto`).
+//! - [`NavList`] — navigation menu (sections + items).
+//! - [`Menu`] — popover with items, separators and shortcuts (the `☰` menu).
+//! - [`Button`] — button with label and variants.
+//! - [`Switch`] — on/off switch.
+//! - [`Slider`] — 0..1 slider.
+//! - [`DropDown`] — drop-down list (expanded via [`Menu`]).
+//! - [`HeaderBar`] — window title bar (CSD) with window controls and a content area.
+//! - [`TabBar`] / [`TabView`] — tab bar and page model (add, close, select).
+//! - [`BottomSheet`] — bottom (modal) panel with a “grabber” and close.
+//! - [`Pager`] — page carousel (horizontal scrolling + dot indicators).
+//! - [`PathBar`] — path bar (breadcrumbs) with separators and ellipsis collapsing.
+//! - [`Entry`] — text field (cursor, editing, optional icon and clear).
+//! - [`SearchEntry`] — search text field (magnifier, cursor, clear).
+//! - [`ItemView`] — item view (files/directories) in a grid or list.
+//! - [`ScrollView`] — vertical scrolling (bar + “thumb”).
+//! - [`Stepper`] — stepper (`−` value `+`).
+//! - [`CheckButton`] — checkbox with label.
+//! - [`RadioGroup`] — list of options with single selection.
+//! - [`Card`] — card with header and content area.
+//! - [`ActionRow`] — settings row (title/subtitle + area for a control).
+//! - [`Toast`] — short notification (overlay) with optional action.
+//! - [`StatusPage`] — status screen (empty/welcome): icon, title, description, action.
+//! - [`Spinner`] — busy indicator (rotating arc).
+//! - [`Tooltip`] — tooltip bubble above an element.
+//! - [`Banner`] — message bar (info/warning/error) with actions.
+//! - [`Avatar`] — circular avatar with initials.
+//! - [`Badge`] — small status pill (tone + optional dot).
+//! - [`ShortcutLabel`] — keyboard shortcut as keys (`Ctrl` `+` `N`).
+//! - [`ToggleGroup`] — group of toggles (multiple selection).
+//! - [`SplitButton`] — split button (action + arrow).
+//! - [`Bin`] — single-child container (padding + alignment).
+//! - [`Row`] — list row (switch/combo/expander/entry/spin…) — the “boxed list” family.
+//! - [`PreferencesGroup`] / [`PreferencesPage`] — settings group and page.
+//! - [`Dialog`] (+ [`AlertDialog`], [`AboutDialog`], [`ShortcutsDialog`], [`PreferencesDialog`]) — modal windows.
+//! - [`NavigationView`] / [`NavigationSplitView`] / [`OverlaySplitView`] / [`Sidebar`] — navigation.
 //! - [`Label`], [`Separator`], [`ProgressBar`], [`LevelBar`], [`Frame`], [`Revealer`], [`Overlay`],
-//!   [`AspectFrame`] — widgety prezentacji (GTK4 Display).
-//! - [`ToggleButton`], [`LinkButton`], [`ColorButton`] — pozostałe przyciski (GTK4).
-//! - [`PasswordEntry`], [`EditableLabel`] — pola specjalne (GTK4).
+//!   [`AspectFrame`] — presentation widgets (GTK4 Display).
+//! - [`ToggleButton`], [`LinkButton`], [`ColorButton`] — other buttons (GTK4).
+//! - [`PasswordEntry`], [`EditableLabel`] — special fields (GTK4).
 //! - [`CenterBox`], [`Grid`], [`Fixed`], [`Paned`], [`Stack`], [`ActionBar`], [`PopoverMenuBar`] —
-//!   kontenery GTK4 (`Box` = stos drzewa układu: [`Node::hbox`]/[`Node::vbox`]).
-//! - [`MenuButton`], [`SearchBar`], [`Expander`], [`Statusbar`], [`Calendar`] — kolejne widgety GTK4.
-//! - [`Image`], [`TextView`] — obrazek (ikony wektorowe) i pole wielolinijkowe (GTK4).
-//! - [`CodeView`] — edytor kodu: kolorowane spany, gutter z numerami linii,
-//!   bieżąca linia, przewijanie w obu osiach i trafianie kursorem w tekst.
-//! - [`Popover`], [`ColumnView`], [`Assistant`] — generyczny popover, tabela i kreator kroków (GTK4).
-//! - [`Scrollbar`]/[`Adjustment`], [`ColorChooser`] — przewijanie (obie osie) i paleta kolorów.
-//! - Animacje (`libluna-core::motion`): `Easing`/`lerp`/`Animation`; użyte w [`Revealer`],
-//!   [`Toast`] i przejściach [`Stack`] ([`StackTransition`]).
-//! - [`FlowBox`], [`SpinButton`], [`EmojiChooser`], [`NavigationRail`] — kolejne widgety libLuny.
-//! - [`FocusModel`] — nawigacja klawiaturą (`Tab`/`Shift+Tab`) i pierścień fokusu
+//!   GTK4 containers (`Box` = layout tree stack: [`Node::hbox`]/[`Node::vbox`]).
+//! - [`MenuButton`], [`SearchBar`], [`Expander`], [`Statusbar`], [`Calendar`] — more GTK4 widgets.
+//! - [`Image`], [`TextView`] — image (vector icons) and multiline field (GTK4).
+//! - [`CodeView`] — code editor: colored spans, gutter with line numbers,
+//!   current line, scrolling in both axes and cursor hit-testing in text.
+//! - [`Popover`], [`ColumnView`], [`Assistant`] — generic popover, table and step wizard (GTK4).
+//! - [`Scrollbar`]/[`Adjustment`], [`ColorChooser`] — scrolling (both axes) and color palette.
+//! - Animations (`libluna-core::motion`): `Easing`/`lerp`/`Animation`; used in [`Revealer`],
+//!   [`Toast`] and [`Stack`] transitions ([`StackTransition`]).
+//! - [`FlowBox`], [`SpinButton`], [`EmojiChooser`], [`NavigationRail`] — more libLuna widgets.
+//! - [`FocusModel`] — keyboard navigation (`Tab`/`Shift+Tab`) and focus ring
 //!   ([`paint_focus_ring`]).
-//! - [`Hover`] — śledzenie kursora i spójne podświetlanie elementów (panel, launcher, listy).
-//! - [`Viewport`], [`WindowHandle`] — pomocniki okna/obszaru (GTK4).
-//! - Aliasy w duchu GTK4: [`Carousel`] = [`Pager`], [`ScrolledWindow`] = [`ScrollView`],
+//! - [`Hover`] — cursor tracking and consistent highlighting of elements (panel, launcher, lists).
+//! - [`Viewport`], [`WindowHandle`] — window/area helpers (GTK4).
+//! - GTK4-style aliases: [`Carousel`] = [`Pager`], [`ScrolledWindow`] = [`ScrollView`],
 //!   [`StackSwitcher`] = [`ViewSwitcher`], [`Notebook`] = [`TabView`], [`ListBox`] = [`NavList`].
 //! - [`Carousel`] (alias [`Pager`]), [`ToolbarView`], [`WindowTitle`], [`Clamp`], [`WrapBox`],
-//!   [`BreakpointBin`], [`ButtonContent`] — pomocniki.
+//!   [`BreakpointBin`], [`ButtonContent`] — helpers.
 //!
-//! Układ (retencyjne drzewo, `measure`/`allocate`): [`layout`] ([`Node`], [`Layout`], [`Constraints`]).
+//! Layout (retained tree, `measure`/`allocate`): [`layout`] ([`Node`], [`Layout`], [`Constraints`]).
 //!
 //! ```no_run
 //! use libluna_widgets::{PaintCtx, ViewSwitcher};
@@ -80,6 +81,7 @@
 pub mod action_row;
 pub mod assistant;
 pub mod avatar;
+pub mod badge;
 pub mod banner;
 pub mod bin;
 pub mod bottom_sheet;
@@ -137,6 +139,7 @@ pub mod split_button;
 pub mod status_page;
 pub mod statusbar;
 pub mod stepper;
+pub mod surface;
 pub mod switch;
 pub mod tab_bar;
 pub mod tab_view;
@@ -150,6 +153,7 @@ mod word;
 pub use action_row::ActionRow;
 pub use assistant::Assistant;
 pub use avatar::Avatar;
+pub use badge::{Badge, BadgeTone};
 pub use banner::{Banner, BannerKind, BannerRects};
 pub use bin::{Bin, BinAlign};
 pub use bottom_sheet::BottomSheet;
@@ -197,13 +201,13 @@ pub use layout::{Constraints, Layout, LayoutCtx, Node};
 pub use media_controls::{MediaControls, MediaRects};
 pub use menu::{Menu, MenuEntry, MenuRow};
 pub use menu_button::MenuButton;
-/// `ListBox` — nazwa [`NavList`] w duchu GTK4.
+/// `ListBox` — GTK4-style name for [`NavList`].
 pub use nav_list::NavList as ListBox;
 pub use nav_list::{NavEntry, NavList, NavRow};
 pub use navigation::{NavigationSplitView, NavigationView, OverlaySplitView, Sidebar};
 pub use navigation_rail::NavigationRail;
 pub use pager::Pager;
-/// `Carousel` — nazwa [`Pager`] w duchu libadwaita.
+/// `Carousel` — libadwaita-style name for [`Pager`].
 pub use pager::Pager as Carousel;
 pub use path_bar::PathBar;
 pub use picture::{ContentFit, Picture};
@@ -213,7 +217,7 @@ pub use radio_group::RadioGroup;
 pub use rows::{Row, RowRects, RowSuffix};
 pub use scroll_area::{ScrollArea, ScrollDrag, SCROLL_STEP};
 pub use scroll_view::ScrollView;
-/// `ScrolledWindow` — nazwa [`ScrollView`] w duchu GTK4.
+/// `ScrolledWindow` — GTK4-style name for [`ScrollView`].
 pub use scroll_view::ScrollView as ScrolledWindow;
 pub use scrollbar::{Adjustment, Scrollbar};
 pub use search_bar::SearchBar;
@@ -226,15 +230,16 @@ pub use split_button::{SplitButton, SplitRects};
 pub use status_page::{StatusIcon, StatusPage, StatusRects};
 pub use statusbar::Statusbar;
 pub use stepper::{Stepper, StepperSide};
+pub use surface::{Surface, SurfaceTone};
 pub use switch::Switch;
 pub use tab_bar::{ScrollDir, Tab, TabBar};
 pub use tab_view::TabView;
-/// `Notebook` — nazwa [`TabView`] w duchu GTK4.
+/// `Notebook` — GTK4-style name for [`TabView`].
 pub use tab_view::TabView as Notebook;
 pub use text_view::TextView;
 pub use toast::Toast;
 pub use toggle_group::ToggleGroup;
 pub use tooltip::Tooltip;
-/// `StackSwitcher` — nazwa [`ViewSwitcher`] jako przełącznik stron stosu (GTK4).
+/// `StackSwitcher` — name for [`ViewSwitcher`] as a stack page switcher (GTK4).
 pub use view_switcher::ViewSwitcher as StackSwitcher;
 pub use view_switcher::ViewSwitcher;

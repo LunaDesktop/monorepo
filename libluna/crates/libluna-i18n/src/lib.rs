@@ -1,42 +1,51 @@
 //! # libluna-i18n
 //!
-//! Lekki system wielojęzyczny dla libLuny — bez gettext i bez zależności zewnętrznych.
+//! Lightweight, instance-based multilingual engine — no gettext, no global state.
 //!
-//! Model jest celowo prosty, w duchu gettext:
+//! The model is deliberately simple, in the spirit of gettext:
 //!
-//! - **kluczem jest angielski napis** (np. `"Appearance"`), więc brak tłumaczenia
-//!   degraduje się łagodnie do angielskiego;
-//! - każdy język to **osobny plik** `i18n/<kod>.lang` (format `klucz = tłumaczenie`),
-//!   wbudowany w binarkę przez `include_str!` — łatwo dodawać i edytować;
-//! - dodatkowo języki można **doładować w czasie działania** z katalogów
-//!   (`/usr/share/luna/i18n`, `~/.local/share/luna/i18n`, `~/.config/luna/i18n`).
+//! - **the key is an English string** (e.g. `"Appearance"`), so a missing translation
+//!   degrades gracefully to English;
+//! - each language is a **separate file** `i18n/<code>.lang` (format `key = translation`),
+//!   which an application embeds or loads at runtime;
+//! - every [`I18n`] instance owns its own catalogs and current language, so multiple
+//!   windows, documents or tests never interfere with each other.
+//!
+//! [`Language`] is the normalized UI language code (`pl`, `de`, `en`), while [`Locale`]
+//! keeps the full system tag (language, region, encoding, modifier). Use `Language` for
+//! catalog selection and `Locale` at the environment boundary.
 //!
 //! ```no_run
-//! use libluna_i18n::{tr, Locale};
-//! libluna_i18n::set_locale(Locale::new("pl"));
-//! assert_eq!(tr("Appearance"), "Wygląd");
+//! use libluna_i18n::I18n;
+//! let mut t = I18n::new("pl");
+//! t.add_source("pl", "Appearance = Wygląd");
+//! assert_eq!(t.tr("Appearance"), "Wygląd");
 //! ```
 //!
-//! Podstawianie argumentów: `tr_args("Hello, {name}", &[("name", "Ania")])`.
-//! Każdy katalog może zdefiniować `__name__` — natywną nazwę języka do UI.
+//! Argument substitution: `t.tr_args("Hello, {name}", &[("name", "Ania")])`.
+//! Each catalog may define `__name__` — the native language name for the UI.
+//!
+//! Desktop policy (Luna's `locale.conf`, system catalog directories, bundled Luna
+//! catalogs and the global `tr`/`set_locale` runtime) lives in the separate
+//! `luna-i18n` crate, not here.
 
 use std::collections::{BTreeMap, HashMap};
+use std::fmt;
 use std::io;
-use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::sync::{OnceLock, RwLock};
+use std::path::Path;
 
-pub mod date_format;
-
-/// Klucz z nazwą języka w danym katalogu (np. `Polski`).
+/// Key for the language name in a given catalog (e.g. `Polski`).
 const NAME_KEY: &str = "__name__";
 
-/// Znacznik języka, np. `pl`, `pl_PL`, `en`, `de`.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct Locale(String);
+/// Normalized UI language code, e.g. `pl`, `de`, `en`.
+///
+/// Parsed leniently from a full tag (`pl_PL.UTF-8` → `pl`) so existing inputs keep
+/// working. Use [`Locale`] when region/encoding details matter.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Language(String);
 
-impl Locale {
-    /// Tworzy język z tagu (np. `pl_PL.UTF-8` → `pl`).
+impl Language {
+    /// Creates a language from a tag (e.g. `pl_PL.UTF-8` → `pl`).
     pub fn new(tag: impl AsRef<str>) -> Self {
         let raw = tag.as_ref();
         // Utnij kodowanie (`.UTF-8`), modyfikator (`@euro`) i listę priorytetów (`pl:en`).
@@ -45,7 +54,112 @@ impl Locale {
         Self(language.to_ascii_lowercase())
     }
 
-    /// Wykrywa język ze środowiska (`LC_ALL`, `LC_MESSAGES`, `LANGUAGE`, `LANG`).
+    /// Detects the language from the environment (`LC_ALL`, `LC_MESSAGES`, `LANGUAGE`, `LANG`).
+    pub fn from_env() -> Self {
+        for key in ["LC_ALL", "LC_MESSAGES", "LANGUAGE", "LANG"] {
+            if let Ok(value) = std::env::var(key) {
+                if !value.is_empty() && value != "C" && value != "POSIX" {
+                    return Language::new(value);
+                }
+            }
+        }
+        Language::new("en")
+    }
+
+    /// Language code (e.g. `pl`).
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+impl Default for Language {
+    fn default() -> Self {
+        Language::new("en")
+    }
+}
+
+impl fmt::Display for Language {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl AsRef<str> for Language {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl From<&str> for Language {
+    fn from(value: &str) -> Self {
+        Language::new(value)
+    }
+}
+
+impl From<String> for Language {
+    fn from(value: String) -> Self {
+        Language::new(value)
+    }
+}
+
+/// Full locale tag, e.g. `pl_PL.UTF-8`, `de_DE@euro`, `en`.
+///
+/// Independent from [`Language`]: catalog lookup uses only the primary language code,
+/// while the region/encoding/modifier remain available to environment-facing code.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Locale {
+    language: Language,
+    region: Option<String>,
+    encoding: Option<String>,
+    modifier: Option<String>,
+}
+
+impl Locale {
+    /// Creates a locale from a tag (e.g. `pl_PL.UTF-8`).
+    pub fn new(tag: impl AsRef<str>) -> Self {
+        Self::parse(tag.as_ref())
+    }
+
+    /// Parses a full locale tag. A priority list (`pl:en`) selects its first entry.
+    pub fn parse(tag: &str) -> Self {
+        let first = tag.split(':').find(|part| !part.is_empty()).unwrap_or(tag);
+        let (base_modifier, modifier) = match first.split_once('@') {
+            Some((base, value)) if !value.is_empty() => (base, Some(value.to_owned())),
+            Some((base, _)) => (base, None),
+            None => (first, None),
+        };
+        let (base, encoding) = match base_modifier.split_once('.') {
+            Some((base, value)) if !value.is_empty() => (base, Some(value.to_owned())),
+            Some((base, _)) => (base, None),
+            None => (base_modifier, None),
+        };
+        let mut parts = base.split(['_', '-']);
+        let language = Language::new(parts.next().unwrap_or(base));
+        let mut region = None;
+        for part in parts {
+            if part.is_empty() {
+                continue;
+            }
+            // Czteroliterowy podznacznik to skrypt (np. `zh_Hant_TW`) — szukamy regionu dalej.
+            if part.len() == 4 && part.chars().all(|c| c.is_ascii_alphabetic()) {
+                continue;
+            }
+            region = Some(part.to_ascii_uppercase());
+            break;
+        }
+        Self {
+            language,
+            region,
+            encoding,
+            modifier,
+        }
+    }
+
+    /// Detects the full locale from the environment (`LC_ALL`, `LC_MESSAGES`, `LANGUAGE`, `LANG`).
     pub fn from_env() -> Self {
         for key in ["LC_ALL", "LC_MESSAGES", "LANGUAGE", "LANG"] {
             if let Ok(value) = std::env::var(key) {
@@ -57,15 +171,51 @@ impl Locale {
         Locale::new("en")
     }
 
-    /// Kod języka (np. `pl`).
+    /// Primary language code (e.g. `pl`) — compatibility shorthand for catalog lookup.
     pub fn language(&self) -> &str {
-        &self.0
+        self.language.as_str()
+    }
+
+    /// Structured [`Language`] value.
+    pub fn language_tag(&self) -> &Language {
+        &self.language
+    }
+
+    /// Primary language code (same as [`Locale::language`]).
+    pub fn language_code(&self) -> &str {
+        self.language.as_str()
+    }
+
+    /// Region subtag, normalized to uppercase (e.g. `PL`).
+    pub fn region(&self) -> Option<&str> {
+        self.region.as_deref()
+    }
+
+    /// Encoding suffix (e.g. `UTF-8`).
+    pub fn encoding(&self) -> Option<&str> {
+        self.encoding.as_deref()
+    }
+
+    /// Modifier suffix (e.g. `euro`).
+    pub fn modifier(&self) -> Option<&str> {
+        self.modifier.as_deref()
     }
 }
 
 impl Default for Locale {
     fn default() -> Self {
-        Locale::new("en")
+        Locale::from(Language::default())
+    }
+}
+
+impl From<Language> for Locale {
+    fn from(language: Language) -> Self {
+        Self {
+            language,
+            region: None,
+            encoding: None,
+            modifier: None,
+        }
     }
 }
 
@@ -81,7 +231,23 @@ impl From<String> for Locale {
     }
 }
 
-/// Katalog tłumaczeń jednego języka.
+impl fmt::Display for Locale {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.language.as_str())?;
+        if let Some(region) = &self.region {
+            write!(f, "_{region}")?;
+        }
+        if let Some(encoding) = &self.encoding {
+            write!(f, ".{encoding}")?;
+        }
+        if let Some(modifier) = &self.modifier {
+            write!(f, "@{modifier}")?;
+        }
+        Ok(())
+    }
+}
+
+/// Translation catalog for one language.
 #[derive(Debug, Clone, Default)]
 pub struct Catalog {
     entries: HashMap<String, String>,
@@ -92,14 +258,14 @@ impl Catalog {
         Self::default()
     }
 
-    /// Buduje katalog z tekstu (format `klucz = tłumaczenie`).
+    /// Builds a catalog from text (format `key = translation`).
     pub fn parse(src: &str) -> Self {
         let mut catalog = Self::new();
         catalog.parse_into(src);
         catalog
     }
 
-    /// Dodaje/aktualizuje wpisy z tekstu (pozwala nakładać pliki na siebie).
+    /// Adds/updates entries from text (allows files to override each other).
     pub fn parse_into(&mut self, src: &str) {
         for line in src.lines() {
             let line = line.trim();
@@ -113,12 +279,12 @@ impl Catalog {
         }
     }
 
-    /// Tłumaczenie dla klucza, jeśli istnieje.
+    /// Translation for a key, if it exists.
     pub fn get(&self, key: &str) -> Option<&str> {
         self.entries.get(key).map(String::as_str)
     }
 
-    /// Natywna nazwa języka z `__name__` (jeśli zdefiniowana).
+    /// Native language name from `__name__` (if defined).
     pub fn name(&self) -> Option<&str> {
         self.get(NAME_KEY)
     }
@@ -132,7 +298,7 @@ impl Catalog {
     }
 }
 
-/// Zbiór katalogów + bieżący język + język zapasowy.
+/// Set of catalogs + current locale + fallback language.
 #[derive(Debug, Clone)]
 pub struct Translations {
     locale: Locale,
@@ -141,7 +307,7 @@ pub struct Translations {
 }
 
 impl Translations {
-    /// Tworzy pusty zbiór z językiem zapasowym (domyślnie `en`).
+    /// Creates an empty set with a fallback language (default `en`).
     pub fn new(locale: Locale) -> Self {
         Self {
             locale,
@@ -150,49 +316,51 @@ impl Translations {
         }
     }
 
-    /// Dodaje/nałada katalog języka z tekstu.
+    /// Adds/overlays a language catalog from text.
     pub fn add_source(&mut self, language: &str, src: &str) -> &mut Self {
         self.catalogs
-            .entry(language.to_ascii_lowercase())
+            .entry(Language::new(language).as_str().to_owned())
             .or_default()
             .parse_into(src);
         self
-    }
-
-    /// Zestaw wbudowanych języków libLuny (pliki `i18n/*.lang` wbudowane w binarkę).
-    pub fn builtin() -> Self {
-        let mut t = Translations::new(Locale::from_env());
-        t.add_source("en", include_str!("../i18n/en.lang"));
-        t.add_source("pl", include_str!("../i18n/pl.lang"));
-        t.add_source("de", include_str!("../i18n/de.lang"));
-        t
     }
 
     pub fn locale(&self) -> &Locale {
         &self.locale
     }
 
-    /// Ustawia bieżący język.
+    /// Sets the current locale.
     pub fn set_locale(&mut self, locale: Locale) {
         self.locale = locale;
     }
 
-    /// Krótki kod bieżącego języka.
+    /// Sets the current language (drops region/encoding details).
+    pub fn set_language(&mut self, language: impl Into<Language>) {
+        self.locale = Locale::from(language.into());
+    }
+
+    /// Short code of the current language.
     pub fn language(&self) -> &str {
         self.locale.language()
     }
 
-    /// Dostępne kody języków (posortowane).
+    /// Current [`Language`].
+    pub fn language_tag(&self) -> &Language {
+        self.locale.language_tag()
+    }
+
+    /// Available language codes (sorted).
     pub fn languages(&self) -> Vec<String> {
         self.catalogs.keys().cloned().collect()
     }
 
-    /// Natywna nazwa języka z jego katalogu (np. `Polski`).
+    /// Native language name from its catalog (e.g. `Polski`).
     pub fn language_name(&self, language: &str) -> Option<&str> {
-        self.catalogs.get(language).and_then(Catalog::name)
+        let key = Language::new(language);
+        self.catalogs.get(key.as_str()).and_then(Catalog::name)
     }
 
-    /// Tłumaczenie klucza; przy braku wpisu zwraca sam klucz (angielski).
+    /// Translates a key; if an entry is missing, returns the key itself (English).
     pub fn translate<'a>(&'a self, key: &'a str) -> &'a str {
         if let Some(catalog) = self.catalogs.get(self.locale.language()) {
             if let Some(value) = catalog.get(key) {
@@ -207,7 +375,7 @@ impl Translations {
         key
     }
 
-    /// Tłumaczenie z podstawieniem `{argumentów}`.
+    /// Translation with `{arguments}` substitution.
     pub fn translate_args(&self, key: &str, args: &[(&str, &str)]) -> String {
         let mut out = self.translate(key).to_owned();
         for (name, value) in args {
@@ -216,7 +384,7 @@ impl Translations {
         out
     }
 
-    /// Doładowuje katalog z pojedynczego pliku `*.lang` (kod języka = nazwa pliku).
+    /// Loads a catalog from a single `*.lang` file (language code = file name).
     pub fn load_file(&mut self, path: &Path) -> io::Result<()> {
         const MAX_LANG_BYTES: u64 = 4 * 1024 * 1024;
         const MAX_LANG_LINES: usize = 200_000;
@@ -235,7 +403,7 @@ impl Translations {
         Ok(())
     }
 
-    /// Doładowuje wszystkie pliki `*.lang` z katalogu; zwraca liczbę wczytanych.
+    /// Loads all `*.lang` files from a directory; returns the number loaded.
     pub fn load_dir(&mut self, dir: &Path) -> usize {
         let Ok(entries) = std::fs::read_dir(dir) else {
             return 0;
@@ -255,380 +423,114 @@ impl Translations {
 
 impl Default for Translations {
     fn default() -> Self {
-        Translations::builtin()
+        Translations::new(Locale::default())
     }
 }
 
-/// Standardowe katalogi wyszukiwania języków doładowywanych w runtime.
-pub fn catalog_dirs() -> Vec<PathBuf> {
-    let mut dirs = Vec::new();
-    dirs.push(PathBuf::from("/usr/share/luna/i18n"));
-    if let Some(data) = std::env::var_os("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
-    {
-        dirs.push(data.join("luna/i18n"));
-    }
-    if let Some(config) = std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
-    {
-        dirs.push(config.join("luna/i18n"));
-    }
-    dirs
-}
-
-/// Globalna instancja tłumaczeń.
-fn global() -> &'static RwLock<Translations> {
-    static GLOBAL: OnceLock<RwLock<Translations>> = OnceLock::new();
-    GLOBAL.get_or_init(|| RwLock::new(Translations::builtin()))
-}
-
-/// Ustawia globalny język.
-pub fn set_locale(locale: impl Into<Locale>) {
-    if let Ok(mut guard) = global().write() {
-        guard.set_locale(locale.into());
-    }
-}
-
-/// Bieżący globalny język.
-pub fn locale() -> Locale {
-    global()
-        .read()
-        .map(|g| g.locale().clone())
-        .unwrap_or_default()
-}
-
-/// Doładowuje języki ze standardowych katalogów (nadpisują wbudowane).
-/// Zwraca liczbę wczytanych plików.
-pub fn load_catalogs_from_dirs() -> usize {
-    let dirs = catalog_dirs();
-    match global().write() {
-        Ok(mut guard) => dirs.iter().map(|d| guard.load_dir(d)).sum(),
-        Err(_) => 0,
-    }
-}
-
-/// Plik wyboru języka z Ustawień Luny: `$XDG_CONFIG_HOME/luna/locale.conf`.
-pub fn locale_config_path() -> Option<PathBuf> {
-    if let Some(dir) = std::env::var_os("XDG_CONFIG_HOME").filter(|d| !d.is_empty()) {
-        return Some(PathBuf::from(dir).join("luna/locale.conf"));
-    }
-    std::env::var_os("HOME")
-        .filter(|h| !h.is_empty())
-        .map(|h| PathBuf::from(h).join(".config/luna/locale.conf"))
-}
-
-/// Parsuje prosty format `klucz = wartość` z `locale.conf`.
-fn parse_language(text: &str) -> Option<String> {
-    for line in text.lines() {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        let Some((key, value)) = line.split_once('=') else {
-            continue;
-        };
-        if key.trim() != "language" {
-            continue;
-        }
-        let value = value.trim();
-        if !value.is_empty()
-            && value
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-        {
-            return Some(value.to_owned());
-        }
-    }
-    None
-}
-
-fn read_language(path: &Path) -> Option<String> {
-    std::fs::read_to_string(path)
-        .ok()
-        .and_then(|text| parse_language(&text))
-}
-
-fn write_language(path: &Path, language: &str) -> io::Result<()> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let text = format!("# Luna — język interfejsu\nlanguage = {language}\n");
-    // Zapis przez plik tymczasowy: przerwany zapis nie zostawia pustej konfiguracji.
-    let tmp = path.with_extension("conf.tmp");
-    std::fs::write(&tmp, text)?;
-    std::fs::rename(tmp, path)
-}
-
-/// Język wybrany w Ustawieniach (albo wykryty z środowiska, gdy brak pliku).
-pub fn preferred_locale() -> Locale {
-    locale_config_path()
-        .and_then(|path| read_language(&path))
-        .map(Locale::new)
-        .unwrap_or_else(Locale::from_env)
-}
-
-/// Zapisuje wybór języka do `$XDG_CONFIG_HOME/luna/locale.conf`.
+/// Application-owned translation stack: catalogs + current language + fallback.
 ///
-/// Dodatkowo propaguje `LANGUAGE` do **całej sesji użytkownika**:
-/// - `~/.config/environment.d/00-luna-locale.conf` (nowe usługi/procesy),
-/// - środowiska aktywacji D-Busa (`dbus-update-activation-environment`),
-/// - menedżera użytkownika systemd (`systemctl --user import-environment`).
-///
-/// Dzięki temu nowe aplikacje (także spoza Luny) startują od razu w nowym języku;
-/// działające już programy muszą zostać uruchomione ponownie — tak samo jak w GNOME/KDE.
-pub fn save_preferred_locale(locale: &Locale) -> io::Result<()> {
-    let Some(path) = locale_config_path() else {
-        return Ok(());
-    };
-    write_language(&path, locale.language())?;
-    propagate_locale(locale.language());
-    Ok(())
+/// This is the recommended entry point for applications. Each instance is independent;
+/// no global state is involved.
+#[derive(Debug, Clone)]
+pub struct I18n {
+    translations: Translations,
 }
 
-/// Ścieżka pliku `environment.d` dla języka Luny.
-fn environment_locale_path() -> Option<PathBuf> {
-    let config = std::env::var_os("XDG_CONFIG_HOME")
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| {
-            std::env::var_os("HOME")
-                .filter(|value| !value.is_empty())
-                .map(|home| PathBuf::from(home).join(".config"))
-        })?;
-    Some(config.join("environment.d").join("00-luna-locale.conf"))
-}
-
-/// Pełny tag locale dla języka (jeśli znamy mapowanie).
-fn full_locale(language: &str) -> Option<&'static str> {
-    match language {
-        "pl" => Some("pl_PL.UTF-8"),
-        "en" => Some("en_US.UTF-8"),
-        "de" => Some("de_DE.UTF-8"),
-        _ => None,
-    }
-}
-
-/// Katalog locale generowanych przez użytkownika (bez roota).
-fn user_locale_root() -> Option<PathBuf> {
-    std::env::var_os("HOME")
-        .filter(|value| !value.is_empty())
-        .map(|home| PathBuf::from(home).join(".local/share/locale"))
-}
-
-fn user_locale_exists(full: &str) -> bool {
-    user_locale_root()
-        .map(|root| root.join(full).is_dir())
-        .unwrap_or(false)
-}
-
-/// Generuje locale do katalogu użytkownika, gdy brak go w systemie.
-///
-/// Działa bez roota (`localedef` pisze do `~/.local/share/locale`), dzięki czemu
-/// np. niemiecki może działać w Qt/GTK nawet na systemie, gdzie wygenerowano tylko
-/// `pl_PL`/`en_US`. Zwraca `true`, jeśli locale jest dostępne.
-fn ensure_user_locale(full: &str) -> bool {
-    if locale_available(full) || user_locale_exists(full) {
-        return true;
-    }
-    let Some(root) = user_locale_root() else {
-        return false;
-    };
-    let Some(source) = full.split('.').next() else {
-        return false;
-    };
-    if let Some(parent) = root.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    let _ = std::fs::create_dir_all(&root);
-    let target = root.join(full);
-    for program in ["localedef", "/usr/sbin/localedef", "/usr/bin/localedef"] {
-        if Command::new(program)
-            .args(["-i", source, "-f", "UTF-8"])
-            .arg(&target)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .is_ok_and(|status| status.success())
-        {
-            return target.is_dir();
-        }
-    }
-    false
-}
-
-/// Przygotowuje locale użytkownika dla znanych języków (wywoływane przy zmianie).
-fn prepare_user_locales() {
-    for full in ["pl_PL.UTF-8", "en_US.UTF-8", "de_DE.UTF-8", "C.UTF-8"] {
-        let _ = ensure_user_locale(full);
-    }
-}
-
-/// Ustawia `LANGUAGE`/`LANG` w **bieżącym procesie** (bez zapisu plików).
-///
-/// Wywołuje to `libluna-platform` po wykryciu zmiany `locale.conf`, żeby procesy
-/// uruchamiane z powłoki (launcher, terminal) dziedziczyły język także wtedy,
-/// gdy nie używają gettext (`LANGUAGE`).
-pub fn sync_environment(locale: &Locale) {
-    let language = locale.language();
-    std::env::set_var("LANGUAGE", language);
-    let Some(full) = full_locale(language) else {
-        return;
-    };
-    if locale_available(full) {
-        std::env::set_var("LANG", full);
-    } else if user_locale_exists(full) {
-        std::env::set_var("LANG", full);
-        if let Some(root) = user_locale_root() {
-            std::env::set_var("LOCPATH", root);
-        }
-    }
-}
-
-fn propagate_locale(language: &str) {
-    // Bieżący proces i wszystkie uruchamiane z niego dzieci.
-    prepare_user_locales();
-    sync_environment(&Locale::new(language));
-
-    // Gdy locale języka jest wygenerowane w systemie lub w katalogu użytkownika,
-    // ustawiamy też `LANG` — z tego korzystają m.in. aplikacje Qt.
-    let full = full_locale(language)
-        .filter(|locale| locale_available(locale) || user_locale_exists(locale));
-    if let Some(locale) = full {
-        std::env::set_var("LANG", locale);
-    }
-    // `LOCPATH` jest potrzebne tylko wtedy, gdy locale pochodzi z katalogu użytkownika.
-    let user_locale = full.is_some_and(|locale| !locale_available(locale));
-    if user_locale {
-        if let Some(root) = user_locale_root() {
-            std::env::set_var("LOCPATH", &root);
+impl I18n {
+    /// Creates an empty set for the given language (fallback is English).
+    pub fn new(language: impl Into<Language>) -> Self {
+        Self {
+            translations: Translations::new(Locale::from(language.into())),
         }
     }
 
-    if let Some(path) = environment_locale_path() {
-        if let Some(dir) = path.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        let mut body = format!(
-            "# Wygenerowane przez Luna Settings — język interfejsu.\nLANGUAGE={language}\n"
-        );
-        if let Some(locale) = full {
-            body.push_str(&format!("LANG={locale}\n"));
-        }
-        if user_locale {
-            if let Some(root) = user_locale_root() {
-                body.push_str(&format!("LOCPATH={}\n", root.display()));
-            }
-        }
-        let _ = std::fs::write(path, body);
-    }
-
-    // Aplikacje aktywowane przez D-Busa i usługi użytkownika mają widzieć nowy język.
-    let mut vars: Vec<&str> = vec!["LANGUAGE"];
-    if full.is_some() {
-        vars.push("LANG");
-    }
-    if user_locale {
-        vars.push("LOCPATH");
-    }
-    const DBUS_UPDATE: [&str; 3] = [
-        "dbus-update-activation-environment",
-        "/usr/bin/dbus-update-activation-environment",
-        "/usr/sbin/dbus-update-activation-environment",
-    ];
-    for program in DBUS_UPDATE {
-        let mut command = Command::new(program);
-        command.arg("--systemd").args(&vars);
-        if command
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .is_ok_and(|status| status.success())
-        {
-            break;
+    /// Creates an empty set for the given full locale.
+    pub fn from_locale(locale: Locale) -> Self {
+        Self {
+            translations: Translations::new(locale),
         }
     }
-    const SYSTEMCTL: [&str; 3] = ["systemctl", "/usr/bin/systemctl", "/usr/sbin/systemctl"];
-    for program in SYSTEMCTL {
-        let mut command = Command::new(program);
-        command.args(["--user", "import-environment"]).args(&vars);
-        if command
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .is_ok_and(|status| status.success())
-        {
-            break;
-        }
+
+    /// Creates an empty set for the language detected from the environment.
+    pub fn from_env() -> Self {
+        Self::from_locale(Locale::from_env())
+    }
+
+    /// Adds/overlays a language catalog from text.
+    pub fn add_source(&mut self, language: &str, src: &str) -> &mut Self {
+        self.translations.add_source(language, src);
+        self
+    }
+
+    /// Loads a catalog from a single `*.lang` file.
+    pub fn load_file(&mut self, path: &Path) -> io::Result<()> {
+        self.translations.load_file(path)
+    }
+
+    /// Loads all `*.lang` files from a directory; returns the number loaded.
+    pub fn load_dir(&mut self, dir: &Path) -> usize {
+        self.translations.load_dir(dir)
+    }
+
+    pub fn locale(&self) -> &Locale {
+        self.translations.locale()
+    }
+
+    /// Current UI language.
+    pub fn language(&self) -> &Language {
+        self.translations.language_tag()
+    }
+
+    /// Current UI language code (e.g. `pl`).
+    pub fn language_code(&self) -> &str {
+        self.translations.language()
+    }
+
+    /// Sets the current full locale.
+    pub fn set_locale(&mut self, locale: Locale) {
+        self.translations.set_locale(locale);
+    }
+
+    /// Sets the current language (drops region/encoding details).
+    pub fn set_language(&mut self, language: impl Into<Language>) {
+        self.translations.set_language(language);
+    }
+
+    /// Available language codes (sorted).
+    pub fn languages(&self) -> Vec<String> {
+        self.translations.languages()
+    }
+
+    /// Native language name from its catalog (e.g. `Polski`).
+    pub fn language_name(&self, language: &str) -> Option<&str> {
+        self.translations.language_name(language)
+    }
+
+    /// Translates a key; missing entries fall back to English and finally to the key.
+    pub fn tr<'a>(&'a self, key: &'a str) -> &'a str {
+        self.translations.translate(key)
+    }
+
+    /// Translation with `{arguments}` substitution.
+    pub fn tr_args(&self, key: &str, args: &[(&str, &str)]) -> String {
+        self.translations.translate_args(key, args)
+    }
+
+    /// Access the underlying catalog set.
+    pub fn translations(&self) -> &Translations {
+        &self.translations
+    }
+
+    /// Mutable access to the underlying catalog set.
+    pub fn translations_mut(&mut self) -> &mut Translations {
+        &mut self.translations
     }
 }
 
-/// Czy locale jest wygenerowane w systemie (`locale -a`)?
-fn locale_available(name: &str) -> bool {
-    fn normalize(value: &str) -> String {
-        value
-            .chars()
-            .filter(|c| *c != '-' && *c != '.')
-            .flat_map(char::to_lowercase)
-            .collect()
+impl Default for I18n {
+    fn default() -> Self {
+        Self::from_env()
     }
-    let wanted = normalize(name);
-    Command::new("locale")
-        .arg("-a")
-        .output()
-        .ok()
-        .map(|output| {
-            String::from_utf8_lossy(&output.stdout)
-                .lines()
-                .any(|line| normalize(line.trim()) == wanted)
-        })
-        .unwrap_or(false)
-}
-
-/// Dostępne kody języków (globalnie).
-pub fn languages() -> Vec<String> {
-    global().read().map(|g| g.languages()).unwrap_or_default()
-}
-
-/// Natywna nazwa języka (globalnie).
-pub fn language_name(language: &str) -> Option<String> {
-    global()
-        .read()
-        .ok()
-        .and_then(|g| g.language_name(language).map(str::to_owned))
-}
-
-/// Przetłumaczony napis (globalnie).
-pub fn tr(key: &str) -> String {
-    global()
-        .read()
-        .map(|g| g.translate(key).to_owned())
-        .unwrap_or_else(|_| key.to_owned())
-}
-
-/// Przetłumaczony napis z podstawieniem argumentów (globalnie).
-pub fn tr_args(key: &str, args: &[(&str, &str)]) -> String {
-    global()
-        .read()
-        .map(|g| g.translate_args(key, args))
-        .unwrap_or_else(|_| key.to_owned())
-}
-
-/// Skrót do [`tr`] / [`tr_args`].
-///
-/// ```ignore
-/// let s = t!("Appearance");
-/// let s = t!("Witaj, {name}", name = "Ania");
-/// ```
-#[macro_export]
-macro_rules! t {
-    ($key:expr) => {
-        $crate::tr($key)
-    };
-    ($key:expr, $($k:ident = $v:expr),+ $(,)?) => {
-        $crate::tr_args($key, &[$( (stringify!($k), $v) ),+])
-    };
 }
 
 #[cfg(test)]
@@ -636,12 +538,44 @@ mod tests {
     use super::*;
     use std::io::Write;
 
+    const EN: &str = "__name__ = English\nAppearance = Appearance\nDark = Dark\nSystem = System\n";
+    const PL: &str = "__name__ = Polski\nAppearance = Wygląd\nDark = Ciemny\n";
+    const DE: &str = "__name__ = Deutsch\nAppearance = Erscheinungsbild\nDark = Dunkel\n";
+
     #[test]
     fn locale_normalization() {
         assert_eq!(Locale::new("pl_PL.UTF-8").language(), "pl");
+        assert_eq!(Locale::new("pl_PL.UTF-8").language_code(), "pl");
         assert_eq!(Locale::new("de-DE").language(), "de");
         assert_eq!(Locale::new("en_US").language(), "en");
         assert_eq!(Locale::new("C").language(), "c");
+    }
+
+    #[test]
+    fn language_is_primary_code() {
+        assert_eq!(Language::new("pl_PL.UTF-8").as_str(), "pl");
+        assert_eq!(Language::new("de-DE").as_str(), "de");
+        assert_eq!(Language::new("pl:en").as_str(), "pl");
+    }
+
+    #[test]
+    fn locale_keeps_region_encoding_and_modifier() {
+        let locale = Locale::parse("pl_PL.UTF-8");
+        assert_eq!(locale.language_code(), "pl");
+        assert_eq!(locale.language_tag(), &Language::new("pl"));
+        assert_eq!(locale.region(), Some("PL"));
+        assert_eq!(locale.encoding(), Some("UTF-8"));
+        assert_eq!(locale.modifier(), None);
+        assert_eq!(locale.to_string(), "pl_PL.UTF-8");
+
+        let german = Locale::parse("de_DE@euro");
+        assert_eq!(german.language_code(), "de");
+        assert_eq!(german.region(), Some("DE"));
+        assert_eq!(german.modifier(), Some("euro"));
+
+        let plain = Locale::from(Language::new("pl"));
+        assert_eq!(plain.to_string(), "pl");
+        assert_eq!(plain.region(), None);
     }
 
     #[test]
@@ -653,31 +587,52 @@ mod tests {
     }
 
     #[test]
-    fn builtin_translates_and_falls_back() {
-        let mut t = Translations::new(Locale::new("pl"));
-        t.add_source("pl", include_str!("../i18n/pl.lang"));
-        assert_eq!(t.translate("Appearance"), "Wygląd");
-        assert_eq!(t.translate("Nieznany klucz"), "Nieznany klucz");
+    fn translates_and_falls_back() {
+        let mut t = I18n::new("pl");
+        t.add_source("en", EN);
+        t.add_source("pl", PL);
+        t.add_source("de", DE);
+        assert_eq!(t.tr("Appearance"), "Wygląd");
+        assert_eq!(t.tr("System"), "System");
+        assert_eq!(t.tr("Nieznany klucz"), "Nieznany klucz");
     }
 
     #[test]
     fn switching_locale_changes_output() {
-        let mut t = Translations::new(Locale::new("en"));
-        t.add_source("pl", include_str!("../i18n/pl.lang"));
-        t.add_source("de", include_str!("../i18n/de.lang"));
-        t.set_locale(Locale::new("de"));
-        assert_eq!(t.translate("Dark"), "Dunkel");
-        t.set_locale(Locale::new("pl"));
-        assert_eq!(t.translate("Dark"), "Ciemny");
+        let mut t = I18n::new("en");
+        t.add_source("pl", PL);
+        t.add_source("de", DE);
+        t.set_language("de");
+        assert_eq!(t.tr("Dark"), "Dunkel");
+        t.set_language("pl");
+        assert_eq!(t.tr("Dark"), "Ciemny");
     }
 
     #[test]
     fn language_names_and_listing() {
-        let t = Translations::builtin();
+        let mut t = I18n::new("en");
+        t.add_source("en", EN);
+        t.add_source("pl", PL);
+        t.add_source("de", DE);
         assert_eq!(t.language_name("pl"), Some("Polski"));
         assert_eq!(t.language_name("de"), Some("Deutsch"));
         assert_eq!(t.language_name("en"), Some("English"));
         assert!(t.languages().contains(&"pl".to_owned()));
+    }
+
+    #[test]
+    fn instances_are_independent() {
+        let mut polish = I18n::new("pl");
+        polish.add_source("pl", PL);
+        let german = {
+            let mut t = I18n::new("de");
+            t.add_source("de", DE);
+            t
+        };
+        assert_eq!(polish.tr("Dark"), "Ciemny");
+        assert_eq!(german.tr("Dark"), "Dunkel");
+        assert_eq!(german.language_code(), "de");
+        assert_eq!(polish.language_code(), "pl");
     }
 
     #[test]
@@ -689,16 +644,18 @@ mod tests {
 
     #[test]
     fn args_substitution() {
-        let t = Translations::new(Locale::new("en"));
-        assert_eq!(
-            t.translate_args("Hi, {name}!", &[("name", "Ada")]),
-            "Hi, Ada!"
-        );
+        let t = I18n::new("en");
+        assert_eq!(t.tr_args("Hi, {name}!", &[("name", "Ada")]), "Hi, Ada!");
     }
 
     #[test]
     fn load_file_overrides_and_adds() {
-        let dir = std::env::temp_dir().join("libluna-i18n-test");
+        let dir = std::env::temp_dir().join(format!(
+            "libluna-i18n-engine-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("xx.lang");
         let mut f = std::fs::File::create(&path).unwrap();
@@ -706,38 +663,15 @@ mod tests {
         writeln!(f, "Appearance = Xyglad").unwrap();
         drop(f);
 
-        let mut t = Translations::builtin();
+        let mut t = I18n::new("en");
+        t.add_source("en", EN);
         t.load_file(&path).unwrap();
         t.set_locale(Locale::new("xx"));
-        assert_eq!(t.translate("Appearance"), "Xyglad");
+        assert_eq!(t.tr("Appearance"), "Xyglad");
         assert_eq!(t.language_name("xx"), Some("Testish"));
         // Klucz nieprzetłumaczony w `xx` spada do bazy `en`.
-        assert_eq!(t.translate("System"), "System");
+        assert_eq!(t.tr("System"), "System");
 
-        let _ = std::fs::remove_file(&path);
-    }
-
-    #[test]
-    fn locale_config_parses_and_roundtrips() {
-        assert_eq!(parse_language("language = pl\n").as_deref(), Some("pl"));
-        assert_eq!(
-            parse_language("# komentarz\n language=de_DE \n").as_deref(),
-            Some("de_DE")
-        );
-        assert_eq!(parse_language("language = \n"), None);
-        assert_eq!(parse_language("language = ../zle\n"), None);
-        assert_eq!(parse_language("appearance = dark\n"), None);
-
-        let dir = std::env::temp_dir().join(format!(
-            "libluna-i18n-locale-{}-{:?}",
-            std::process::id(),
-            std::thread::current().id()
-        ));
-        let path = dir.join("luna/locale.conf");
-        write_language(&path, "de").unwrap();
-        assert_eq!(read_language(&path).as_deref(), Some("de"));
-        std::fs::write(&path, "# ręcznie\nlanguage=pl\n").unwrap();
-        assert_eq!(read_language(&path).as_deref(), Some("pl"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -1,20 +1,20 @@
-//! `FocusModel` + pierścień fokusu — wspólna nawigacja klawiaturą.
+//! `FocusModel` + focus ring — shared keyboard navigation.
 //!
-//! W modelu immediate aplikacja zna kolejność kontrolek, a nie ich identyfikatory.
-//! Wystarczy raz na klatkę zgłosić liczbę elementów, a potem pytać
-//! [`FocusModel::is_focused`]. `Tab`/`Shift+Tab` obsługuje model; `Enter`/spacja
-//! aktywują element (patrz [`is_activate_key`]).
+//! In the immediate model the application knows the order of controls, not their IDs.
+//! It is enough to report the element count once per frame, then query
+//! [`FocusModel::is_focused`]. The model handles `Tab`/`Shift+Tab`; `Enter`/space
+//! activate the element (see [`is_activate_key`]).
 //!
-//! Fokus jest opcjonalny: dopóki użytkownik nie użyje `Tab`, `current()` zwraca
-//! `None`, więc mysz i skróty aplikacji działają jak wcześniej.
+//! Focus is optional: until the user uses `Tab`, `current()` returns
+//! `None`, so the mouse and application shortcuts work as before.
 //!
 //! ```no_run
 //! # use libluna_widgets::{FocusModel, paint_focus_ring};
 //! # use libluna_core::{KeyEvent, Rect};
 //! # use libluna_widgets::PaintCtx;
 //! # fn demo(focus: &mut FocusModel, key: &KeyEvent, ctx: &mut PaintCtx, rect: Rect) {
-//! focus.set_count(3);              // kolejność: przycisk, pole, przełącznik
-//! if focus.handle_key(key) { /* zużyto Tab */ }
+//! focus.set_count(3);              // order: button, field, switch
+//! if focus.handle_key(key) { /* Tab consumed */ }
 //! if focus.is_focused(0) {
 //!     paint_focus_ring(ctx, rect, 8.0);
 //! }
@@ -25,10 +25,10 @@ use libluna_core::{Insets, KeyEvent, Rect};
 
 use crate::ctx::PaintCtx;
 
-/// Klawisz Tab (XKB).
+/// Tab key (XKB).
 const KEY_TAB: u32 = 0xff09;
 
-/// Model fokusu klawiaturowego dla listy elementów w kolejności Tab.
+/// Keyboard focus model for a list of elements in Tab order.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct FocusModel {
     count: usize,
@@ -43,7 +43,7 @@ impl FocusModel {
         }
     }
 
-    /// Liczba elementów w bieżącej klatce. Wołaj przed obsługą klawiatury.
+    /// Number of elements in the current frame. Call before handling the keyboard.
     pub fn set_count(&mut self, count: usize) {
         self.count = count;
         match self.current {
@@ -58,7 +58,7 @@ impl FocusModel {
         self.count
     }
 
-    /// Indeks fokusu albo `None`, gdy użytkownik jeszcze nie użył klawiatury.
+    /// Focus index or `None` when the user has not yet used the keyboard.
     pub fn current(&self) -> Option<usize> {
         self.current
     }
@@ -67,7 +67,7 @@ impl FocusModel {
         self.current == Some(index) && index < self.count
     }
 
-    /// Ustawia fokus na elemencie (np. po kliknięciu myszą).
+    /// Sets focus to an element (e.g. after a mouse click).
     pub fn focus(&mut self, index: usize) {
         if index < self.count {
             self.current = Some(index);
@@ -78,7 +78,7 @@ impl FocusModel {
         self.current = None;
     }
 
-    /// Następny element (zawija); z `None` zaczyna od pierwszego.
+    /// Next element (wraps); from `None` starts at the first.
     pub fn next(&mut self) {
         if self.count == 0 {
             self.current = None;
@@ -90,7 +90,7 @@ impl FocusModel {
         });
     }
 
-    /// Poprzedni element (zawija); z `None` zaczyna od ostatniego.
+    /// Previous element (wraps); from `None` starts at the last.
     pub fn prev(&mut self) {
         if self.count == 0 {
             self.current = None;
@@ -102,7 +102,7 @@ impl FocusModel {
         });
     }
 
-    /// Obsługuje `Tab` / `Shift+Tab`; zwraca `true`, jeśli klawisz zużyto.
+    /// Handles `Tab` / `Shift+Tab`; returns `true` if the key was consumed.
     pub fn handle_key(&mut self, key: &KeyEvent) -> bool {
         if key.keysym != KEY_TAB {
             return false;
@@ -116,15 +116,15 @@ impl FocusModel {
     }
 }
 
-/// Czy klawisz aktywuje fokusowany element (`Enter` / `KP_Enter` / spacja).
+/// Whether the key activates the focused element (`Enter` / `KP_Enter` / space).
 pub fn is_activate_key(key: &KeyEvent) -> bool {
     matches!(key.keysym, 0xff0d | 0xff8d | 0x20)
 }
 
-/// Rysuje pierścień fokusu wokół kontrolki.
+/// Draws the focus ring around a control.
 ///
-/// Grubość i odstęp pochodzą z `theme.metrics.focus` (wysoki kontrast pogrubia
-/// obwódkę), a kolor z akcentu motywu.
+/// Thickness and spacing come from `theme.metrics.focus` (high contrast thickens
+/// the outline), and the color comes from the theme accent.
 pub fn paint_focus_ring(ctx: &mut PaintCtx, rect: Rect, radius: f64) {
     let theme = *ctx.theme;
     let metrics = theme.metrics.focus;

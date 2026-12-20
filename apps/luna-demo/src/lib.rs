@@ -10,3 +10,5 @@ pub mod gallery_interactive;
 pub mod gallery_page;
 mod gallery_previews;
 pub mod ui;
+
+pub mod i18n;

@@ -13,11 +13,8 @@ use libluna_core::style::weight;
 use libluna_core::{
     ButtonState, Color, Event, IconTheme, Insets, Point, PointerButton, Rect, Size, Theme,
 };
-use libluna_i18n::tr;
-use libluna_render::TextEngine;
-use libluna_widgets::{
-    hover_fill, paint_icon, paint_icon_themed, IconName, Menu, MenuEntry, PaintCtx,
-};
+use libluna_render::TextLayout;
+use libluna_widgets::{hover_fill, paint_icon_themed, IconName, Menu, MenuEntry, PaintCtx};
 
 use crate::app::App;
 
@@ -152,9 +149,9 @@ pub fn open_menu(app: &mut App, rail: Rect, index: usize) {
     let has_settings = !plugin.settings.is_empty();
     let has_commands = !plugin.commands.is_empty();
     let has_source = crate::plugins::source_of(plugin).is_some();
-    let settings = MenuEntry::action(tr("Settings"));
-    let run = MenuEntry::action(tr("Run command…"));
-    let update = MenuEntry::action(tr("Update plugin"));
+    let settings = MenuEntry::action(app.tr("Settings"));
+    let run = MenuEntry::action(app.tr("Run command…"));
+    let update = MenuEntry::action(app.tr("Update plugin"));
     let entries = vec![
         MenuEntry::section(format!("{} · v{}", plugin.name, plugin.version)),
         if has_settings {
@@ -170,7 +167,7 @@ pub fn open_menu(app: &mut App, rail: Rect, index: usize) {
             update.disabled()
         },
         MenuEntry::separator(),
-        MenuEntry::action(tr("Manage plugin")),
+        MenuEntry::action(app.tr("Manage plugin")),
     ];
     app.plugin_ui.rail_menu = Some(RailMenu {
         menu: Menu::new(entries),
@@ -199,7 +196,7 @@ pub fn handle_menu_events(
     event: &Event,
     size: Size,
     theme: &Theme,
-    text: &TextEngine,
+    text: &dyn TextLayout,
 ) {
     let Some(state) = app.plugin_ui.rail_menu.clone() else {
         return;
@@ -361,18 +358,28 @@ pub fn paint(app: &App, ctx: &mut PaintCtx, rail: Rect, _viewport: Size) {
         theme.colors.border,
     );
     paint_tile(ctx, manager, false, hover == Some(Hit::Manager));
-    paint_icon(
+    paint_icon_themed(
         ctx,
         IconName::Grid,
         manager.deflate(Insets::splat(8.0)),
-        theme.colors.text,
+        if hover == Some(Hit::Manager) {
+            theme.colors.text
+        } else {
+            theme.colors.dim_text
+        },
+        IconTheme::Monochrome,
     );
     paint_tile(ctx, settings, false, hover == Some(Hit::Settings));
-    paint_icon(
+    paint_icon_themed(
         ctx,
         IconName::Settings,
         settings.deflate(Insets::splat(8.0)),
-        theme.colors.text,
+        if hover == Some(Hit::Settings) {
+            theme.colors.text
+        } else {
+            theme.colors.dim_text
+        },
+        IconTheme::Monochrome,
     );
 
     // Menu kontekstowe rysuje warstwa nakładek (`paint_menu`), nad panelami
@@ -383,9 +390,9 @@ pub fn paint(app: &App, ctx: &mut PaintCtx, rail: Rect, _viewport: Size) {
         Some(Hit::Plugin(index)) => {
             let plugin = app.plugins.plugins.get(index);
             let hint = match plugin {
-                Some(plugin) if plugin.chat => "Kliknij: panel czatu",
-                Some(plugin) if !plugin.settings.is_empty() => "Kliknij: ustawienia",
-                _ => "Kliknij: polecenia",
+                Some(plugin) if plugin.chat => app.tr("Click: chat panel"),
+                Some(plugin) if !plugin.settings.is_empty() => app.tr("Click: settings"),
+                _ => app.tr("Click: commands"),
             };
             (
                 plugin_rect(rail, index),
@@ -393,16 +400,8 @@ pub fn paint(app: &App, ctx: &mut PaintCtx, rail: Rect, _viewport: Size) {
                 hint.to_owned(),
             )
         }
-        Some(Hit::Manager) => (
-            manager,
-            "Wtyczki".to_owned(),
-            "Kliknij: menedżer".to_owned(),
-        ),
-        Some(Hit::Settings) => (
-            settings,
-            "Ustawienia".to_owned(),
-            "Kliknij: preferencje".to_owned(),
-        ),
+        Some(Hit::Manager) => (manager, app.tr("Plugins"), app.tr("Click: manager")),
+        Some(Hit::Settings) => (settings, app.tr("Settings"), app.tr("Click: preferences")),
         None => return,
     };
     paint_tooltip(ctx, rail, anchor, &title, &hint);
@@ -486,7 +485,7 @@ fn paint_tooltip(ctx: &mut PaintCtx, rail: Rect, anchor: Rect, title: &str, hint
         Color::rgba(0.0, 0.0, 0.0, 0.18),
     );
     ctx.scene
-        .fill_rounded_rect(rect, theme.radius.small, theme.colors.headerbar_bg);
+        .fill_rounded_rect(rect, theme.radius.small, theme.colors.card_bg);
     ctx.scene
         .stroke_rounded_rect(rect, theme.radius.small, 1.0, theme.colors.border);
     ctx.label_left(

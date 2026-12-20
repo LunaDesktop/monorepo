@@ -1,15 +1,15 @@
-//! `NavigationRail` — kompaktowa szyna nawigacji (pionowa lista pozycji z wyborem).
+//! `NavigationRail` — compact navigation rail (vertical list of items with selection).
 //!
-//! Własny widget libLuny (nie klon `GtkXxx`): wąski pasek pozycji — w wersji pełnej z etykietą,
-//! a zwinięty (`collapsed`) z pojedynczym znakiem. Wybrana pozycja dostaje pasek-wskaźnik
-//! przy lewej krawędzi.
+//! A libLuna custom widget (not a `GtkXxx` clone): a narrow item bar — full version with label,
+//! and collapsed (`collapsed`) with a single character. The selected item gets an indicator bar
+//! at the left edge.
 
 use libluna_core::style::weight;
 use libluna_core::{Point, Rect, Theme};
 
 use crate::ctx::PaintCtx;
 
-/// Kompaktowa szyna nawigacji.
+/// Compact navigation rail.
 #[derive(Debug, Clone, Default)]
 pub struct NavigationRail {
     items: Vec<String>,
@@ -30,7 +30,7 @@ impl NavigationRail {
         }
     }
 
-    /// Zwinięta szyna (tylko inicjały zamiast etykiet).
+    /// Collapsed rail (initials only instead of labels).
     pub fn collapsed(mut self, collapsed: bool) -> Self {
         self.collapsed = collapsed;
         self
@@ -62,7 +62,7 @@ impl NavigationRail {
         self.hovered = hovered.filter(|i| *i < self.items.len());
     }
 
-    /// Szerokość szyny wynikająca z trybu (zwinięta/pełna).
+    /// Rail width resulting from the mode (collapsed/full).
     pub fn width(&self, theme: &Theme) -> f64 {
         if self.collapsed {
             theme.metrics.nav.item_h
@@ -71,23 +71,23 @@ impl NavigationRail {
         }
     }
 
-    /// Wysokość jednej pozycji.
+    /// Height of one item.
     pub fn item_height(&self, theme: &Theme) -> f64 {
         theme.metrics.nav.item_h
     }
 
-    /// Prostokąt pozycji `index`.
+    /// Rect of item `index`.
     pub fn item_rect(&self, rect: Rect, theme: &Theme, index: usize) -> Rect {
         let h = self.item_height(theme);
         Rect::from_xywh(rect.x(), rect.y() + index as f64 * h, rect.width(), h)
     }
 
-    /// Indeks pozycji pod punktem `p` (lub `None`).
+    /// Index of the item under point `p` (or `None`).
     pub fn index_at(&self, rect: Rect, theme: &Theme, p: Point) -> Option<usize> {
         (0..self.items.len()).find(|&i| self.item_rect(rect, theme, i).contains(p))
     }
 
-    /// Obsługuje klik: ustawia wybór. Zwraca `true`, gdy wybór się zmienił.
+    /// Handles a click: sets the selection. Returns `true` when the selection changed.
     pub fn click_at(&mut self, rect: Rect, theme: &Theme, p: Point) -> bool {
         match self.index_at(rect, theme, p) {
             Some(i) if i != self.selected => {
@@ -102,7 +102,7 @@ impl NavigationRail {
         self.hovered = p.and_then(|p| self.index_at(rect, theme, p));
     }
 
-    /// Rysuje szynę: tło, wskaźnik zaznaczenia i etykiety (lub inicjały).
+    /// Draws the rail: background, selection indicator and labels (or initials).
     pub fn paint(&self, ctx: &mut PaintCtx, rect: Rect) {
         let theme = *ctx.theme;
         ctx.scene.fill_rect(rect, theme.colors.sidebar_bg);

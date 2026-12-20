@@ -1,10 +1,10 @@
-//! `BottomSheet` — dolny panel (modalny), wysuwany z dołu okna.
+//! `BottomSheet` — bottom sheet (modal), sliding up from the bottom of the window.
 //!
-//! Widget immediate: trzyma stan otwarcia, opcjonalny tytuł i przesunięcie przeciągania.
-//! Aplikacja woła [`BottomSheet::paint`] oraz metody trafień ([`BottomSheet::close_at`],
-//! [`BottomSheet::scrim_at`]) i obsługę przeciągania
+//! Immediate widget: holds the open state, optional title, and drag offset.
+//! The application calls [`BottomSheet::paint`] and hit-test methods ([`BottomSheet::close_at`],
+//! [`BottomSheet::scrim_at`]) and drag handling
 //! ([`BottomSheet::begin_drag`] / [`BottomSheet::update_drag`] / [`BottomSheet::end_drag`]).
-//! Zawartość panelu rysuje aplikacja w [`BottomSheet::content_rect`].
+//! The application draws the sheet content in [`BottomSheet::content_rect`].
 
 use libluna_core::style::weight;
 use libluna_core::{Animation, Color, Easing, Point, Rect, Size, Theme};
@@ -12,23 +12,23 @@ use libluna_core::{Animation, Color, Easing, Point, Rect, Size, Theme};
 use crate::ctx::PaintCtx;
 use crate::icon;
 
-/// Bok obszaru przycisku zamknięcia.
+/// Side of the close button area.
 const CLOSE: f64 = 24.0;
-/// Odstęp „grabbera” od górnej krawędzi.
+/// Gap of the “grabber” from the top edge.
 const HANDLE_TOP: f64 = 8.0;
 
-/// Dolny panel.
+/// Bottom sheet.
 #[derive(Debug, Clone, Default)]
 pub struct BottomSheet {
     title: Option<String>,
     open: bool,
     height: Option<f64>,
-    /// Bieżące przesunięcie w dół podczas przeciągania (px).
+    /// Current downward offset during dragging (px).
     drag: f64,
-    /// Pozycja wskaźnika (y) na początku przeciągania.
+    /// Pointer position (y) at the start of dragging.
     drag_from: Option<f64>,
     hover_close: bool,
-    /// Postęp wysuwania (0 = schowany, 1 = w pełni otwarty).
+    /// Slide progress (0 = hidden, 1 = fully open).
     animation: Animation,
 }
 
@@ -46,7 +46,7 @@ impl BottomSheet {
         self.title = title;
     }
 
-    /// Wysokość panelu (domyślnie z tokenów motywu).
+    /// Sheet height (by default from theme tokens).
     pub fn set_height(&mut self, height: f64) {
         self.height = Some(height);
     }
@@ -60,19 +60,19 @@ impl BottomSheet {
         }
     }
 
-    /// Otwiera/zamyka panel z animacją wysuwania.
+    /// Opens/closes the sheet with slide animation.
     pub fn set_open_animated(&mut self, open: bool) {
         self.set_open_animated_eased(open, Easing::EaseOut);
     }
 
-    /// Jak [`BottomSheet::set_open_animated`], z wyborem krzywej.
+    /// Like [`BottomSheet::set_open_animated`], with a choice of curve.
     pub fn set_open_animated_eased(&mut self, open: bool, easing: Easing) {
         self.open = open;
         self.animation.set_easing(easing);
         self.animation.animate_to(if open { 1.0 } else { 0.0 });
     }
 
-    /// Krok animacji wysuwania; zwraca `true`, gdy trwa dalej.
+    /// Slide animation step; returns `true` while it continues.
     pub fn advance(&mut self, dt: f64, duration: f64) -> bool {
         self.animation.advance(dt, duration)
     }
@@ -81,7 +81,7 @@ impl BottomSheet {
         self.animation.is_animating()
     }
 
-    /// Postęp wysuwania (0..1).
+    /// Slide progress (0..1).
     pub fn progress(&self) -> f64 {
         self.animation.value()
     }
@@ -98,32 +98,32 @@ impl BottomSheet {
         self.height.unwrap_or(theme.metrics.sheet.height)
     }
 
-    /// Prostokąt panelu (przyklejony do dołu, z uwzględnieniem przeciągania).
+    /// Sheet rectangle (anchored to the bottom, accounting for dragging).
     ///
-    /// To geometria **docelowa** (ustabilizowana) — używana przez trafienia i układ treści.
-    /// Wizualne wysuwanie dodaje [`BottomSheet::slide_offset`] tylko w `paint`.
+    /// This is the **target** (stabilized) geometry — used by hit tests and content layout.
+    /// Visual sliding adds [`BottomSheet::slide_offset`] only in `paint`.
     pub fn sheet_rect(&self, size: Size, theme: &Theme) -> Rect {
         let h = self.height(theme);
         Rect::from_xywh(0.0, size.height - h + self.drag, size.width, h)
     }
 
-    /// Dodatkowe przesunięcie w dół podczas wysuwania (0, gdy w pełni otwarty).
+    /// Additional downward offset during sliding (0 when fully open).
     fn slide_offset(&self, theme: &Theme) -> f64 {
         (1.0 - self.animation.value().clamp(0.0, 1.0)) * self.height(theme)
     }
 
-    /// Pełnoekranowe tło przygaszające.
+    /// Full-screen dimming scrim.
     pub fn scrim_rect(&self, size: Size) -> Rect {
         Rect::from_xywh(0.0, 0.0, size.width, size.height)
     }
 
-    /// Strefa chwytu do przeciągania (nagłówek z „grabberem”).
+    /// Drag handle zone (header with the “grabber”).
     pub fn drag_zone(&self, size: Size, theme: &Theme) -> Rect {
         let s = self.sheet_rect(size, theme);
         Rect::from_xywh(s.x(), s.y(), s.width(), theme.metrics.sheet.header)
     }
 
-    /// Prostokąt „grabbera” (dla danej geometrii panelu).
+    /// “Grabber” rectangle (for the given sheet geometry).
     fn grabber_in(&self, sheet: Rect, theme: &Theme) -> Rect {
         let m = theme.metrics.sheet;
         Rect::from_xywh(
@@ -134,24 +134,24 @@ impl BottomSheet {
         )
     }
 
-    /// Prostokąt „grabbera”.
+    /// “Grabber” rectangle.
     pub fn grabber_rect(&self, size: Size, theme: &Theme) -> Rect {
         self.grabber_in(self.sheet_rect(size, theme), theme)
     }
 
-    /// Prostokąt przycisku zamknięcia (dla danej geometrii panelu).
+    /// Close button rectangle (for the given sheet geometry).
     fn close_in(&self, sheet: Rect, theme: &Theme) -> Rect {
         let md = theme.spacing.md;
         let cy = sheet.y() + theme.metrics.sheet.header / 2.0;
         Rect::from_xywh(sheet.right() - md - CLOSE, cy - CLOSE / 2.0, CLOSE, CLOSE)
     }
 
-    /// Prostokąt przycisku zamknięcia.
+    /// Close button rectangle.
     pub fn close_rect(&self, size: Size, theme: &Theme) -> Rect {
         self.close_in(self.sheet_rect(size, theme), theme)
     }
 
-    /// Obszar zawartości (poniżej nagłówka).
+    /// Content area (below the header).
     pub fn content_rect(&self, size: Size, theme: &Theme) -> Rect {
         let s = self.sheet_rect(size, theme);
         let header = theme.metrics.sheet.header;
@@ -163,34 +163,34 @@ impl BottomSheet {
         )
     }
 
-    /// Czy punkt trafia w przycisk zamknięcia.
+    /// Whether the point hits the close button.
     pub fn close_at(&self, size: Size, theme: &Theme, p: Point) -> bool {
         self.open && self.close_rect(size, theme).contains(p)
     }
 
-    /// Czy punkt trafia w tło poza panelem (klik zamykający).
+    /// Whether the point hits the scrim outside the sheet (closing click).
     pub fn scrim_at(&self, size: Size, theme: &Theme, p: Point) -> bool {
         self.open && !self.sheet_rect(size, theme).contains(p)
     }
 
-    /// Czy punkt trafia w strefę przeciągania panelu.
+    /// Whether the point hits the sheet's drag zone.
     pub fn drag_zone_at(&self, size: Size, theme: &Theme, p: Point) -> bool {
         self.open && self.drag_zone(size, theme).contains(p)
     }
 
-    /// Rozpoczyna przeciąganie od pozycji wskaźnika `y`.
+    /// Starts dragging from pointer position `y`.
     pub fn begin_drag(&mut self, y: f64) {
         self.drag_from = Some(y);
     }
 
-    /// Aktualizuje przeciągnięcie (w dół).
+    /// Updates the drag (downward).
     pub fn update_drag(&mut self, y: f64) {
         if let Some(from) = self.drag_from {
             self.drag = (y - from).max(0.0);
         }
     }
 
-    /// Kończy przeciąganie; zwraca `true`, jeśli panel został zamknięty.
+    /// Ends dragging; returns `true` if the sheet was closed.
     pub fn end_drag(&mut self, theme: &Theme) -> bool {
         let dismissed = self.drag > theme.metrics.sheet.dismiss;
         if dismissed {
@@ -202,7 +202,7 @@ impl BottomSheet {
         dismissed
     }
 
-    /// Rysuje przygaszenie i panel (na wierzchu sceny).
+    /// Draws the scrim and sheet (on top of the scene).
     pub fn paint(&self, ctx: &mut PaintCtx, size: Size) {
         let progress = self.animation.value();
         if progress <= 0.001 {

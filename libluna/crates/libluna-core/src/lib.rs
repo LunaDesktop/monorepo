@@ -1,62 +1,43 @@
 //! # libluna-core
 //!
-//! Fundament libLuny: prymitywy niezależne od platformy ani backendu rysowania.
+//! Foundation of libLuna: primitives independent of the platform or drawing backend.
 //!
-//! - [`geometry`] — `Point`, `Size`, `Rect`, `Insets` (w pikselach logicznych).
-//! - [`color`] — [`Color`] w przestrzeni sRGB z kanałem alfa.
-//! - [`scale`] — [`Scale`] do przeliczania pikseli logicznych na fizyczne.
-//! - [`event`] — [`Event`] i towarzyszące typy wejścia.
-//! - [`motion`] — krzywe [`Easing`] i interpolacja [`lerp`] (matematyka ruchu).
-//! - [`runtime`] — wybór katalogu `XDG_RUNTIME_DIR` (wspólny dla kompozytora i klientów).
-//! - [`style`] — tokeny wyglądu ([`style::Theme`], spacing, radius, typografia).
+//! - [`geometry`] — `Point`, `Size`, `Rect`, `Insets` (in logical pixels).
+//! - [`color`] — [`Color`] in sRGB space with an alpha channel.
+//! - [`scale`] — [`Scale`] for converting logical pixels to physical.
+//! - [`event`] — [`Event`] and accompanying input types.
+//! - [`motion`] — [`Easing`] curves and [`lerp`] interpolation (motion math).
+//! - [`runtime`] — choosing the `XDG_RUNTIME_DIR` directory (shared by compositor and clients).
+//! - [`style`] — appearance tokens ([`style::Theme`], spacing, radius, typography).
 //!
-//! Moduł nie zależy od Waylanda ani od konkretnego rasteryzatora — jest wspólnym
-//! słownikiem typów dla całej reszty toolkitu.
+//! The module does not depend on Wayland or a specific rasterizer — it is the shared
+//! dictionary of types for the entire rest of the toolkit.
 
-/// Wersja środowiska Luna (wydanie), niezależna od wersji pojedynczych pakietów.
+/// Version of the Luna environment (release), independent of individual package versions.
 pub const VERSION: &str = "0.20.0";
 
-/// Kryptonim bieżącego wydania Luny.
+/// Codename of the current Luna release.
 pub const CODENAME: &str = "Luna Island";
 
-pub mod accessibility;
-pub mod accounts;
-pub mod appearance;
-pub mod civil;
-pub mod clock_state;
-pub mod color;
-pub mod compositor;
-pub mod config;
-pub mod desktop;
-pub mod display;
-pub mod egg;
-pub mod equalizer;
-pub mod event;
-pub mod fonts;
-pub mod geometry;
-pub mod greeter;
-pub mod holidays;
-pub mod icons;
-pub mod idle;
-pub mod input;
-pub mod lock;
-pub mod motion;
-pub mod os;
-pub mod panel_settings;
-pub mod region;
-pub mod runtime;
-pub mod scale;
-pub mod shortcuts;
-pub mod style;
-pub mod theme_file;
-pub mod trusted;
-pub mod window_settings;
-pub mod workspaces;
+pub mod primitives;
+pub mod system;
+pub mod theme;
+
+// Compatibility re-exports: every historical `libluna_core::<module>` path
+// keeps working while modules are grouped by responsibility.
+pub use primitives::{civil, color, event, geometry, motion, scale};
+pub use system::{
+    accounts, clock_state, compositor, config, cursor, desktop, display, egg, equalizer, fonts,
+    greeter, holidays, icons, idle, input, lock, printers, region, runtime, shortcuts, sound,
+    workspaces,
+};
+pub use theme::{accessibility, appearance, panel_settings, style, theme_file, window_settings};
 
 pub use accessibility::{AccessibilitySettings, TEXT_SCALE_CHOICES};
 pub use appearance::{system_dark, Accent, ThemePreference, ThemeSettings};
 pub use color::Color;
 pub use compositor::CompositorSettings;
+pub use cursor::{CursorChoice, CursorSettings, CursorThemeInfo};
 pub use desktop::{DesktopEntry, DesktopItemKind, DesktopSettings};
 pub use display::{DisplaySettings, OutputMode, OutputPreference};
 pub use event::{
@@ -71,7 +52,6 @@ pub use input::{
 };
 pub use lock::{LockSettings, LockWallpaper};
 pub use motion::{lerp, Animation, Easing};
-pub use os::name as os_name;
 pub use panel_settings::{PanelLook, PanelPosition, PanelSettings, TrayStyle};
 pub use region::RegionSettings;
 pub use scale::Scale;

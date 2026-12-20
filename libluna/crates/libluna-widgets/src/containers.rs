@@ -1,23 +1,23 @@
-//! Kontenery GTK4: `CenterBox`, `Grid`, `Paned`, `Stack`, `ActionBar`, `PopoverMenuBar`.
+//! GTK4 containers: `CenterBox`, `Grid`, `Paned`, `Stack`, `ActionBar`, `PopoverMenuBar`.
 //!
-//! `Box` w modelu libLuny to stos drzewa układu ([`crate::layout::Node::hbox`] /
-//! [`crate::layout::Node::vbox`]); tutaj żyją pozostałe kontenery. Te, które są
-//! wyłącznie geometrią (CenterBox, Grid), mają statyczne funkcje liczące prostokąty;
-//! te ze stanem (Paned, Stack, PopoverMenuBar) rysują się i obsługują trafienia.
+//! `Box` in the libLuna model is a layout tree stack ([`crate::layout::Node::hbox`] /
+//! [`crate::layout::Node::vbox`]); the remaining containers live here. Those that are
+//! purely geometry (CenterBox, Grid) have static functions computing rectangles;
+//! those with state (Paned, Stack, PopoverMenuBar) draw themselves and handle hit tests.
 
 use libluna_core::style::weight;
 use libluna_core::{Animation, Easing, Point, Rect, Size, Theme};
-use libluna_render::TextEngine;
+use libluna_render::TextLayout;
 
 use crate::ctx::PaintCtx;
 use crate::display::Orientation;
 
-/// Trzyczęściowy układ: początek (lewo), środek (na środku), koniec (prawo).
+/// Three-part layout: start (left), center (middle), end (right).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct CenterBox;
 
 impl CenterBox {
-    /// Dzieli `rect` na trzy części; środek jest wyśrodkowany względem całego prostokąta.
+    /// Divides `rect` into three parts; the center is centered relative to the whole rectangle.
     pub fn parts(rect: Rect, start_w: f64, center_w: f64, end_w: f64) -> [Rect; 3] {
         let max = rect.width().max(0.0);
         let start_w = start_w.clamp(0.0, max);
@@ -35,18 +35,18 @@ impl CenterBox {
     }
 }
 
-/// Kontener o stałym położeniu dzieci (`GtkFixed`): dziecko umieszczane jest
-/// we współrzędnych względem kontenera, niezależnie od reszty układu.
+/// Container with fixed child positions (`GtkFixed`): a child is placed
+/// in coordinates relative to the container, independent of the rest of the layout.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Fixed;
 
 impl Fixed {
-    /// Prostokąt dziecka o rozmiarze `w × h` w punkcie `(x, y)` względem `rect`.
+    /// Child rectangle of size `w × h` at point `(x, y)` relative to `rect`.
     pub fn child(rect: Rect, x: f64, y: f64, w: f64, h: f64) -> Rect {
         Rect::from_xywh(rect.x() + x, rect.y() + y, w, h)
     }
 
-    /// Przesuwa gotowy prostokąt dziecka o przesunięcie względne w `rect`.
+    /// Moves a ready child rectangle by a relative offset in `rect`.
     pub fn place(rect: Rect, child: Rect) -> Rect {
         Rect::from_xywh(
             rect.x() + child.x(),
@@ -57,12 +57,12 @@ impl Fixed {
     }
 }
 
-/// Okno na większą treść (`GtkViewport`): mapuje przesuniętą treść na obszar widoku.
+/// Window for larger content (`GtkViewport`): maps shifted content to the view area.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Viewport;
 
 impl Viewport {
-    /// Prostokąt treści o rozmiarze `content`, przesunięty o `offset`, we współrzędnych `view`.
+    /// Content rectangle of size `content`, shifted by `offset`, in `view` coordinates.
     pub fn content_rect(view: Rect, content: Size, offset: Point) -> Rect {
         Rect::from_xywh(
             view.x() - offset.x,
@@ -72,13 +72,13 @@ impl Viewport {
         )
     }
 
-    /// Czy treść nie mieści się w widoku (po którejkolwiek osi).
+    /// Whether the content does not fit in the view (on either axis).
     pub fn overflows(view: Rect, content: Size) -> bool {
         content.width > view.width() + 1e-9 || content.height > view.height() + 1e-9
     }
 }
 
-/// Siatka `rows × cols` z równymi komórkami i odstępem z motywu.
+/// Grid `rows × cols` with equal cells and spacing from the theme.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Grid {
     rows: usize,
@@ -101,7 +101,7 @@ impl Grid {
         self.cols
     }
 
-    /// Wszystkie komórki w kolejności wierszami (row-major).
+    /// All cells in row-major order.
     pub fn cells(&self, rect: Rect, theme: &Theme) -> Vec<Rect> {
         let mut out = Vec::with_capacity(self.rows * self.cols);
         for r in 0..self.rows {
@@ -112,7 +112,7 @@ impl Grid {
         out
     }
 
-    /// Prostokąt komórki `(row, col)`.
+    /// Rectangle of cell `(row, col)`.
     pub fn cell(&self, rect: Rect, theme: &Theme, row: usize, col: usize) -> Rect {
         let gap = theme.metrics.container.gap;
         let cw = ((rect.width() - gap * (self.cols as f64 - 1.0)) / self.cols as f64).max(0.0);
@@ -125,7 +125,7 @@ impl Grid {
         )
     }
 
-    /// Komórka pod punktem `p` (lub `None`).
+    /// Cell at point `p` (or `None`).
     pub fn cell_at(&self, rect: Rect, theme: &Theme, p: Point) -> Option<(usize, usize)> {
         if !rect.contains(p) {
             return None;
@@ -139,7 +139,7 @@ impl Grid {
     }
 }
 
-/// Panel dzielony (dwa dzieci + przesuwany separator).
+/// Split pane (two children + draggable separator).
 #[derive(Debug, Clone, Copy)]
 pub struct Paned {
     orientation: Orientation,
@@ -175,7 +175,7 @@ impl Paned {
         self.orientation
     }
 
-    /// Położenie separatora jako ułamek długości głównej osi (0..1).
+    /// Separator position as a fraction of the main axis length (0..1).
     pub fn position(&self) -> f64 {
         self.position
     }
@@ -207,7 +207,7 @@ impl Paned {
         self.position.clamp(min_f.min(max_f), max_f.max(min_f))
     }
 
-    /// Trzy prostokąty: pierwszy panel, separator, drugi panel.
+    /// Three rectangles: first pane, separator, second pane.
     pub fn split(&self, rect: Rect, theme: &Theme) -> (Rect, Rect, Rect) {
         let thick = theme.metrics.container.separator;
         match self.orientation {
@@ -249,7 +249,7 @@ impl Paned {
         self.split(rect, theme).1
     }
 
-    /// Czy punkt trafia w separator (z tolerancją `hit_pad`).
+    /// Whether the point hits the separator (with tolerance `hit_pad`).
     pub fn separator_hit(&self, rect: Rect, theme: &Theme, p: Point) -> bool {
         let sep = self.separator_rect(rect, theme);
         let pad = theme.metrics.container.hit_pad;
@@ -271,7 +271,7 @@ impl Paned {
         }
     }
 
-    /// Rozpoczyna przeciąganie separatora (jeśli punkt w niego trafia).
+    /// Starts dragging the separator (if the point hits it).
     pub fn begin_drag(&mut self, rect: Rect, theme: &Theme, p: Point) -> bool {
         if self.separator_hit(rect, theme, p) {
             self.dragging = true;
@@ -281,7 +281,7 @@ impl Paned {
         }
     }
 
-    /// Aktualizuje położenie separatora w trakcie przeciągania.
+    /// Updates the separator position during dragging.
     pub fn drag_to(&mut self, rect: Rect, theme: &Theme, p: Point) {
         if !self.dragging {
             return;
@@ -329,33 +329,33 @@ impl Paned {
     }
 }
 
-/// Sposób przejścia między stronami [`Stack`].
+/// Transition mode between [`Stack`] pages.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum StackTransition {
-    /// Bez animacji (natychmiastowa zmiana).
+    /// No animation (instant change).
     #[default]
     None,
-    /// Wsuwanie w poziomie.
+    /// Horizontal slide.
     SlideHorizontal,
-    /// Wsuwanie w pionie.
+    /// Vertical slide.
     SlideVertical,
-    /// Przenikanie (crossfade).
+    /// Crossfade.
     Fade,
 }
 
-/// Pojedyncza klatka strony w trakcie przejścia: prostokąt i krycie (0..1).
+/// Single page frame during a transition: rectangle and opacity (0..1).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct StackFrame {
     pub rect: Rect,
     pub alpha: f64,
 }
 
-/// Stos stron: wiele dzieci, jedno widoczne (bez zakładek).
+/// Page stack: many children, one visible (no tabs).
 ///
-/// W odróżnieniu od [`TabView`](crate::TabView) nie ma paska zakładek — przełączaniem
-/// steruje aplikacja (np. przez [`ViewSwitcher`](crate::ViewSwitcher)). Opcjonalnie zmiana
-/// strony może być animowana ([`StackTransition`]); postęp animacji sterowany jest
-/// z aplikacji przez [`Stack::advance`], a klatki wychodzącej/przychodzącej daje
+/// Unlike [`TabView`](crate::TabView), there is no tab bar — switching
+/// is controlled by the application (e.g. via [`ViewSwitcher`](crate::ViewSwitcher)). Optionally, page
+/// changes can be animated ([`StackTransition`]); animation progress is controlled
+/// from the application via [`Stack::advance`], and outgoing/incoming frames are given by
 /// [`Stack::frames`].
 #[derive(Debug, Clone, Default)]
 pub struct Stack {
@@ -387,12 +387,12 @@ impl Stack {
         self.visible
     }
 
-    /// Indeks strony wychodzącej w trakcie animacji przejścia.
+    /// Index of the outgoing page during a transition animation.
     pub fn previous_index(&self) -> Option<usize> {
         self.previous
     }
 
-    /// Ustawia sposób przejścia między stronami.
+    /// Sets the transition mode between pages.
     pub fn set_transition(&mut self, transition: StackTransition) {
         self.transition = transition;
     }
@@ -401,7 +401,7 @@ impl Stack {
         self.transition
     }
 
-    /// Ustawia krzywą wygładzania przejścia.
+    /// Sets the transition easing curve.
     pub fn set_transition_easing(&mut self, easing: Easing) {
         self.progress.set_easing(easing);
     }
@@ -410,7 +410,7 @@ impl Stack {
         self.previous.is_some() && self.progress.is_animating()
     }
 
-    /// Ustawia widoczną stronę; przy włączonym przejściu startuje animację.
+    /// Sets the visible page; with transition enabled, starts the animation.
     pub fn set_visible_index(&mut self, index: usize) {
         if self.count == 0 {
             return;
@@ -436,7 +436,7 @@ impl Stack {
         self.count - 1
     }
 
-    /// Usuwa stronę (przycina wybór, jeśli trzeba).
+    /// Removes a page (clamps the selection if needed).
     pub fn remove(&mut self, index: usize) {
         if index < self.count {
             self.count -= 1;
@@ -459,8 +459,8 @@ impl Stack {
         }
     }
 
-    /// Krok animacji przejścia; po jej zakończeniu czyści stronę wychodzącą.
-    /// Zwraca `true`, gdy animacja trwa dalej.
+    /// Transition animation step; clears the outgoing page when it finishes.
+    /// Returns `true` while the animation continues.
     pub fn advance(&mut self, dt: f64, duration: f64) -> bool {
         if self.previous.is_none() {
             return false;
@@ -472,7 +472,7 @@ impl Stack {
         animating
     }
 
-    /// Klatki `(wychodząca, przychodząca)` dla bieżącego postępu przejścia.
+    /// Frames `(outgoing, incoming)` for the current transition progress.
     pub fn frames(&self, rect: Rect) -> (StackFrame, StackFrame) {
         let full = |alpha: f64| StackFrame { rect, alpha };
         if self.previous.is_none() {
@@ -534,7 +534,7 @@ impl Stack {
     }
 }
 
-/// Pasek akcji (`ActionBar`): pasek u dołu/góry z akcjami po lewej i prawej.
+/// Action bar (`ActionBar`): bar at the bottom/top with actions on the left and right.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ActionBar;
 
@@ -543,7 +543,7 @@ impl ActionBar {
         theme.metrics.button.height + theme.spacing.xs * 2.0
     }
 
-    /// Prostokąty: `[akcje-początku, akcje-końca]` wewnątrz `rect`.
+    /// Rectangles: `[start-actions, end-actions]` inside `rect`.
     pub fn parts(rect: Rect, theme: &Theme, start_w: f64, end_w: f64) -> [Rect; 2] {
         let pad = theme.spacing.md;
         let h = rect.height();
@@ -568,7 +568,7 @@ impl ActionBar {
     }
 }
 
-/// Pasek menu (`PopoverMenuBar`): rząd przycisków otwierających popovery.
+/// Menu bar (`PopoverMenuBar`): row of buttons opening popovers.
 #[derive(Debug, Clone, Default)]
 pub struct PopoverMenuBar {
     labels: Vec<String>,
@@ -609,8 +609,8 @@ impl PopoverMenuBar {
         self.open = None;
     }
 
-    /// Prostokąty przycisków, jeden za drugim, o szerokości dopasowanej do etykiety.
-    pub fn buttons(&self, rect: Rect, text: &TextEngine, theme: &Theme) -> Vec<Rect> {
+    /// Button rectangles, one after another, with width matched to the label.
+    pub fn buttons(&self, rect: Rect, text: &dyn TextLayout, theme: &Theme) -> Vec<Rect> {
         let m = theme.metrics.button;
         let size = theme.typography.body.size;
         let mut x = rect.x();
@@ -626,7 +626,7 @@ impl PopoverMenuBar {
     pub fn index_at(
         &self,
         rect: Rect,
-        text: &TextEngine,
+        text: &dyn TextLayout,
         theme: &Theme,
         p: Point,
     ) -> Option<usize> {
@@ -635,11 +635,11 @@ impl PopoverMenuBar {
             .position(|b| b.contains(p))
     }
 
-    /// Obsługuje klik: otwiera popover danego przycisku (lub zamyka, gdy ten sam).
+    /// Handles a click: opens the popover of the given button (or closes it when the same).
     pub fn click_at(
         &mut self,
         rect: Rect,
-        text: &TextEngine,
+        text: &dyn TextLayout,
         theme: &Theme,
         p: Point,
     ) -> Option<usize> {

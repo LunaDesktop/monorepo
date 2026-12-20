@@ -1,16 +1,19 @@
-//! `Toast` — krótkie powiadomienie unoszące się nad treścią (nakładka).
+//! `Toast` — short notification floating above the content (overlay).
 //!
-//! Widget immediate: trzyma napis, opcjonalną etykietę akcji i stan otwarcia.
-//! Aplikacja woła [`Toast::paint`] (na samym wierzchu sceny) oraz [`Toast::action_at`]
-//! (klik w akcję — np. „Cofnij”). Czas ukrycia sterowany jest z aplikacji (brak pętli animacji).
+//! Immediate widget: it holds text, an optional action label and the open state.
+//! The application calls [`Toast::paint`] (at the very top of the scene) and [`Toast::action_at`]
+//! (click on the action — e.g. “Undo”). Hide timing is controlled by the application (no animation loop).
 
 use libluna_core::style::{weight, Appearance};
 use libluna_core::{Animation, Easing, Point, Rect, Size, Theme};
+use libluna_render::TextLayout;
+#[cfg(test)]
 use libluna_render::TextEngine;
 
 use crate::ctx::PaintCtx;
+use crate::display::ellipsize_weighted;
 
-/// Powiadomienie („toast”).
+/// Notification (“toast”).
 #[derive(Debug, Clone, Default)]
 pub struct Toast {
     message: String,
@@ -27,7 +30,7 @@ impl Toast {
         }
     }
 
-    /// Ustawia etykietę akcji (np. „Cofnij”).
+    /// Sets the action label (e.g. “Undo”).
     pub fn action(mut self, label: impl Into<String>) -> Self {
         self.action = Some(label.into());
         self
@@ -41,13 +44,13 @@ impl Toast {
         self.action = action;
     }
 
-    /// Pokazuje powiadomienie (natychmiast).
+    /// Shows the notification (immediately).
     pub fn show(&mut self) {
         self.open = true;
         self.animation.jump_to(1.0);
     }
 
-    /// Pokazuje powiadomienie z animacją (wjazd + rozjaśnienie).
+    /// Shows the notification with animation (slide in + fade in).
     pub fn show_animated(&mut self) {
         self.open = true;
         self.animation.set_easing(Easing::EaseOut);
@@ -59,13 +62,13 @@ impl Toast {
         self.animation.jump_to(if open { 1.0 } else { 0.0 });
     }
 
-    /// Ustawia stan z animacją (pokazanie/ukrycie).
+    /// Sets the state with animation (show/hide).
     pub fn set_open_animated(&mut self, open: bool) {
         self.open = open;
         self.animation.animate_to(if open { 1.0 } else { 0.0 });
     }
 
-    /// Krok animacji (`dt` i czas `duration` w sekundach); zwraca `true`, gdy trwa dalej.
+    /// Animation step (`dt` and `duration` in seconds); returns `true` while still running.
     pub fn advance(&mut self, dt: f64, duration: f64) -> bool {
         self.animation.advance(dt, duration)
     }
@@ -74,7 +77,7 @@ impl Toast {
         self.animation.is_animating()
     }
 
-    /// Postęp pokazywania (0..1).
+    /// Show progress (0..1).
     pub fn progress(&self) -> f64 {
         self.animation.value()
     }
@@ -91,19 +94,27 @@ impl Toast {
         self.action.as_deref()
     }
 
-    /// Wysokość powiadomienia (z metryk motywu).
+    /// Notification height (from theme metrics).
     pub fn height(&self, theme: &Theme) -> f64 {
         theme.metrics.toast.height
     }
 
-    /// Prostokąt powiadomienia (wyśrodkowany poziomo, odsunięty od dołu).
-    pub fn rect(&self, size: Size, theme: &Theme, text: &TextEngine) -> Rect {
+    /// Notification rectangle (horizontally centered, offset from the bottom).
+    pub fn rect(&self, size: Size, theme: &Theme, text: &dyn TextLayout) -> Rect {
         let m = theme.metrics.toast;
         let body = theme.typography.body.size;
         let mut w = m.pad_x * 2.0 + text.measure(&self.message, body, weight::NORMAL).width;
-        if let Some(action) = &self.action {
-            w += m.gap + text.measure(action, body, weight::MEDIUM).width;
-        }
+        let action_w = if let Some(action) = &self.action {
+            m.gap + text.measure(action, body, weight::MEDIUM).width
+        } else {
+            0.0
+        };
+        w += action_w;
+        // Na wąskim oknie toast nie może wyjść poza krawędź — wtedy tekst jest
+        // skracany, a akcja zostaje widoczna.
+        let margin = 16.0;
+        let max_w = (size.width - 2.0 * margin).max(m.pad_x * 2.0 + action_w);
+        let w = w.min(max_w);
         Rect::from_xywh(
             (size.width - w) / 2.0,
             size.height - m.margin_bottom - m.height,
@@ -112,8 +123,8 @@ impl Toast {
         )
     }
 
-    /// Prostokąt akcji (jeśli jest), w prawym końcu powiadomienia.
-    pub fn action_rect(&self, size: Size, theme: &Theme, text: &TextEngine) -> Option<Rect> {
+    /// Action rectangle (if any), at the right end of the notification.
+    pub fn action_rect(&self, size: Size, theme: &Theme, text: &dyn TextLayout) -> Option<Rect> {
         let action = self.action.as_ref()?;
         let t = self.rect(size, theme, text);
         let body = theme.typography.body.size;
@@ -127,16 +138,16 @@ impl Toast {
         ))
     }
 
-    /// Czy punkt trafia w akcję powiadomienia.
-    pub fn action_at(&self, size: Size, theme: &Theme, text: &TextEngine, p: Point) -> bool {
+    /// Whether the point hits the notification action.
+    pub fn action_at(&self, size: Size, theme: &Theme, text: &dyn TextLayout, p: Point) -> bool {
         self.open
             && self
                 .action_rect(size, theme, text)
                 .is_some_and(|r| r.contains(p))
     }
 
-    /// Czy punkt trafia w powiadomienie poza jego akcją (klik zamykający).
-    pub fn dismiss_at(&self, size: Size, theme: &Theme, text: &TextEngine, p: Point) -> bool {
+    /// Whether the point hits the notification outside its action (closing click).
+    pub fn dismiss_at(&self, size: Size, theme: &Theme, text: &dyn TextLayout, p: Point) -> bool {
         self.open
             && self.rect(size, theme, text).contains(p)
             && !self
@@ -144,7 +155,7 @@ impl Toast {
                 .is_some_and(|r| r.contains(p))
     }
 
-    /// Rysuje powiadomienie (na wierzchu sceny).
+    /// Draws the notification (on top of the scene).
     pub fn paint(&self, ctx: &mut PaintCtx, size: Size) {
         let progress = self.animation.value();
         if progress <= 0.001 {
@@ -175,20 +186,26 @@ impl Toast {
         ctx.scene.fill_rounded_rect(t, t.height() / 2.0, bg);
 
         let body = theme.typography.body.size;
+        let action_rect = self.action_rect(size, &theme, ctx.text);
+        let message_right = action_rect.map_or(t.right() - m.pad_x, |ar| ar.x() - m.gap);
+        let available = (message_right - (t.x() + m.pad_x)).max(0.0);
+        let message = ellipsize_weighted(&self.message, available, body, weight::NORMAL, ctx.text);
         ctx.label_left(
             t.x() + m.pad_x,
             t.center().y,
-            &self.message,
+            &message,
             body,
             weight::NORMAL,
             fg,
         );
 
-        if let (Some(action), Some(ar)) = (&self.action, self.action_rect(size, &theme, ctx.text)) {
+        if let (Some(action), Some(ar)) = (&self.action, action_rect) {
+            let available = (ar.width() - 2.0 * theme.spacing.sm).max(0.0);
+            let action = ellipsize_weighted(action, available, body, weight::MEDIUM, ctx.text);
             ctx.label_center(
                 ar.center().x,
                 ar.center().y,
-                action,
+                &action,
                 body,
                 weight::MEDIUM,
                 colors.accent.scale_alpha(alpha),
@@ -251,6 +268,23 @@ mod tests {
         assert!((r.center().x - 450.0).abs() < 1e-9);
         assert!((r.bottom() - (800.0 - theme.metrics.toast.margin_bottom)).abs() < 1e-9);
         assert!(toast.action_rect(size(), &theme, &text).is_none());
+    }
+
+    #[test]
+    fn long_toast_fits_a_narrow_window() {
+        let theme = Theme::light();
+        let text = TextEngine::system();
+        let mut toast =
+            Toast::new("Bardzo długi komunikat o zapisie pliku, który nie zmieści się na ekranie")
+                .action("Cofnij");
+        toast.show();
+        let narrow = Size::new(260.0, 400.0);
+        let r = toast.rect(narrow, &theme, &text);
+        assert!(r.x() >= 16.0 - 1e-6);
+        assert!(r.right() <= narrow.width - 16.0 + 1e-6);
+        // Akcja nadal mieści się w powiadomieniu.
+        let ar = toast.action_rect(narrow, &theme, &text).unwrap();
+        assert!(ar.right() <= r.right());
     }
 
     #[test]

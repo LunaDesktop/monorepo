@@ -4,7 +4,7 @@ use libluna_core::style::weight;
 use libluna_core::{
     ButtonState, Event, Insets, KeyEvent, PointerButton, Rect, Size, Theme, WindowEvent,
 };
-use libluna_render::{Scene, TextEngine};
+use libluna_render::{Scene, TextLayout};
 use libluna_widgets::{
     BottomSheet, Button, ButtonVariant, ControlsSide, HeaderBar, MenuButton, PaintCtx,
     PreferencesDialog, TitleAlign, ViewSwitcher, WindowControl,
@@ -51,20 +51,17 @@ struct Chrome {
     content: Rect,
 }
 
-fn chrome(size: Size, theme: &Theme, text: &TextEngine) -> Chrome {
+fn chrome(app: &App, size: Size, theme: &Theme, text: &dyn TextLayout) -> Chrome {
+    let title = app.tr("Calculator");
     let header = Rect::from_xywh(0.0, 0.0, size.width, theme.metrics.headerbar.height);
     let header_bar = HeaderBar::new()
-        .title(libluna_i18n::tr("Calculator"))
+        .title(title.clone())
         .title_align(TitleAlign::Start)
         .controls(ControlsSide::Right);
     let available = header_bar.controls_layout(header, theme).content;
 
     let title_width = text
-        .measure(
-            &libluna_i18n::tr("Calculator"),
-            theme.typography.body.size,
-            weight::BOLD,
-        )
+        .measure(&title, theme.typography.body.size, weight::BOLD)
         .width;
 
     let menu_h = MenuButton::burger()
@@ -106,8 +103,8 @@ fn chrome(size: Size, theme: &Theme, text: &TextEngine) -> Chrome {
 }
 
 /// Prostokąt przycisku menu — używany też przez podglądy headless.
-pub fn menu_anchor(size: Size, theme: &Theme, text: &TextEngine) -> Rect {
-    chrome(size, theme, text).menu
+pub fn menu_anchor(app: &App, size: Size, theme: &Theme, text: &dyn TextLayout) -> Rect {
+    chrome(app, size, theme, text).menu
 }
 
 fn paint_card(ctx: &mut PaintCtx, rect: Rect) {
@@ -127,10 +124,10 @@ fn is_hovered(app: &App, rect: Rect) -> bool {
 }
 
 /// Rysuje całą klatkę i zbiera regiony kliknięć.
-pub fn paint(app: &mut App, scene: &mut Scene, size: Size, theme: &Theme, text: &TextEngine) {
+pub fn paint(app: &mut App, scene: &mut Scene, size: Size, theme: &Theme, text: &dyn TextLayout) {
     app.hits.clear();
 
-    let layout = chrome(size, theme, text);
+    let layout = chrome(app, size, theme, text);
     let mut ctx = PaintCtx::new(scene, theme, text);
 
     ctx.scene.fill_rect(
@@ -139,7 +136,7 @@ pub fn paint(app: &mut App, scene: &mut Scene, size: Size, theme: &Theme, text: 
     );
 
     HeaderBar::new()
-        .title(libluna_i18n::tr("Calculator"))
+        .title(app.tr("Calculator"))
         .title_align(TitleAlign::Start)
         .controls(ControlsSide::Right)
         .paint(&mut ctx, layout.header, app.controls_hover);
@@ -158,8 +155,8 @@ pub fn paint(app: &mut App, scene: &mut Scene, size: Size, theme: &Theme, text: 
     }
 
     if app.history_sheet.is_open() {
-        app.history_sheet
-            .set_title(Some(libluna_i18n::tr("History")));
+        let title = app.tr("History");
+        app.history_sheet.set_title(Some(title));
         app.hits.clear();
         paint_history(app, &mut ctx, size);
     }
@@ -181,7 +178,7 @@ fn paint_menu_button(app: &mut App, ctx: &mut PaintCtx, rect: Rect) {
     button.paint(ctx, rect);
 }
 
-fn menu_panel(state: &MenuState, size: Size, theme: &Theme, text: &TextEngine) -> Rect {
+fn menu_panel(state: &MenuState, size: Size, theme: &Theme, text: &dyn TextLayout) -> Rect {
     let width = state.menu.width(text, theme);
     state
         .menu
@@ -191,7 +188,7 @@ fn menu_panel(state: &MenuState, size: Size, theme: &Theme, text: &TextEngine) -
 fn paint_mode_switch(app: &mut App, ctx: &mut PaintCtx, rect: Rect) {
     let labels: Vec<String> = Mode::ALL
         .iter()
-        .map(|mode| libluna_i18n::tr(mode.title_key()))
+        .map(|mode| app.tr(mode.title_key()))
         .collect();
     let mut switcher = ViewSwitcher::new(labels);
     switcher.set_selected(app.mode.index());
@@ -296,16 +293,13 @@ fn paint_display(app: &mut App, ctx: &mut PaintCtx, rect: Rect) {
     );
 
     let (message, color) = if let Some(error) = app.error {
-        (libluna_i18n::tr(error), theme.colors.error)
+        (app.tr(error), theme.colors.error)
     } else if let Some(preview) = app.preview() {
         (format!("= {preview}"), theme.colors.dim_text)
     } else if app.just_evaluated {
         (String::new(), theme.colors.dim_text)
     } else {
-        (
-            libluna_i18n::tr("Type an expression"),
-            theme.colors.dim_text,
-        )
+        (app.tr("Type an expression"), theme.colors.dim_text)
     };
 
     if !message.is_empty() {
@@ -320,8 +314,8 @@ fn paint_display(app: &mut App, ctx: &mut PaintCtx, rect: Rect) {
     }
 }
 
-fn settings_dialog() -> PreferencesDialog {
-    PreferencesDialog::new(libluna_i18n::tr("Calculator Settings"), 300.0)
+fn settings_dialog(app: &App) -> PreferencesDialog {
+    PreferencesDialog::new(app.tr("Calculator Settings"), 300.0)
 }
 
 struct SettingsLayout {
@@ -331,8 +325,8 @@ struct SettingsLayout {
     done: Rect,
 }
 
-fn settings_layout(size: Size, theme: &Theme) -> SettingsLayout {
-    let rects = settings_dialog().rects(size, theme);
+fn settings_layout(app: &App, size: Size, theme: &Theme) -> SettingsLayout {
+    let rects = settings_dialog(app).rects(size, theme);
     let pad = theme.spacing.lg;
     let inner = rects.content.deflate(Insets::new(pad, pad, pad, pad));
     let row_h = 52.0;
@@ -364,14 +358,11 @@ fn settings_layout(size: Size, theme: &Theme) -> SettingsLayout {
 }
 
 fn paint_settings(app: &App, ctx: &mut PaintCtx, size: Size) {
-    settings_dialog().paint(ctx, size);
+    settings_dialog(app).paint(ctx, size);
     let theme = *ctx.theme;
-    let lay = settings_layout(size, &theme);
+    let lay = settings_layout(app, size, &theme);
     let body = theme.typography.body.size;
-    let labels = [
-        libluna_i18n::tr("Angle unit"),
-        libluna_i18n::tr("Start mode"),
-    ];
+    let labels = [app.tr("Angle unit"), app.tr("Start mode")];
     for (i, label) in labels.iter().enumerate() {
         ctx.label_left(
             lay.rows[i].x() + 12.0,
@@ -400,8 +391,7 @@ fn paint_settings(app: &App, ctx: &mut PaintCtx, size: Size) {
     );
     angle.paint(ctx, lay.angle_seg);
 
-    let mut mode =
-        ViewSwitcher::new([libluna_i18n::tr("Standard"), libluna_i18n::tr("Scientific")]);
+    let mut mode = ViewSwitcher::new([app.tr("Standard"), app.tr("Scientific")]);
     mode.set_selected(app.prefs.start_mode.index());
     mode.set_hovered(
         app.pointer
@@ -409,7 +399,7 @@ fn paint_settings(app: &App, ctx: &mut PaintCtx, size: Size) {
     );
     mode.paint(ctx, lay.mode_seg);
 
-    let mut done = Button::new(libluna_i18n::tr("Done")).variant(ButtonVariant::Suggested);
+    let mut done = Button::new(app.tr("Done")).variant(ButtonVariant::Suggested);
     done.set_hovered(is_hovered(app, lay.done));
     done.paint(ctx, lay.done);
 }
@@ -441,7 +431,7 @@ fn paint_history(app: &mut App, ctx: &mut PaintCtx, size: Size) {
     let theme = *ctx.theme;
     let lay = history_layout(&app.history_sheet, size, &theme);
 
-    let mut clear = Button::new(libluna_i18n::tr("Clear history"))
+    let mut clear = Button::new(app.tr("Clear history"))
         .variant(ButtonVariant::Default)
         .enabled(!app.history.is_empty());
     clear.set_hovered(is_hovered(app, lay.clear));
@@ -454,7 +444,7 @@ fn paint_history(app: &mut App, ctx: &mut PaintCtx, size: Size) {
         ctx.label_center(
             lay.list.center().x,
             lay.list.center().y,
-            &libluna_i18n::tr("No calculations yet"),
+            &app.tr("No calculations yet"),
             theme.typography.body.size,
             weight::NORMAL,
             theme.colors.dim_text,
@@ -645,7 +635,7 @@ pub fn handle_events(
     events: &[Event],
     size: Size,
     theme: &Theme,
-    text: &TextEngine,
+    text: &dyn TextLayout,
 ) {
     // Modalne okna i menu przechwytują wejście, zanim trafi ono do klawiatury.
     if app.about.is_some() {
@@ -665,7 +655,7 @@ pub fn handle_events(
         return;
     }
 
-    let layout = chrome(size, theme, text);
+    let layout = chrome(app, size, theme, text);
     let header = HeaderBar::new().controls(ControlsSide::Right);
 
     for event in events {
@@ -723,9 +713,9 @@ fn handle_menu_events(
     events: &[Event],
     size: Size,
     theme: &Theme,
-    text: &TextEngine,
+    text: &dyn TextLayout,
 ) {
-    let anchor = menu_anchor(size, theme, text);
+    let anchor = menu_anchor(app, size, theme, text);
     if let Some(state) = &mut app.menu {
         state.anchor = anchor;
     }
@@ -797,7 +787,7 @@ fn handle_about_events(
     events: &[Event],
     size: Size,
     theme: &Theme,
-    text: &TextEngine,
+    text: &dyn TextLayout,
 ) {
     for event in events {
         match event {
@@ -875,8 +865,8 @@ fn handle_history_events(app: &mut App, events: &[Event], size: Size, theme: &Th
 }
 
 fn handle_settings_events(app: &mut App, events: &[Event], size: Size, theme: &Theme) {
-    let dialog = settings_dialog();
-    let lay = settings_layout(size, theme);
+    let dialog = settings_dialog(app);
+    let lay = settings_layout(app, size, theme);
 
     for event in events {
         match event {
@@ -901,10 +891,7 @@ fn handle_settings_events(app: &mut App, events: &[Event], size: Size, theme: &T
                     });
                 }
 
-                let mode = ViewSwitcher::new([
-                    libluna_i18n::tr("Standard"),
-                    libluna_i18n::tr("Scientific"),
-                ]);
+                let mode = ViewSwitcher::new([app.tr("Standard"), app.tr("Scientific")]);
                 if let Some(index) = mode.index_at(lay.mode_seg, button.position) {
                     app.set_start_mode(Mode::from_index(index));
                 }
@@ -968,6 +955,7 @@ fn handle_key(app: &mut App, key: &KeyEvent) {
 mod tests {
     use super::*;
     use libluna_core::{Point, PointerEvent};
+    use libluna_render::TextEngine;
 
     fn paint_standard(app: &mut App) -> (Size, Theme, TextEngine) {
         let size = Size::new(900.0, 680.0);
@@ -978,7 +966,7 @@ mod tests {
         (size, theme, text)
     }
 
-    fn click(app: &mut App, size: Size, theme: &Theme, text: &TextEngine, point: Point) {
+    fn click(app: &mut App, size: Size, theme: &Theme, text: &dyn TextLayout, point: Point) {
         let event = Event::PointerButton(PointerEvent {
             position: point,
             button: PointerButton::Left,
@@ -1005,7 +993,7 @@ mod tests {
     fn burger_opens_menu() {
         let mut app = App::new();
         let (size, theme, text) = paint_standard(&mut app);
-        let layout = chrome(size, &theme, &text);
+        let layout = chrome(&app, size, &theme, &text);
         click(&mut app, size, &theme, &text, layout.menu.center());
         assert!(app.menu.is_some());
     }
@@ -1015,7 +1003,7 @@ mod tests {
         let mut app = App::new();
         app.open_settings();
         let (size, theme, text) = paint_standard(&mut app);
-        let lay = settings_layout(size, &theme);
+        let lay = settings_layout(&app, size, &theme);
 
         let rad = ViewSwitcher::new(["DEG", "RAD"]).segments(lay.angle_seg)[1].center();
         click(&mut app, size, &theme, &text, rad);

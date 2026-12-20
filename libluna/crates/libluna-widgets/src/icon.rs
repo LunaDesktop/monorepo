@@ -1,4 +1,4 @@
-//! Współdzielone ikony rysowane wektorowo (bez zależności od fontu).
+//! Shared vector-drawn icons (no font dependency).
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -13,7 +13,7 @@ use libluna_render::{decode_svg, ImageData, Scene};
 
 use crate::ctx::PaintCtx;
 
-/// Strzałka w dół (chevron); środek w `center`, rozpiętość `size`, grubość `width`.
+/// Down arrow (chevron); center at `center`, span `size`, thickness `width`.
 pub fn chevron_down(paint: &mut PaintCtx, color: Color, center: Point, size: f64, width: f64) {
     paint.scene.stroke_line(
         Point::new(center.x - size, center.y - size * 0.5),
@@ -29,7 +29,7 @@ pub fn chevron_down(paint: &mut PaintCtx, color: Color, center: Point, size: f64
     );
 }
 
-/// Strzałka w górę (chevron); środek w `center`, rozpiętość `size`, grubość `width`.
+/// Up arrow (chevron); center at `center`, span `size`, thickness `width`.
 pub fn chevron_up(paint: &mut PaintCtx, color: Color, center: Point, size: f64, width: f64) {
     paint.scene.stroke_line(
         Point::new(center.x - size, center.y + size * 0.5),
@@ -45,7 +45,7 @@ pub fn chevron_up(paint: &mut PaintCtx, color: Color, center: Point, size: f64, 
     );
 }
 
-/// Strzałka w prawo (chevron); środek w `center`, rozpiętość `size`, grubość `width`.
+/// Right arrow (chevron); center at `center`, span `size`, thickness `width`.
 pub fn chevron_right(paint: &mut PaintCtx, color: Color, center: Point, size: f64, width: f64) {
     paint.scene.stroke_line(
         Point::new(center.x - size * 0.45, center.y - size),
@@ -61,7 +61,7 @@ pub fn chevron_right(paint: &mut PaintCtx, color: Color, center: Point, size: f6
     );
 }
 
-/// Strzałka w lewo (chevron); środek w `center`, rozpiętość `size`, grubość `width`.
+/// Left arrow (chevron); center at `center`, span `size`, thickness `width`.
 pub fn chevron_left(paint: &mut PaintCtx, color: Color, center: Point, size: f64, width: f64) {
     paint.scene.stroke_line(
         Point::new(center.x + size * 0.45, center.y - size),
@@ -77,7 +77,7 @@ pub fn chevron_left(paint: &mut PaintCtx, color: Color, center: Point, size: f64
     );
 }
 
-/// Lupka (wyszukiwanie); środek w `center`, bok `size`.
+/// Magnifier (search); center at `center`, side `size`.
 pub fn search(paint: &mut PaintCtx, color: Color, center: Point, size: f64) {
     // Lupka: okrąg + rączka pod 45°. Wcześniejsza wersja rysowała okrąg
     // jako zaokrąglony prostokąt i zaczynała rączkę wewnątrz koła — ikona
@@ -93,10 +93,10 @@ pub fn search(paint: &mut PaintCtx, color: Color, center: Point, size: f64) {
     paint.scene.stroke_polyline(&[start, end], 1.7, color);
 }
 
-/// Ikona katalogu (folder) w prostokącie `box_`.
+/// Folder icon in rectangle `box_`.
 ///
-/// W stylu pastelowym folder jest maślany, z jaśniejszym paskiem u góry;
-/// w trybie monochromatycznym zachowuje kolor przekazany przez wywołującego.
+/// In pastel style the folder is buttery, with a lighter strip on top;
+/// in monochrome mode it keeps the color provided by the caller.
 pub fn folder(paint: &mut PaintCtx, color: Color, box_: Rect) {
     // Zestaw zewnętrzny (np. Papirus albo instalowany Luna-Icons) ma własną
     // ikonę katalogu; dopiero gdy jej brak, rysujemy wektorowy folder Luny.
@@ -140,7 +140,7 @@ pub fn folder(paint: &mut PaintCtx, color: Color, box_: Rect) {
     }
 }
 
-/// Ikona pliku (kartka z zagiętym rogiem) w prostokącie `box_`.
+/// File icon (page with folded corner) in rectangle `box_`.
 pub fn file(paint: &mut PaintCtx, color: Color, box_: Rect) {
     // Ten sam mechanizm co dla katalogów: zewnętrzny zestaw może dostarczyć
     // ikonę ogólnego pliku (`text-x-generic`).
@@ -206,7 +206,7 @@ pub fn file(paint: &mut PaintCtx, color: Color, box_: Rect) {
     }
 }
 
-/// Krzyżyk (zamknięcie); środek w `box_`, ramię `arm`.
+/// Cross (close); center at `box_`, arm `arm`.
 pub fn close(paint: &mut PaintCtx, color: Color, box_: Rect, arm: f64) {
     let c = box_.center();
     paint.scene.stroke_line(
@@ -223,7 +223,7 @@ pub fn close(paint: &mut PaintCtx, color: Color, box_: Rect, arm: f64) {
     );
 }
 
-/// Pozioma kreska (minimalizacja).
+/// Horizontal line (minimize).
 pub fn minimize(paint: &mut PaintCtx, color: Color, box_: Rect, arm: f64) {
     let c = box_.center();
     paint.scene.stroke_line(
@@ -234,7 +234,7 @@ pub fn minimize(paint: &mut PaintCtx, color: Color, box_: Rect, arm: f64) {
     );
 }
 
-/// Kwadrat (maksymalizacja).
+/// Square (maximize).
 pub fn maximize(paint: &mut PaintCtx, color: Color, box_: Rect, half: f64) {
     let c = box_.center();
     paint.scene.stroke_rounded_rect(
@@ -245,7 +245,7 @@ pub fn maximize(paint: &mut PaintCtx, color: Color, box_: Rect, half: f64) {
     );
 }
 
-/// Oko (podgląd hasła); środek w `center`, półszerokość `size`.
+/// Eye (password preview); center at `center`, half-width `size`.
 pub fn eye(paint: &mut PaintCtx, color: Color, center: Point, size: f64) {
     use std::f64::consts::PI;
     let w = size;
@@ -272,7 +272,7 @@ pub fn eye(paint: &mut PaintCtx, color: Color, center: Point, size: f64) {
     );
 }
 
-/// Oko przekreślone (hasło ukryte).
+/// Crossed-out eye (hidden password).
 pub fn eye_off(paint: &mut PaintCtx, color: Color, center: Point, size: f64) {
     eye(paint, color, center, size);
     paint.scene.stroke_line(
@@ -283,7 +283,7 @@ pub fn eye_off(paint: &mut PaintCtx, color: Color, center: Point, size: f64) {
     );
 }
 
-/// Kłódka (pole hasła); środek w `center`, bok `size`.
+/// Padlock (password field); center at `center`, side `size`.
 pub fn lock(paint: &mut PaintCtx, color: Color, center: Point, size: f64) {
     use std::f64::consts::PI;
     let body = Rect::from_xywh(
@@ -330,7 +330,7 @@ pub fn lock(paint: &mut PaintCtx, color: Color, center: Point, size: f64) {
     );
 }
 
-/// Koło zębate (ustawienia); środek w `center`, bok `size`.
+/// Gear (settings); center at `center`, side `size`.
 pub fn gear(paint: &mut PaintCtx, color: Color, center: Point, size: f64) {
     use std::f64::consts::TAU;
     // Proporcje dobrane do siatki 24×24: całe koło mieści się w bezpiecznym
@@ -368,7 +368,7 @@ pub fn gear(paint: &mut PaintCtx, color: Color, center: Point, size: f64) {
     paint.scene.stroke_circle(center, ring, size * 0.105, color);
 }
 
-/// Restart (strzałka w kółko); środek w `center`, bok `size`.
+/// Restart (circular arrow); center at `center`, side `size`.
 pub fn restart(paint: &mut PaintCtx, color: Color, center: Point, size: f64) {
     use std::f64::consts::PI;
     let r = size * 0.50;
@@ -411,7 +411,7 @@ pub fn restart(paint: &mut PaintCtx, color: Color, center: Point, size: f64) {
     );
 }
 
-/// Tarcza (tryb awaryjny); środek w `center`, bok `size`.
+/// Shield (safe mode); center at `center`, side `size`.
 pub fn shield(paint: &mut PaintCtx, color: Color, center: Point, size: f64) {
     let left = center.x - size * 0.42;
     let right = center.x + size * 0.42;
@@ -443,7 +443,7 @@ pub fn shield(paint: &mut PaintCtx, color: Color, center: Point, size: f64) {
     );
 }
 
-/// Trzy poziome kreski (menu „hamburger”); środek w `center`, szerokość `size`, grubość `width`.
+/// Three horizontal lines (hamburger menu); center at `center`, width `size`, thickness `width`.
 pub fn burger(paint: &mut PaintCtx, color: Color, center: Point, size: f64, width: f64) {
     for i in -1..=1 {
         let y = center.y + i as f64 * size * 0.42;
@@ -456,10 +456,10 @@ pub fn burger(paint: &mut PaintCtx, color: Color, center: Point, size: f64, widt
     }
 }
 
-/// Ikona przełącznika paska bocznego — wspólna dla wszystkich aplikacji Luny.
+/// Sidebar toggle icon — shared by all Luna applications.
 ///
-/// Prostokąt z wypełnioną lewą kolumną, gdy pasek boczny jest widoczny
-/// (`filled`), albo sam kontur, gdy jest schowany.
+/// A rectangle with a filled left column when the sidebar is visible
+/// (`filled`), or just an outline when it is hidden.
 pub fn sidebar_icon(paint: &mut PaintCtx, color: Color, rect: Rect, filled: bool) {
     let c = rect.center();
     let (w, h) = (18.0, 14.0);
@@ -475,7 +475,7 @@ pub fn sidebar_icon(paint: &mut PaintCtx, color: Color, rect: Rect, filled: bool
 // Nazwany pakiet ikon symbolicznych — rysowany wektorowo, w stylu Luny.
 // ─────────────────────────────────────────────────────────────────────────────
 
-/// Nazwa ikony z pakietu Luny.
+/// Icon name from the Luna set.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum IconName {
     Menu,
@@ -505,7 +505,7 @@ pub enum IconName {
     Home,
     User,
     Info,
-    /// Dzwonek — centrum powiadomień.
+    /// Bell — notification center.
     Bell,
     App,
     Brightness,
@@ -517,6 +517,10 @@ pub enum IconName {
     Image,
     Video,
     Document,
+    /// Paperclip — message attachment.
+    Attachment,
+    /// Unavailable / unloaded image.
+    ImageOff,
     Calculator,
     Game,
     Archive,
@@ -527,28 +531,42 @@ pub enum IconName {
     Sliders,
     Play,
     Pause,
-    /// Okrągła strzałka — odświeżanie / ponowne wczytanie.
+    /// Circular arrow — refresh / reload.
     Refresh,
     Moon,
-    /// Tryb automatyczny (systemowy) — pół słońca, pół księżyca.
+    /// Automatic (system) mode — half sun, half moon.
     Auto,
-    /// Pinezka — „przypnij do launchera”.
+    /// Pin — “pin to launcher”.
     Pin,
-    /// Mikrofon — wskaźnik bezpieczeństwa (aplikacja używa mikrofonu).
+    /// Microphone — security indicator (application is using the microphone).
     Microphone,
-    /// Aparat — wskaźnik bezpieczeństwa (aplikacja używa kamery).
+    /// Camera — security indicator (application is using the camera).
     Camera,
-    /// Kłódka — ekran blokady, prywatność.
+    /// Padlock — lock screen, privacy.
     Lock,
-    /// Tarcza — bezpieczeństwo i prywatność.
+    /// Shield — security and privacy.
     Shield,
-    /// Kropka nagrywania — nagrywanie ekranu.
+    /// Recording dot — screen recording.
     Record,
+    /// Plain folder outline (directories, workspace).
+    Folder,
+    /// Save (floppy disk).
+    Save,
+    /// Undo (curved arrow to the left).
+    Undo,
+    /// Redo (curved arrow to the right).
+    Redo,
+    /// Trash bin.
+    Trash,
+    /// Download (arrow into a tray).
+    Download,
+    /// Share (three connected nodes).
+    Share,
 }
 
 impl IconName {
-    /// Wszystkie ikony z pakietu (kolejność = kolejność w galerii).
-    pub const ALL: [IconName; 56] = [
+    /// All icons from the set (order = order in the gallery).
+    pub const ALL: [IconName; 65] = [
         IconName::Menu,
         IconName::Search,
         IconName::Files,
@@ -586,6 +604,8 @@ impl IconName {
         IconName::Image,
         IconName::Video,
         IconName::Document,
+        IconName::Attachment,
+        IconName::ImageOff,
         IconName::Calculator,
         IconName::Game,
         IconName::Archive,
@@ -605,9 +625,16 @@ impl IconName {
         IconName::Lock,
         IconName::Shield,
         IconName::Record,
+        IconName::Folder,
+        IconName::Save,
+        IconName::Undo,
+        IconName::Redo,
+        IconName::Trash,
+        IconName::Download,
+        IconName::Share,
     ];
 
-    /// Nazwa ikony (do galerii/diagnostyki).
+    /// Icon name (for gallery/diagnostics).
     pub fn name(self) -> &'static str {
         match self {
             IconName::Menu => "Menu",
@@ -647,6 +674,8 @@ impl IconName {
             IconName::Image => "Image",
             IconName::Video => "Video",
             IconName::Document => "Document",
+            IconName::Attachment => "Attachment",
+            IconName::ImageOff => "ImageOff",
             IconName::Calculator => "Calculator",
             IconName::Game => "Game",
             IconName::Archive => "Archive",
@@ -666,11 +695,18 @@ impl IconName {
             IconName::Lock => "Lock",
             IconName::Shield => "Shield",
             IconName::Record => "Record",
+            IconName::Folder => "Folder",
+            IconName::Save => "Save",
+            IconName::Undo => "Undo",
+            IconName::Redo => "Redo",
+            IconName::Trash => "Trash",
+            IconName::Download => "Download",
+            IconName::Share => "Share",
         }
     }
 }
 
-/// Współrzędne w siatce 24×24 mapowane na prostokąt docelowy.
+/// Coordinates on a 24×24 grid mapped to the target rectangle.
 struct Grid {
     ox: f64,
     oy: f64,
@@ -697,7 +733,7 @@ impl Grid {
     }
 }
 
-/// Punkty łuku (środek `c`, promień `r`, kąty w stopniach, y w dół).
+/// Arc points (center `c`, radius `r`, angles in degrees, y downward).
 fn arc(c: Point, r: f64, a0: f64, a1: f64, segs: usize) -> Vec<Point> {
     (0..=segs)
         .map(|i| {
@@ -708,12 +744,12 @@ fn arc(c: Point, r: f64, a0: f64, a1: f64, segs: usize) -> Vec<Point> {
         .collect()
 }
 
-/// Grocik strzałki odświeżania na końcu łuku (współrzędne siatki 24×24).
+/// Arrowhead of the refresh arrow at the end of the arc (24×24 grid coordinates).
 ///
-/// `angle` to kąt końca łuku w stopniach; `forward` to długość grocika wzdłuż
-/// kierunku obrotu, a `wing` — połowa rozpiętości jego podstawy. Zwraca trzy
-/// punkty trójkąta: skrzydło–tip–skrzydło. Grocik leży **za** końcem łuku, dzięki
-/// czemu czyta się jak strzałka, a nie jak zadzior.
+/// `angle` is the angle of the arc end in degrees; `forward` is the arrowhead length along
+/// the rotation direction, and `wing` — half the span of its base. Returns three
+/// triangle points: wing–tip–wing. The arrowhead lies **behind** the arc end, thanks
+/// to which it reads as an arrow, not as a barb.
 fn refresh_arrowhead(
     cx: f64,
     cy: f64,
@@ -735,11 +771,11 @@ fn refresh_arrowhead(
     ]
 }
 
-/// Rysuje ikonę z pakietu w prostokącie `rect` w zadanym kolorze (styl symboliczny).
-/// Nazwy freedesktop dla ikon, które mają sens w zewnętrznym zestawie.
+/// Draws an icon from the set in rectangle `rect` in the given color (symbolic style).
+/// Freedesktop names for icons that make sense in an external set.
 ///
-/// Świadomie pomijamy kontrolki UI (menu, strzałki, „×”, „+”), żeby zmiana zestawu
-/// nie psuła spójności paska i przycisków — te pozostają wektorowe.
+/// We deliberately skip UI controls (menu, arrows, “×”, “+”) so that changing the set
+/// does not break the consistency of the bar and buttons — these remain vector.
 fn external_names(name: IconName) -> &'static [&'static str] {
     match name {
         IconName::Files => &["system-file-manager", "folder", "user-home"],
@@ -766,6 +802,8 @@ fn external_names(name: IconName) -> &'static [&'static str] {
         IconName::Image => &["image-x-generic", "image-viewer"],
         IconName::Video => &["video-x-generic", "video-player"],
         IconName::Document => &["text-x-generic", "x-office-document"],
+        IconName::Attachment => &["mail-attachment"],
+        IconName::ImageOff => &["image-missing"],
         IconName::Calculator => &["accessories-calculator"],
         IconName::Game => &["applications-games", "input-gaming"],
         IconName::Archive => &["package-x-generic"],
@@ -785,8 +823,38 @@ fn external_names(name: IconName) -> &'static [&'static str] {
             "preferences-system-privacy",
         ],
         IconName::Record => &["media-record"],
+        IconName::Folder => &["folder"],
+        IconName::Save => &["document-save"],
+        IconName::Undo => &["edit-undo"],
+        IconName::Redo => &["edit-redo"],
+        IconName::Trash => &["user-trash", "edit-delete"],
+        IconName::Download => &["folder-download"],
+        IconName::Share => &["emblem-shared", "document-send"],
         _ => &[],
     }
+}
+
+/// Entry limits in icon caches. A long-running shell or file browser
+/// cannot grow indefinitely with thousands of icons and sizes.
+const SET_CACHE_LIMIT: usize = 32;
+const PATH_CACHE_LIMIT: usize = 4096;
+const IMAGE_CACHE_LIMIT: usize = 256;
+const SVG_IMAGE_CACHE_LIMIT: usize = 256;
+
+/// Inserts an entry into the cache, removing any old key when the limit is exceeded.
+///
+/// This is sufficient for icon caches: entries are cheap to recreate,
+/// and a fixed upper memory limit is more important than an exact LRU policy.
+fn insert_bounded<K, V>(map: &mut HashMap<K, V>, key: K, value: V, limit: usize)
+where
+    K: Eq + std::hash::Hash + Clone,
+{
+    if map.len() >= limit && !map.contains_key(&key) {
+        if let Some(old) = map.keys().next().cloned() {
+            map.remove(&old);
+        }
+    }
+    map.insert(key, value);
 }
 
 static SET_CACHE: OnceLock<Mutex<HashMap<String, Option<IconSet>>>> = OnceLock::new();
@@ -810,7 +878,7 @@ fn cached_set(name: &str) -> Option<IconSet> {
     }
     let set = find_icon_set(name);
     if let Ok(mut cache) = cache.lock() {
-        cache.insert(name.to_owned(), set.clone());
+        insert_bounded(&mut cache, name.to_owned(), set.clone(), SET_CACHE_LIMIT);
     }
     set
 }
@@ -827,13 +895,18 @@ fn cached_image(path: &std::path::Path) -> Option<Arc<ImageData>> {
         .and_then(|bytes| decode_png(&bytes))
         .map(Arc::new);
     if let Ok(mut cache) = cache.lock() {
-        cache.insert(path.to_path_buf(), image.clone());
+        insert_bounded(
+            &mut cache,
+            path.to_path_buf(),
+            image.clone(),
+            IMAGE_CACHE_LIMIT,
+        );
     }
     image
 }
 
-/// Ikona z zewnętrznego zestawu (PNG albo SVG) dopasowana do `rect`
-/// z zachowaniem proporcji.
+/// Icon from an external set (PNG or SVG) fitted to `rect`
+/// while preserving aspect ratio.
 fn external_icon(name: IconName, rect: Rect) -> Option<(Arc<ImageData>, Rect)> {
     let names = external_names(name);
     if names.is_empty() || active_icon_set().is_none() {
@@ -856,7 +929,7 @@ fn external_icon(name: IconName, rect: Rect) -> Option<(Arc<ImageData>, Rect)> {
     Some((image, target))
 }
 
-/// Rysuje ikonę z aktywnego zestawu zewnętrznego, jeśli istnieje.
+/// Draws an icon from the active external set, if it exists.
 fn paint_external(paint: &mut PaintCtx, name: IconName, rect: Rect) -> bool {
     let Some((image, target)) = external_icon(name, rect) else {
         return false;
@@ -865,8 +938,8 @@ fn paint_external(paint: &mut PaintCtx, name: IconName, rect: Rect) -> bool {
     true
 }
 
-/// Szuka pliku PNG dla dowolnej nazwy freedesktop (np. `firefox`, `org.gnome.Nautilus`).
-/// Usuwa rozszerzenie z `Icon=` — zestawy freedesktop przechowują samą nazwę.
+/// Looks for a PNG file for any freedesktop name (e.g. `firefox`, `org.gnome.Nautilus`).
+/// Strips the extension from `Icon=` — freedesktop sets store just the name.
 fn icon_base_name(name: &str) -> Option<&str> {
     let name = name.trim();
     if name.is_empty() {
@@ -901,12 +974,12 @@ fn cached_named_path(set: &IconSet, name: &str, target: u32) -> Option<PathBuf> 
     }
     let path = set.find_png_sized(&[base], target as f64);
     if let Ok(mut cache) = cache.lock() {
-        cache.insert(key, path.clone());
+        insert_bounded(&mut cache, key, path.clone(), PATH_CACHE_LIMIT);
     }
     path
 }
 
-/// Plik SVG z aktywnego zestawu (np. Papirus trzyma SVG w katalogach rozmiarów).
+/// SVG file from the active set (e.g. Papirus keeps SVG in size directories).
 fn cached_named_svg(set: &IconSet, name: &str) -> Option<PathBuf> {
     let name = name.trim();
     if name.is_empty() {
@@ -928,16 +1001,16 @@ fn cached_named_svg(set: &IconSet, name: &str) -> Option<PathBuf> {
     }
     let path = set.find_svg(&[base]);
     if let Ok(mut cache) = cache.lock() {
-        cache.insert(key, path.clone());
+        insert_bounded(&mut cache, key, path.clone(), PATH_CACHE_LIMIT);
     }
     path
 }
 
-/// Kolejność systemowych zestawów przy szukaniu oryginalnej ikony aplikacji.
+/// Order of system sets when looking for an application's original icon.
 ///
-/// `hicolor` jest bazą, do której aplikacje instalują swoje ikony, więc ma
-/// pierwszeństwo. Motywy o wysokim kontraście pomijamy — ich czarno-białe
-/// wersje wyglądają w kolorowym launcherze gorzej niż wektorowa ikona Luny.
+/// `hicolor` is the base to which applications install their icons, so it has
+/// priority. We skip high-contrast themes — their black-and-white
+/// versions look worse in a colorful launcher than Luna's vector icon.
 fn fallback_rank(path: &std::path::Path) -> (u8, String) {
     let name = path
         .file_name()
@@ -958,7 +1031,7 @@ fn is_high_contrast(path: &std::path::Path) -> bool {
         .is_some_and(|name| name.to_ascii_lowercase().starts_with("highcontrast"))
 }
 
-/// Katalogi z ikonami „luźnymi” (poza strukturą motywu).
+/// Directories with “loose” icons (outside the theme structure).
 fn pixmap_dirs() -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     if let Some(home) = std::env::var_os("HOME") {
@@ -979,11 +1052,11 @@ fn pixmap_dirs() -> Vec<PathBuf> {
     dirs
 }
 
-/// Szuka ikony w **innych** zestawach niż aktywny (oryginalne ikony aplikacji).
+/// Looks for an icon in **other** sets than the active one (original application icons).
 ///
-/// To jest świadomy fallback: gdy `Luna-Icons` nie ma wpisu dla np. `gparted`,
-/// bierzemy grafikę dostarczoną przez samą aplikację do `hicolor` (albo innego
-/// zainstalowanego motywu), zamiast rysować ogólną ikonę wektorową.
+/// This is a deliberate fallback: when `Luna-Icons` has no entry for e.g. `gparted`,
+/// we take the graphic provided by the application itself to `hicolor` (or another
+/// installed theme), instead of drawing a generic vector icon.
 fn fallback_sets() -> Vec<PathBuf> {
     let mut sets: Vec<PathBuf> = Vec::new();
     for root in icon_search_dirs() {
@@ -1004,7 +1077,7 @@ fn find_fallback_path(name: &str, target: f64) -> Option<PathBuf> {
     find_fallback_path_in(fallback_sets(), &pixmap_dirs(), name, target)
 }
 
-/// Jak [`find_fallback_path`], ale dla SVG (Adwaita Demo, GTK Demo, Papirus…).
+/// Like [`find_fallback_path`], but for SVG (Adwaita Demo, GTK Demo, Papirus…).
 fn find_fallback_svg(name: &str) -> Option<PathBuf> {
     find_fallback_svg_in(fallback_sets(), &pixmap_dirs(), name)
 }
@@ -1042,7 +1115,7 @@ fn find_fallback_svg_in(
     None
 }
 
-/// Czysta część wyszukiwania — łatwa do testowania bez systemowych katalogów.
+/// Pure part of the search — easy to test without system directories.
 fn find_fallback_path_in(
     mut sets: Vec<PathBuf>,
     pixmaps: &[PathBuf],
@@ -1077,8 +1150,8 @@ fn find_fallback_path_in(
     None
 }
 
-/// Jak [`find_fallback_path`], ale z pamięcią podręczną (rysowanie panelu
-/// nie może skanować katalogów ikon w każdej klatce).
+/// Like [`find_fallback_path`], but with a cache (drawing the panel
+/// must not scan icon directories on every frame).
 fn cached_fallback_path(name: &str, target: u32) -> Option<PathBuf> {
     let Some(base) = icon_base_name(name) else {
         return None;
@@ -1092,7 +1165,7 @@ fn cached_fallback_path(name: &str, target: u32) -> Option<PathBuf> {
     }
     let path = find_fallback_path(base, target as f64);
     if let Ok(mut cache) = cache.lock() {
-        cache.insert(key, path.clone());
+        insert_bounded(&mut cache, key, path.clone(), PATH_CACHE_LIMIT);
     }
     path
 }
@@ -1110,16 +1183,16 @@ fn cached_fallback_svg(name: &str) -> Option<PathBuf> {
     }
     let path = find_fallback_svg(base);
     if let Ok(mut cache) = cache.lock() {
-        cache.insert(key, path.clone());
+        insert_bounded(&mut cache, key, path.clone(), PATH_CACHE_LIMIT);
     }
     path
 }
 
-/// Rasteryzuje SVG raz i trzyma gotowy obraz w pamięci.
+/// Rasterizes SVG once and keeps the ready image in memory.
 ///
-/// Renderujemy w rozmiarze co najmniej 64 px (nawet dla ikony 16 px), żeby
-/// krawędzie były gładkie po zmniejszeniu. Cache jest wspólny dla wszystkich
-/// rozmiarów wyświetlania.
+/// We render at a size of at least 64 px (even for a 16 px icon) so that
+/// edges are smooth after downscaling. The cache is shared across all
+/// display sizes.
 fn cached_svg_image(path: &std::path::Path, target: u32) -> Option<Arc<ImageData>> {
     let render = target.clamp(64, 256);
     let key = (path.to_path_buf(), render);
@@ -1134,7 +1207,7 @@ fn cached_svg_image(path: &std::path::Path, target: u32) -> Option<Arc<ImageData
         .and_then(|bytes| decode_svg(&bytes, render, render))
         .map(Arc::new);
     if let Ok(mut cache) = cache.lock() {
-        cache.insert(key, image.clone());
+        insert_bounded(&mut cache, key, image.clone(), SVG_IMAGE_CACHE_LIMIT);
     }
     image
 }
@@ -1151,7 +1224,7 @@ fn image_at_path(path: &std::path::Path, target: u32) -> Option<Arc<ImageData>> 
     }
 }
 
-/// Obraz ikony: aktywny zestaw (PNG → SVG), potem systemowe motywy (PNG → SVG).
+/// Icon image: active set (PNG → SVG), then system themes (PNG → SVG).
 fn named_image_multi(names: &[&str], target: u32) -> Option<Arc<ImageData>> {
     for name in names {
         let direct = std::path::Path::new(name);
@@ -1200,13 +1273,13 @@ fn named_image(name: &str, target: u32) -> Option<Arc<ImageData>> {
     named_image_multi(&[name], target)
 }
 
-/// Rysuje ikonę aplikacji po jej nazwie z `.desktop` (zestaw zewnętrzny).
+/// Draws an application icon by its `.desktop` name (external set).
 ///
-/// Najpierw szuka w aktywnym zestawie (np. `Luna-Icons`), a gdy go tam nie ma —
-/// w oryginalnych ikonach systemowych (`hicolor`, inne motywy, `pixmaps`).
-/// Obsługuje PNG i SVG (to drugie rasteryzuje `libluna-render`).
-/// Zwraca `false`, gdy brak aktywnego zestawu lub grafiki — wywołujący powinien
-/// wtedy narysować ikonę wektorową Luny.
+/// First it searches the active set (e.g. `Luna-Icons`), and when not found there —
+/// in original system icons (`hicolor`, other themes, `pixmaps`).
+/// Supports PNG and SVG (the latter rasterized by `libluna-render`).
+/// Returns `false` when there is no active set or graphic — the caller should
+/// then draw Luna's vector icon.
 pub fn paint_named_icon(paint: &mut PaintCtx, name: Option<&str>, rect: Rect) -> bool {
     // Tryb monochromatyczny rysuje cały interfejs jednym kolorem — nie mieszamy
     // wtedy kolorowych PNG z zewnętrznych zestawów.
@@ -1247,7 +1320,7 @@ pub fn paint_icon(paint: &mut PaintCtx, name: IconName, rect: Rect, color: Color
     paint_icon_themed(paint, name, rect, color, active_icon_theme());
 }
 
-/// Jak [`paint_icon`], ale ze wskazanym stylem ikon (pastelowy / monochromatyczny).
+/// Like [`paint_icon`], but with the specified icon style (pastel / monochrome).
 pub fn paint_icon_themed(
     paint: &mut PaintCtx,
     name: IconName,
@@ -1659,6 +1732,39 @@ pub fn paint_icon_themed(
                 scene.stroke_line(g.p(9.0, y), g.p(16.0, y), g.d(1.6), color);
             }
         }
+        IconName::Attachment => {
+            // Spinacz biurowy: pionowe odcinki i trzy zaokrąglone zagięcia.
+            let mut pts = vec![g.p(13.3, 7.2), g.p(13.3, 16.2)];
+            pts.extend(arc(g.p(12.0, 16.2), g.d(1.3), 0.0, 180.0, 12));
+            pts.push(g.p(10.7, 6.8));
+            pts.extend(arc(g.p(9.35, 6.8), g.d(1.35), 0.0, -180.0, 12));
+            pts.push(g.p(8.0, 17.0));
+            pts.extend(arc(g.p(12.0, 17.0), g.d(4.0), 180.0, 0.0, 18));
+            pts.push(g.p(16.0, 7.2));
+            scene.stroke_polyline(&pts, w, color);
+        }
+        IconName::ImageOff => {
+            // Ramka zdjęcia przekreślona ukośną kreską.
+            scene.stroke_rounded_rect(
+                Rect::from_xywh(g.p(3.0, 4.5).x, g.p(3.0, 4.5).y, g.d(18.0), g.d(15.0)),
+                g.d(2.0),
+                w,
+                color,
+            );
+            scene.fill_circle(g.p(8.5, 9.5), g.d(1.8), color);
+            scene.stroke_polyline(
+                &[
+                    g.p(5.0, 17.5),
+                    g.p(9.5, 11.5),
+                    g.p(13.0, 15.0),
+                    g.p(15.5, 12.5),
+                    g.p(19.0, 17.5),
+                ],
+                g.d(1.4),
+                color,
+            );
+            scene.stroke_line(g.p(4.2, 4.2), g.p(19.8, 19.8), w, color);
+        }
         IconName::Calculator => {
             scene.stroke_rounded_rect(
                 Rect::from_xywh(g.p(5.0, 3.0).x, g.p(5.0, 3.0).y, g.d(14.0), g.d(18.0)),
@@ -1901,6 +2007,110 @@ pub fn paint_icon_themed(
             );
             scene.stroke_polyline(&[g.p(8.6, 11.8), g.p(11.2, 14.4), g.p(15.8, 8.8)], w, color);
         }
+        IconName::Folder => {
+            scene.stroke_polyline(
+                &[
+                    g.p(3.5, 7.5),
+                    g.p(9.0, 7.5),
+                    g.p(11.0, 9.5),
+                    g.p(20.5, 9.5),
+                    g.p(20.5, 19.0),
+                    g.p(3.5, 19.0),
+                    g.p(3.5, 7.5),
+                ],
+                w,
+                color,
+            );
+        }
+        IconName::Save => {
+            // Dyskietka: kontur, górna szczelina i etykieta.
+            scene.stroke_polyline(
+                &[
+                    g.p(4.0, 4.0),
+                    g.p(17.5, 4.0),
+                    g.p(20.0, 6.5),
+                    g.p(20.0, 20.0),
+                    g.p(4.0, 20.0),
+                    g.p(4.0, 4.0),
+                ],
+                w,
+                color,
+            );
+            scene.stroke_polyline(
+                &[g.p(8.0, 4.0), g.p(8.0, 9.0), g.p(15.0, 9.0), g.p(15.0, 4.0)],
+                w,
+                color,
+            );
+            scene.stroke_rounded_rect(
+                Rect::from_xywh(g.p(7.0, 13.0).x, g.p(7.0, 13.0).y, g.d(10.0), g.d(7.0)),
+                g.d(1.0),
+                w,
+                color,
+            );
+        }
+        IconName::Undo => {
+            let mut pts = vec![g.p(4.5, 10.5), g.p(14.0, 10.5)];
+            pts.extend(arc(g.p(14.0, 14.0), g.d(3.5), 270.0, 90.0, 12));
+            pts.push(g.p(9.0, 17.5));
+            scene.stroke_polyline(&pts, w, color);
+            scene.stroke_polyline(&[g.p(8.0, 7.5), g.p(4.5, 10.5), g.p(8.0, 13.5)], w, color);
+        }
+        IconName::Redo => {
+            let mut pts = vec![g.p(19.5, 10.5), g.p(10.0, 10.5)];
+            pts.extend(arc(g.p(10.0, 14.0), g.d(3.5), 270.0, 90.0, 12));
+            pts.push(g.p(15.0, 17.5));
+            scene.stroke_polyline(&pts, w, color);
+            scene.stroke_polyline(
+                &[g.p(16.0, 7.5), g.p(19.5, 10.5), g.p(16.0, 13.5)],
+                w,
+                color,
+            );
+        }
+        IconName::Trash => {
+            scene.stroke_line(g.p(4.0, 6.5), g.p(20.0, 6.5), w, color);
+            scene.stroke_polyline(
+                &[g.p(9.5, 6.5), g.p(9.5, 4.5), g.p(14.5, 4.5), g.p(14.5, 6.5)],
+                w,
+                color,
+            );
+            scene.stroke_polyline(
+                &[
+                    g.p(6.5, 6.5),
+                    g.p(7.5, 20.0),
+                    g.p(16.5, 20.0),
+                    g.p(17.5, 6.5),
+                ],
+                w,
+                color,
+            );
+            scene.stroke_line(g.p(10.0, 10.0), g.p(10.5, 17.0), w, color);
+            scene.stroke_line(g.p(14.0, 10.0), g.p(13.5, 17.0), w, color);
+        }
+        IconName::Download => {
+            scene.stroke_line(g.p(12.0, 4.0), g.p(12.0, 15.0), w, color);
+            scene.stroke_polyline(
+                &[g.p(7.5, 10.5), g.p(12.0, 15.0), g.p(16.5, 10.5)],
+                w,
+                color,
+            );
+            scene.stroke_polyline(
+                &[
+                    g.p(4.5, 18.5),
+                    g.p(4.5, 20.0),
+                    g.p(19.5, 20.0),
+                    g.p(19.5, 18.5),
+                ],
+                w,
+                color,
+            );
+        }
+        IconName::Share => {
+            scene.stroke_line(g.p(9.0, 11.0), g.p(15.0, 7.0), w, color);
+            scene.stroke_line(g.p(9.0, 13.0), g.p(15.0, 17.0), w, color);
+            scene.fill_circle(g.p(7.0, 12.0), g.d(2.4), color);
+            scene.fill_circle(g.p(17.0, 6.0), g.d(2.4), color);
+            scene.fill_circle(g.p(17.0, 18.0), g.d(2.4), color);
+        }
     }
 }
 
@@ -1908,7 +2118,7 @@ pub fn paint_icon_themed(
 // Pastelowy zestaw ikon Luny — wypełnione, wielokolorowe ilustracje.
 // ─────────────────────────────────────────────────────────────────────────────
 
-/// Trzy odcienie jednej pastelowej rodziny: wypełnienie, rozjaśnienie i kontur.
+/// Three shades of one pastel family: fill, lighten, and outline.
 #[derive(Clone, Copy)]
 struct Pastel {
     base: Color,
@@ -1961,10 +2171,10 @@ const PASTEL_PERIWINKLE: Pastel = Pastel {
     ink: pastel_rgb(0x65, 0x74, 0x9C),
 };
 
-/// Czy ikona ma pastelową ilustrację.
+/// Whether the icon has a pastel illustration.
 ///
-/// Kontrolki interfejsu (menu, lupka, strzałki, „×”, „+”…) celowo zostają
-/// jednokolorowe — zmiana odcienia nie może rozstroić paska i przycisków.
+/// UI controls (menu, magnifier, arrows, “×”, “+”…) deliberately remain
+/// single-color — changing the hue must not disrupt the bar and buttons.
 fn has_pastel_art(name: IconName) -> bool {
     !matches!(
         name,
@@ -1983,10 +2193,17 @@ fn has_pastel_art(name: IconName) -> bool {
             | IconName::Pin
             | IconName::Microphone
             | IconName::Camera
+            | IconName::Folder
+            | IconName::Save
+            | IconName::Undo
+            | IconName::Redo
+            | IconName::Trash
+            | IconName::Download
+            | IconName::Share
     )
 }
 
-/// Rysowanie w siatce 24×24 z wygodnymi skrótami (wszystko skaluje się do `rect`).
+/// Drawing on a 24×24 grid with convenient shortcuts (everything scales to `rect`).
 struct PastelPainter<'a, 'b> {
     scene: &'a mut Scene,
     g: &'b Grid,
@@ -2058,7 +2275,7 @@ impl PastelPainter<'_, '_> {
     }
 }
 
-/// Rysuje pastelową ilustrację ikony w siatce `g`.
+/// Draws the pastel illustration of the icon on grid `g`.
 fn paint_pastel(paint: &mut PaintCtx, name: IconName, g: &Grid) {
     // Ustawienia: to samo zębate koło co na pasku, tylko w pastelowym liliu.
     if name == IconName::Settings {
@@ -2317,6 +2534,47 @@ fn paint_pastel(paint: &mut PaintCtx, name: IconName, g: &Grid) {
             );
             p.outline(3.0, 4.5, 18.0, 15.0, 2.2, 1.1, PASTEL_PAPER.ink);
         }
+        IconName::Attachment => {
+            let mut pts = vec![(13.3, 7.2), (13.3, 16.2)];
+            pts.extend(
+                arc(Point::new(12.0, 16.2), 1.3, 0.0, 180.0, 12)
+                    .iter()
+                    .map(|pt| (pt.x, pt.y)),
+            );
+            pts.push((10.7, 6.8));
+            pts.extend(
+                arc(Point::new(9.35, 6.8), 1.35, 0.0, -180.0, 12)
+                    .iter()
+                    .map(|pt| (pt.x, pt.y)),
+            );
+            pts.push((8.0, 17.0));
+            pts.extend(
+                arc(Point::new(12.0, 17.0), 4.0, 180.0, 0.0, 18)
+                    .iter()
+                    .map(|pt| (pt.x, pt.y)),
+            );
+            pts.push((16.0, 7.2));
+            p.stroke(&pts, 2.8, PASTEL_SKY.soft);
+            p.stroke(&pts, 1.8, PASTEL_SKY.ink);
+        }
+        IconName::ImageOff => {
+            p.rect(3.0, 4.5, 18.0, 15.0, 2.2, PASTEL_PAPER.soft);
+            p.rect(4.6, 6.1, 14.8, 11.8, 1.4, PASTEL_PERIWINKLE.soft);
+            p.circle(8.6, 10.0, 1.9, PASTEL_BUTTER.base);
+            p.poly(
+                &[
+                    (4.6, 17.4),
+                    (9.6, 11.2),
+                    (13.0, 14.8),
+                    (15.4, 12.2),
+                    (19.4, 17.4),
+                ],
+                PASTEL_PERIWINKLE.base,
+            );
+            p.outline(3.0, 4.5, 18.0, 15.0, 2.2, 1.1, PASTEL_PAPER.ink);
+            p.line(4.2, 4.2, 19.8, 19.8, 2.6, PASTEL_ROSE.soft);
+            p.line(4.2, 4.2, 19.8, 19.8, 1.6, PASTEL_ROSE.ink);
+        }
         IconName::Video => {
             p.rect(3.0, 5.5, 18.0, 13.0, 2.2, PASTEL_LILAC.base);
             p.poly(&[(9.8, 8.8), (16.2, 12.0), (9.8, 15.2)], PASTEL_PAPER.soft);
@@ -2494,10 +2752,10 @@ fn paint_pastel(paint: &mut PaintCtx, name: IconName, g: &Grid) {
 /// `.desktop` icon name, categories and the command. Rules go from most specific
 /// to most generic, so “Network Settings” lands on Settings rather than Wi-Fi.
 ///
-/// Wspólna heurystyka ikon dla launchera, paska zadań i przełącznika. Bierzemy
-/// wszystko, co może opisać aplikację: `app_id`, tytuł okna, nazwę ikony
-/// z `.desktop`, kategorie i polecenie. Reguły idą od najbardziej szczegółowych
-/// do ogólnych, więc „Network Settings” trafia w Ustawienia, a nie w Wi-Fi.
+/// Shared icon heuristic for the launcher, taskbar and switcher. We take
+/// everything that can describe an application: `app_id`, window title, icon name
+/// from `.desktop`, categories and command. Rules go from most specific
+/// to most general, so “Network Settings” lands in Settings rather than Wi-Fi.
 pub fn icon_for_hint(
     app_id: &str,
     title: &str,
@@ -2863,7 +3121,7 @@ mod icon_tests {
         }
     }
 
-    /// Zwraca widoczne granice ikony w jednostkach siatki 24×24.
+    /// Returns the visible bounds of the icon in 24×24 grid units.
     fn painted_bounds(name: IconName, style: IconTheme) -> (f64, f64, f64, f64) {
         const PX: u32 = 120;
         let theme = Theme::light();

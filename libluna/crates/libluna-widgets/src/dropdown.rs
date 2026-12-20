@@ -1,19 +1,22 @@
-//! `DropDown` — kontrolka wyboru jednej opcji. Zamknięty stan to pudełko
-//! z etykietą i chevronem; rozwinięcie realizuje [`Menu`] (patrz [`DropDown::menu`]).
+//! `DropDown` — single-option selection control. The closed state is a box
+//! with a label and chevron; expansion is implemented by [`Menu`] (see [`DropDown::menu`]).
 
 use libluna_core::style::weight;
 use libluna_core::{Point, Rect, Theme};
-use libluna_render::TextEngine;
+use libluna_render::TextLayout;
 
 use crate::ctx::PaintCtx;
 use crate::icon;
 use crate::menu::{Menu, MenuEntry};
 
-/// Lista rozwijana.
+/// Drop-down list.
 #[derive(Debug, Clone)]
 pub struct DropDown {
     options: Vec<String>,
     selected: usize,
+    hovered: bool,
+    focused: bool,
+    enabled: bool,
 }
 
 impl DropDown {
@@ -25,7 +28,35 @@ impl DropDown {
         Self {
             options: options.into_iter().map(Into::into).collect(),
             selected: 0,
+            hovered: false,
+            focused: false,
+            enabled: true,
         }
+    }
+
+    pub fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
+
+    pub fn set_enabled(&mut self, enabled: bool) {
+        self.enabled = enabled;
+    }
+
+    pub fn is_enabled(&self) -> bool {
+        self.enabled
+    }
+
+    pub fn set_hovered(&mut self, hovered: bool) {
+        self.hovered = hovered && self.enabled;
+    }
+
+    pub fn set_focused(&mut self, focused: bool) {
+        self.focused = focused;
+    }
+
+    pub fn focused(&self) -> bool {
+        self.focused
     }
 
     pub fn options(&self) -> &[String] {
@@ -46,8 +77,8 @@ impl DropDown {
         }
     }
 
-    /// Szerokość dopasowana do najdłuższej opcji.
-    pub fn width(&self, text: &TextEngine, theme: &Theme) -> f64 {
+    /// Width matched to the longest option.
+    pub fn width(&self, text: &dyn TextLayout, theme: &Theme) -> f64 {
         let m = theme.metrics.dropdown;
         let body = theme.typography.body.size;
         let mut w = m.min_width;
@@ -70,12 +101,12 @@ impl DropDown {
         rect.contains(p)
     }
 
-    /// Zwraca `true`, jeśli klik trafił w kontrolkę (rozwinięcie robi aplikacja).
+    /// Returns `true` if the click hit the control (the application performs expansion).
     pub fn click_at(&self, rect: Rect, p: Point) -> bool {
-        rect.contains(p)
+        self.enabled && rect.contains(p)
     }
 
-    /// Pozycje do popoveru (menu rozwijane).
+    /// Items for the popover (drop-down menu).
     pub fn menu(&self) -> Menu {
         Menu::new(
             self.options
@@ -86,29 +117,49 @@ impl DropDown {
         )
     }
 
-    /// Rysuje zamkniętą kontrolkę.
+    /// Draws the closed control.
     pub fn paint(&self, ctx: &mut PaintCtx, rect: Rect) {
         let theme = *ctx.theme;
         let colors = theme.colors;
         ctx.scene
             .fill_rounded_rect(rect, theme.radius.small, colors.card_bg);
+        if self.enabled && self.hovered {
+            ctx.scene
+                .fill_rounded_rect(rect, theme.radius.small, colors.shade);
+        }
+        let (border, width) = if self.focused {
+            (colors.accent, 2.0)
+        } else if self.enabled {
+            (colors.border, 1.0)
+        } else {
+            (colors.border.scale_alpha(0.5), 1.0)
+        };
         ctx.scene
-            .stroke_rounded_rect(rect, theme.radius.small, 1.0, colors.border);
+            .stroke_rounded_rect(rect, theme.radius.small, width, border);
 
         let body = theme.typography.body.size;
         let pad_x = theme.metrics.dropdown.pad_x;
         let label = self.selected_label().unwrap_or("");
+        let fg = if self.enabled {
+            colors.text
+        } else {
+            colors.dim_text
+        };
         ctx.label_left(
             rect.x() + pad_x,
             rect.center().y,
             label,
             body,
             weight::NORMAL,
-            colors.text,
+            fg,
         );
         icon::chevron_down(
             ctx,
-            colors.dim_text,
+            if self.enabled {
+                colors.dim_text
+            } else {
+                colors.dim_text.scale_alpha(0.5)
+            },
             Point::new(rect.right() - pad_x, rect.center().y),
             4.0,
             2.0,
@@ -135,5 +186,6 @@ mod tests {
         let rect = Rect::from_xywh(0.0, 0.0, 160.0, 34.0);
         assert!(dd.click_at(rect, Point::new(10.0, 10.0)));
         assert!(!dd.click_at(rect, Point::new(300.0, 10.0)));
+        assert!(!dd.enabled(false).click_at(rect, Point::new(10.0, 10.0)));
     }
 }

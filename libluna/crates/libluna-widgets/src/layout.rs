@@ -1,15 +1,15 @@
-//! `layout` — dwuprzebiegowy układ (`measure` → `allocate`) w modelu retencyjnym.
+//! `layout` — two-pass layout (`measure` → `allocate`) in the retained model.
 //!
-//! Zamiast ręcznie liczyć prostokąty (jak w `luna-demo`), aplikacja buduje **drzewo**
-//! [`Node`] (stosy, wcięcia, liście), a silnik:
+//! Instead of manually computing rectangles (as in `luna-demo`), the application builds a **tree**
+//! of [`Node`]s (stacks, insets, leaves), and the engine:
 //!
-//! 1. **mierzy** je ([`Node::measure`]) względem [`Constraints`] (min/max) — ile miejsca
-//!    chce poddrzewo (tekst mierzy się realną czcionką przez [`LayoutCtx::text`]),
-//! 2. **rozmieszcza** ([`Node::allocate`]) w zadanym prostokącie — dzieci dzielą przestrzeń,
-//!    [`Node::Expanded`]/[`Node::Spacer`] pochłaniają nadmiar wzdłuż osi stosu.
+//! 1. **measures** them ([`Node::measure`]) against [`Constraints`] (min/max) — how much space
+//!    the subtree wants (text is measured with the real font via [`LayoutCtx::text`]),
+//! 2. **allocates** ([`Node::allocate`]) within the given rect — children share the space,
+//!    [`Node::Expanded`]/[`Node::Spacer`] absorb the excess along the stack axis.
 //!
-//! [`Node::allocate`] zapisuje prostokąty **liści** w kolejności DFS; aplikacja mapuje je na
-//! konkretne widgety (te same, co dotąd: `paint` przyjmuje prostokąt).
+//! [`Node::allocate`] writes the **leaf** rects in DFS order; the application maps them to
+//! specific widgets (the same as before: `paint` takes a rect).
 //!
 //! ```
 //! use libluna_core::{Rect, Size, Insets, Theme};
@@ -34,9 +34,11 @@
 
 use libluna_core::style::FontStyle;
 use libluna_core::{Insets, Rect, Size, Theme};
+use libluna_render::TextLayout;
+#[cfg(test)]
 use libluna_render::TextEngine;
 
-/// Ograniczenia pomiaru: dopuszczalny zakres rozmiaru (min/max).
+/// Measurement constraints: allowed size range (min/max).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Constraints {
     pub min: Size,
@@ -44,7 +46,7 @@ pub struct Constraints {
 }
 
 impl Constraints {
-    /// Luźne: minimum zerowe, maksimum podane (typowe dla dziecka stosu).
+    /// Loose: zero minimum, given maximum (typical for a stack child).
     pub const fn loose(max: Size) -> Self {
         Self {
             min: Size::ZERO,
@@ -52,7 +54,7 @@ impl Constraints {
         }
     }
 
-    /// Ciasne: wymiar wymuszony (`min == max`).
+    /// Tight: forced dimension (`min == max`).
     pub const fn tight(size: Size) -> Self {
         Self {
             min: size,
@@ -60,7 +62,7 @@ impl Constraints {
         }
     }
 
-    /// Bez ograniczeń (maksimum = nieskończoność).
+    /// Unbounded (maximum = infinity).
     pub fn unconstrained() -> Self {
         Self {
             min: Size::ZERO,
@@ -68,7 +70,7 @@ impl Constraints {
         }
     }
 
-    /// Zmniejsza granice o marginesy (np. dla dziecka [`Node::Padding`]).
+    /// Shrinks the bounds by margins (e.g. for a [`Node::Padding`] child).
     pub fn deflate(&self, insets: Insets) -> Constraints {
         Constraints {
             min: Size::new(
@@ -82,7 +84,7 @@ impl Constraints {
         }
     }
 
-    /// Przycina rozmiar do dopuszczalnego zakresu.
+    /// Clamps the size to the allowed range.
     pub fn constrain(&self, size: Size) -> Size {
         Size::new(
             size.width.clamp(self.min.width, self.max.width),
@@ -91,37 +93,37 @@ impl Constraints {
     }
 }
 
-/// Kontekst układu: motyw (odstępy) i silnik tekstu (pomiar napisów).
+/// Layout context: theme (spacing) and text engine (string measurement).
 pub struct LayoutCtx<'a> {
     pub theme: &'a Theme,
-    pub text: &'a TextEngine,
+    pub text: &'a dyn TextLayout,
 }
 
-/// Stos: lista dzieci wzdłuż osi + odstęp między nimi.
+/// Stack: list of children along an axis + gap between them.
 #[derive(Debug, Clone)]
 pub struct Stack {
     pub children: Vec<Node>,
     pub gap: f64,
 }
 
-/// Węzeł drzewa układu.
+/// Layout tree node.
 #[derive(Debug, Clone)]
 pub enum Node {
-    /// Liść o zadanym rozmiarze (wskazówka pomiaru; w stosie oś poprzeczna jest rozciągana).
+    /// Leaf with a given size (measurement hint; on a stack the cross axis is stretched).
     Fixed(Size),
-    /// Liść tekstowy (mierzy się realną czcionką).
+    /// Text leaf (measured with the real font).
     Label { text: String, style: FontStyle },
-    /// Rozciągliwa pustka (pochłania nadmiar wzdłuż osi stosu).
+    /// Stretchable spacer (absorbs excess along the stack axis).
     Spacer,
-    /// Stos pionowy (dzieci jedna pod drugą).
+    /// Vertical stack (children one below another).
     VBox(Stack),
-    /// Stos poziomy (dzieci jedna za drugą).
+    /// Horizontal stack (children one after another).
     HBox(Stack),
-    /// Wcięcie wokół dziecka.
+    /// Inset around a child.
     Padding { insets: Insets, child: Box<Node> },
-    /// Dziecko zajmujące nadmiar wzdłuż osi stosu.
+    /// Child that takes the excess along the stack axis.
     Expanded(Box<Node>),
-    /// Dziecko o naturalnym rozmiarze, wyśrodkowane w przydzielonym prostokącie.
+    /// Child with its natural size, centered in the allocated rect.
     Center(Box<Node>),
 }
 
@@ -164,7 +166,7 @@ impl Node {
         Node::Center(Box::new(child))
     }
 
-    /// Ustawia odstęp stosu (dla [`Node::VBox`]/[`Node::HBox`]; inaczej bez efektu).
+    /// Sets the stack gap (for [`Node::VBox`]/[`Node::HBox`]; no effect otherwise).
     pub fn gap(mut self, gap: f64) -> Self {
         match &mut self {
             Node::VBox(stack) | Node::HBox(stack) => stack.gap = gap,
@@ -173,7 +175,7 @@ impl Node {
         self
     }
 
-    /// Opakowuje węzeł we wcięcie.
+    /// Wraps a node in an inset.
     pub fn padded(self, insets: Insets) -> Self {
         Node::padding(insets, self)
     }
@@ -182,7 +184,7 @@ impl Node {
         matches!(self, Node::Spacer | Node::Expanded(_))
     }
 
-    /// Naturalny rozmiar poddrzewa dla zadanych ograniczeń.
+    /// Natural size of the subtree for the given constraints.
     pub fn measure(&self, c: Constraints, ctx: &LayoutCtx) -> Size {
         let size = match self {
             Node::Fixed(s) => *s,
@@ -205,9 +207,9 @@ impl Node {
         c.constrain(size)
     }
 
-    /// Odwiedza liście poddrzewa z ich prostokątami (kolejność DFS).
+    /// Visits the subtree leaves with their rects (DFS order).
     ///
-    /// Wygodne do rysowania: dla każdego liścia wiadomo, *jaki* to węzeł i *gdzie* leży.
+    /// Convenient for drawing: for each leaf you know *which* node it is and *where* it lies.
     pub fn visit(&self, rect: Rect, ctx: &LayoutCtx, f: &mut impl FnMut(&Node, Rect)) {
         match self {
             Node::Fixed(_) | Node::Label { .. } | Node::Spacer => f(self, rect),
@@ -230,7 +232,7 @@ impl Node {
         }
     }
 
-    /// Rozmieszcza poddrzewo w `rect`, zapisując prostokąty liści (DFS) do `out`.
+    /// Allocates the subtree in `rect`, writing leaf rects (DFS) to `out`.
     pub fn allocate(&self, rect: Rect, ctx: &LayoutCtx, out: &mut Vec<Rect>) {
         self.visit(rect, ctx, &mut |_node, r| out.push(r));
     }
@@ -316,7 +318,7 @@ fn visit_stack(
     }
 }
 
-/// Gotowy układ (korzeń drzewa) — wygodne wejście dla aplikacji.
+/// Ready layout (tree root) — convenient entry point for applications.
 #[derive(Debug, Clone)]
 pub struct Layout {
     root: Node,
@@ -331,13 +333,13 @@ impl Layout {
         &self.root
     }
 
-    /// Pożądany rozmiar drzewa dla danych ograniczeń (przebieg `measure`).
+    /// Desired tree size for the given constraints (`measure` pass).
     pub fn desired_size(&self, c: Constraints, ctx: &LayoutCtx) -> Size {
         self.root.measure(c, ctx)
     }
 
-    /// Dwuprzebiegowe złożenie: `measure`, a następnie `allocate` w `rect`.
-    /// Zwraca prostokąty liści w kolejności DFS.
+    /// Two-pass composition: `measure`, then `allocate` in `rect`.
+    /// Returns leaf rects in DFS order.
     pub fn fit(&self, rect: Rect, ctx: &LayoutCtx) -> Vec<Rect> {
         let _desired = self.root.measure(Constraints::loose(rect.size), ctx);
         let mut out = Vec::new();
@@ -488,5 +490,101 @@ mod tests {
         assert_eq!(rects.len(), 3);
         // Ostatni liść dotyka dolnej krawędzi wewnątrz wcięcia.
         assert!((rects[2].bottom() - (240.0 - 12.0)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn constraints_deflate_clamps_to_zero() {
+        let c = Constraints::loose(Size::new(20.0, 10.0));
+        let inner = c.deflate(Insets::splat(50.0));
+        assert_eq!(inner.min, Size::ZERO);
+        assert_eq!(inner.max, Size::ZERO);
+    }
+
+    #[test]
+    fn empty_stack_measures_and_allocates_nothing() {
+        let theme = theme();
+        let text = TextEngine::system();
+        let ctx = LayoutCtx {
+            theme: &theme,
+            text: &text,
+        };
+        let node = Node::vbox(Vec::new()).gap(8.0);
+        assert_eq!(node.measure(Constraints::unconstrained(), &ctx), Size::ZERO);
+        let mut out = Vec::new();
+        node.allocate(Rect::from_xywh(0.0, 0.0, 100.0, 100.0), &ctx, &mut out);
+        assert!(out.is_empty());
+    }
+
+    #[test]
+    fn multiple_flexible_children_share_extra_space() {
+        let theme = theme();
+        let text = TextEngine::system();
+        let ctx = LayoutCtx {
+            theme: &theme,
+            text: &text,
+        };
+        let node = Node::vbox(vec![
+            Node::spacer(),
+            Node::fixed(0.0, 20.0),
+            Node::expanded(Node::fixed(0.0, 10.0)),
+        ]);
+        let rect = Rect::from_xywh(0.0, 0.0, 50.0, 100.0);
+        let mut out = Vec::new();
+        node.allocate(rect, &ctx, &mut out);
+        // Naturalna wysokość 30, nadmiar 70 dzielony po 35 na elastyczne dzieci.
+        assert_eq!(out[0], Rect::from_xywh(0.0, 0.0, 50.0, 35.0));
+        assert_eq!(out[1], Rect::from_xywh(0.0, 35.0, 50.0, 20.0));
+        assert_eq!(out[2], Rect::from_xywh(0.0, 55.0, 50.0, 45.0));
+    }
+
+    #[test]
+    fn hbox_gap_stretches_cross_axis() {
+        let theme = theme();
+        let text = TextEngine::system();
+        let ctx = LayoutCtx {
+            theme: &theme,
+            text: &text,
+        };
+        let node = Node::hbox(vec![Node::fixed(20.0, 10.0), Node::fixed(30.0, 12.0)]).gap(4.0);
+        let rect = Rect::from_xywh(0.0, 0.0, 100.0, 40.0);
+        let mut out = Vec::new();
+        node.allocate(rect, &ctx, &mut out);
+        assert_eq!(out[0], Rect::from_xywh(0.0, 0.0, 20.0, 40.0));
+        assert_eq!(out[1], Rect::from_xywh(24.0, 0.0, 30.0, 40.0));
+    }
+
+    #[test]
+    fn desired_size_matches_measure_and_nested_padding() {
+        let theme = theme();
+        let text = TextEngine::system();
+        let ctx = LayoutCtx {
+            theme: &theme,
+            text: &text,
+        };
+        let tree = Layout::new(Node::padding(
+            Insets::splat(6.0),
+            Node::hbox(vec![Node::fixed(10.0, 8.0), Node::fixed(20.0, 12.0)]).gap(2.0),
+        ));
+        let c = Constraints::loose(Size::new(100.0, 100.0));
+        let size = tree.desired_size(c, &ctx);
+        assert_eq!(size, Size::new(10.0 + 2.0 + 20.0 + 12.0, 12.0 + 12.0));
+        let rects = tree.fit(Rect::from_size(Size::new(100.0, 100.0)), &ctx);
+        assert_eq!(rects.len(), 2);
+        assert_eq!(rects[0], Rect::from_xywh(6.0, 6.0, 10.0, 88.0));
+    }
+
+    #[test]
+    fn center_clamps_oversized_child_to_available_rect() {
+        let theme = theme();
+        let text = TextEngine::system();
+        let ctx = LayoutCtx {
+            theme: &theme,
+            text: &text,
+        };
+        let node = Node::center(Node::fixed(80.0, 80.0));
+        let rect = Rect::from_xywh(10.0, 20.0, 40.0, 30.0);
+        let mut out = Vec::new();
+        node.allocate(rect, &ctx, &mut out);
+        assert_eq!(out[0], Rect::from_xywh(10.0, 20.0, 40.0, 30.0));
     }
 }

@@ -22,3 +22,5 @@ pub fn run_files() -> Result<(), Box<dyn Error>> {
 pub fn run_gaminedes() -> Result<(), Box<dyn Error>> {
     app::run("Gaminedes", "eu.luna.Gaminedes")
 }
+
+pub mod i18n;

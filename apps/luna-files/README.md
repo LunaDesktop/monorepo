@@ -68,8 +68,13 @@ Dostępne binarki:
   ciężkich bibliotek, a RAR działa mimo zamkniętego formatu.
 
 **Ustawienia i informacje**
-- okno **Ustawień** (`Ctrl+,` lub menu ☰): motyw (jasny/ciemny/auto), widok
-  (lista/siatka), język (polski/angielski/niemiecki), pokazywanie plików ukrytych;
+- okno **Ustawień** (`Ctrl+,` lub menu ☰) w układzie `PreferencesDialog` +
+  `PreferencesGroup`: **Wygląd** (motyw), **Widok** (lista/siatka + suwak
+  powiększenia), **Pliki** (ukryte pliki i foldery, język interfejsu) — motyw,
+  widok i język wybiera się z menu rozwijanych libLuny (`Menu`/popover);
+- **Ctrl+kółko myszy** nad listą lub siatką płynnie zmienia rozmiar kafelków,
+  wierszy i ikon (80–200%, zapisywane w `files.conf`); suwak w Ustawieniach robi
+  to samo, a skrót pokazuje aktualny procent;
 - wybory są trwałe (`$XDG_CONFIG_HOME/luna/files.conf`), a zmiana języka działa
   natychmiast (także w panelu bocznym i menu);
 - **O aplikacji** — nazwa, wersja, licencja.
@@ -78,8 +83,19 @@ Dostępne binarki:
 - panel boczny: miejsca XDG (z `~/.config/user-dirs.dirs`), kosz, **wymienne nośniki
   także przed zamontowaniem** (np. świeżo podpięty pendrive — `lsblk`, UDisks2)
   oraz zamontowane dyski z wolnym miejscem (`statvfs`);
+- **Dyski wirtualne**: zamontowane systemy FUSE i zdalne (rclone, sshfs, GVFS/Nextcloud,
+  gocryptfs, SMB/NFS/WebDAV) pojawiają się w osobnej sekcji panelu bocznego i działają
+  jak zwykły dysk (kopiowanie, przenoszenie, zdjęcia z podglądem). Aplikacja nie ma
+  wbudowanego klienta chmury i nie generuje ruchu sieciowego w tle — nie odpytuje
+  `statvfs` wirtualnych mountów; odmontowanie idzie przez `fusermount3`/`fusermount`.
 - kliknięcie niezamontowanego nośnika montuje go przez UDisks2 (`udisksctl` → D-Bus,
   hasło pyta `luna-polkit`), a menu kontekstowe daje „Zamontuj”/„Odmontuj”;
+- dla wymiennych nośników (USB/SD) menu kontekstowe dodaje **„Formatuj jako…”**:
+  FAT32, exFAT, ext4, Btrfs lub NTFS — z modalnym potwierdzeniem, automatycznym
+  odmontowaniem, formatowaniem przez `pkexec`/polkit (`mkfs.*`) i ponownym
+  zamontowaniem po sukcesie. Wykrywanie wymienności działa z `lsblk` i ma
+  fallback do `/sys/class/block/.../removable`; dyski wewnętrzne, systemowe
+  i wirtualne (FUSE/SMB/NFS) nie dostają tej opcji;
 - lista odświeża się co 2 s (i po akcji montowania), więc podłączenie USB pojawia się
   „samo”, bez ruchu myszy.
 

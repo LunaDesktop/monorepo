@@ -12,6 +12,7 @@ use std::process::{Command, Stdio};
 use std::time::Instant;
 
 use libluna_core::{Point, Rect};
+use libluna_i18n::LunaI18n;
 use libluna_widgets::ScrollArea;
 
 /// Wysokość wiersza listy aplikacji (wspólna dla rysowania i trafień).
@@ -481,15 +482,20 @@ pub fn order_apps(
 
 /// Aplikacje, którymi można otworzyć plik (w kolejności podpowiedzi).
 pub fn candidates(path: &Path) -> Candidates {
+    let i18n = crate::i18n::from_env();
+    candidates_with_i18n(path, &i18n)
+}
+
+/// Aplikacje, którymi można otworzyć plik, z językiem instancji i18n aplikacji.
+pub fn candidates_with_i18n(path: &Path, i18n: &LunaI18n) -> Candidates {
     let mime = file_mime(path);
     let default_id = mime.as_deref().and_then(default_app_id);
     let mut apps = scan_apps();
-    let lang = libluna_i18n::locale();
     order_apps(
         &mut apps,
         mime.as_deref(),
         default_id.as_deref(),
-        lang.language(),
+        i18n.language_code(),
     );
     Candidates {
         mime,
@@ -707,11 +713,16 @@ fn spawn_in_terminal(argv: &[String], dir: Option<&Path>) -> bool {
 /// terminala, którego nie ma, próbujemy jeszcze `gio launch` i `gtk-launch`
 /// (one same obsługują `Terminal=`, `Path=` i pola plików).
 pub fn launch(app: &DesktopApp, path: &Path) -> Result<(), String> {
-    let locale = libluna_i18n::locale();
+    let i18n = crate::i18n::from_env();
+    launch_with_i18n(app, path, &i18n)
+}
+
+/// Otwiera plik wybraną aplikacją, korzystając z języka instancji i18n aplikacji.
+pub fn launch_with_i18n(app: &DesktopApp, path: &Path, i18n: &LunaI18n) -> Result<(), String> {
     let argv = exec_argv(
         &app.exec,
         path,
-        app.display_name(locale.language()),
+        app.display_name(i18n.language_code()),
         app.icon.as_deref(),
         &app.desktop_path,
     );
@@ -743,7 +754,7 @@ pub fn launch(app: &DesktopApp, path: &Path) -> Result<(), String> {
             return Ok(());
         }
     }
-    Err(libluna_i18n::tr("Could not start the application"))
+    Err(i18n.tr("Could not start the application").to_owned())
 }
 
 /// Stan otwartego okna „Otwórz za pomocą…” (bez geometrii — ta jest w `ui`).
@@ -763,7 +774,13 @@ pub struct OpenWithDialog {
 impl OpenWithDialog {
     /// Buduje okno na podstawie systemu plików i `xdg-mime`.
     pub fn load(path: PathBuf) -> Self {
-        let candidates = candidates(&path);
+        let i18n = crate::i18n::from_env();
+        Self::load_with_i18n(path, &i18n)
+    }
+
+    /// Buduje okno z językami nazw aplikacji z instancji i18n aplikacji.
+    pub fn load_with_i18n(path: PathBuf, i18n: &LunaI18n) -> Self {
+        let candidates = candidates_with_i18n(&path, i18n);
         Self::new(
             path,
             candidates.mime,

@@ -10,12 +10,12 @@ use crate::config::Privilege;
 
 /// Czy `pkexec` istnieje w zaufanym katalogu i jest setuid root.
 pub fn pkexec_usable() -> bool {
-    libluna_core::trusted::trusted_setuid_program("pkexec").is_some()
+    libluna_services::trusted::trusted_setuid_program("pkexec").is_some()
 }
 
 /// Czy `sudo` istnieje w zaufanym katalogu i jest setuid root.
 pub fn sudo_usable() -> bool {
-    libluna_core::trusted::trusted_setuid_program("sudo").is_some()
+    libluna_services::trusted::trusted_setuid_program("sudo").is_some()
 }
 
 /// Czy operacja będzie wymagać **okna hasła w aplikacji** (bo nie ma sprawnego pkexec).

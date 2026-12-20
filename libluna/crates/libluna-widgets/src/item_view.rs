@@ -1,8 +1,8 @@
-//! `ItemView` — widok elementów (pliki/katalogi) w trybie **siatki** lub **listy**.
+//! `ItemView` — item view (files/directories) in **grid** or **list** mode.
 //!
-//! Widget immediate: trzyma listę elementów, tryb wyświetlania, zaznaczenie i podświetlenie.
-//! Aplikacja woła [`ItemView::paint`], [`ItemView::index_at`] / [`ItemView::click_at`] oraz
-//! [`ItemView::slot_rect`] (np. do rysowania podpisów). Geometria wynika z tokenów motywu
+//! Immediate widget: it holds the list of items, display mode, selection and highlight.
+//! The application calls [`ItemView::paint`], [`ItemView::index_at`] / [`ItemView::click_at`] and
+//! [`ItemView::slot_rect`] (e.g. for drawing captions). Geometry comes from theme tokens
 //! ([`ItemViewMetrics`](libluna_core::ItemViewMetrics)).
 
 use libluna_core::style::weight;
@@ -12,7 +12,7 @@ use crate::ctx::PaintCtx;
 use crate::display::ellipsize;
 use crate::icon::{self, IconName};
 
-/// Rodzaj elementu (wpływa na ikonę).
+/// Kind of item (affects the icon).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ItemKind {
     Folder,
@@ -27,11 +27,11 @@ pub enum ItemKind {
     Text,
 }
 
-/// Pojedynczy element (plik/katalog).
+/// Single item (file/directory).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Item {
     pub label: String,
-    /// Krótki dopisek (np. typ lub rozmiar).
+/// Short annotation (e.g. type or size).
     pub detail: Option<String>,
     pub kind: ItemKind,
 }
@@ -64,7 +64,7 @@ impl Item {
     }
 }
 
-/// Tryb prezentacji.
+/// Presentation mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ViewMode {
     #[default]
@@ -72,14 +72,14 @@ pub enum ViewMode {
     Grid,
 }
 
-/// Widok elementów.
+/// Item view.
 #[derive(Debug, Clone, Default)]
 pub struct ItemView {
     items: Vec<Item>,
     mode: ViewMode,
-    /// Zaznaczenie „główne” (kotwica dla Shift+klik i klawiatury).
+/// “Primary” selection (anchor for Shift+click and keyboard).
     selected: Option<usize>,
-    /// Wszystkie zaznaczone elementy (rosnąco, bez duplikatów).
+/// All selected items (ascending, without duplicates).
     selected_set: Vec<usize>,
     hovered: Option<usize>,
     scroll: f64,
@@ -131,7 +131,7 @@ impl ItemView {
         self.selected
     }
 
-    /// Wszystkie zaznaczone indeksy (rosnąco).
+/// All selected indices (ascending).
     pub fn selected_indices(&self) -> &[usize] {
         &self.selected_set
     }
@@ -148,7 +148,7 @@ impl ItemView {
         }
     }
 
-    /// Dodaje/usuwa element z zaznaczenia (Ctrl+klik); staje się kotwicą.
+/// Adds/removes an item from the selection (Ctrl+click); it becomes the anchor.
     pub fn toggle_selected(&mut self, i: usize) {
         match self.selected_set.binary_search(&i) {
             Ok(pos) => {
@@ -159,7 +159,7 @@ impl ItemView {
         self.selected = Some(i);
     }
 
-    /// Zaznacza zakres od kotwicy do `to` (Shift+klik).
+/// Selects the range from the anchor to `to` (Shift+click).
     pub fn select_range(&mut self, to: usize) {
         let from = self.selected.unwrap_or(to);
         let (a, b) = if from <= to { (from, to) } else { (to, from) };
@@ -193,7 +193,7 @@ impl ItemView {
         self.scroll = scroll.max(0.0);
     }
 
-    /// Liczba kolumn w trybie siatki dla zadanej szerokości.
+/// Number of columns in grid mode for the given width.
     pub fn columns(&self, rect: Rect, theme: &Theme) -> usize {
         let m = theme.metrics.itemview;
         if m.tile_w + m.gap <= 0.0 {
@@ -202,7 +202,7 @@ impl ItemView {
         (((rect.width() + m.gap) / (m.tile_w + m.gap)).floor() as usize).max(1)
     }
 
-    /// Wysokość całej zawartości dla zadanej szerokości (do przycinania przewijania).
+/// Height of the entire content for the given width (for clamping scrolling).
     pub fn content_height(&self, rect: Rect, theme: &Theme) -> f64 {
         let m = theme.metrics.itemview;
         if self.items.is_empty() {
@@ -218,17 +218,17 @@ impl ItemView {
         }
     }
 
-    /// Maksymalne przewinięcie (0, gdy wszystko się mieści).
+/// Maximum scroll (0 when everything fits).
     pub fn max_scroll(&self, rect: Rect, theme: &Theme) -> f64 {
         (self.content_height(rect, theme) - rect.height()).max(0.0)
     }
 
-    /// Przytina przewinięcie do dozwolonego zakresu.
+/// Clamps the scroll to the allowed range.
     pub fn clamp_scroll(&mut self, rect: Rect, theme: &Theme) {
         self.scroll = self.scroll.clamp(0.0, self.max_scroll(rect, theme));
     }
 
-    /// Prostokąt elementu `i` (z uwzględnieniem trybu i przewinięcia).
+/// Rectangle of item `i` (taking mode and scroll into account).
     pub fn slot_rect(&self, rect: Rect, i: usize, theme: &Theme) -> Rect {
         let m = theme.metrics.itemview;
         match self.mode {
@@ -252,7 +252,7 @@ impl ItemView {
         }
     }
 
-    /// Indeks elementu pod punktem `p` (tylko jeśli trafienie jest w widocznym obszarze).
+/// Index of the item under point `p` (only if the hit is in the visible area).
     pub fn index_at(&self, rect: Rect, p: Point, theme: &Theme) -> Option<usize> {
         if !rect.contains(p) {
             return None;
@@ -260,7 +260,7 @@ impl ItemView {
         (0..self.items.len()).find(|i| self.slot_rect(rect, *i, theme).contains(p))
     }
 
-    /// Zaznacza element pod punktem `p`; zwraca jego indeks.
+/// Selects the item under point `p`; returns its index.
     pub fn click_at(&mut self, rect: Rect, p: Point, theme: &Theme) -> Option<usize> {
         let i = self.index_at(rect, p, theme)?;
         self.set_selected(Some(i));
@@ -293,16 +293,24 @@ impl ItemView {
 
             match self.mode {
                 ViewMode::Grid => {
-                    let ib =
-                        Rect::from_xywh(s.center().x - m.icon / 2.0, s.y() + 8.0, m.icon, m.icon);
+                    // Odstępy skalują się z wysokością kafelka, więc mniejszy zoom
+                    // (zmniejszone `tile_h`/`icon`) nadal mieści ikonę, nazwę i opis.
+                    let top = (s.height() * 0.105).max(4.0);
+                    let ib = Rect::from_xywh(
+                        s.center().x - m.icon / 2.0,
+                        s.y() + top,
+                        m.icon,
+                        m.icon,
+                    );
                     draw_icon(ctx, item.kind, ib, colors.accent, colors.dim_text);
                     // Etykieta nie może wychodzić poza kafelek — inaczej długie nazwy
                     // nachodzą na sąsiednie kafelki i przestają być czytelne.
                     let max_w = (s.width() - 2.0 * theme.spacing.sm).max(1.0);
                     let label = ellipsize(&item.label, max_w, body, ctx.text);
+                    let label_y = ib.bottom() + (s.height() * 0.158).max(6.0);
                     ctx.label_center(
                         s.center().x,
-                        ib.bottom() + 12.0,
+                        label_y,
                         &label,
                         body,
                         weight::NORMAL,
@@ -310,9 +318,11 @@ impl ItemView {
                     );
                     if let Some(detail) = &item.detail {
                         let detail = ellipsize(detail, max_w, caption, ctx.text);
+                        let detail_y = (s.bottom() - (s.height() * 0.105).max(5.0))
+                            .max(label_y + caption * 0.9);
                         ctx.label_center(
                             s.center().x,
-                            s.bottom() - 8.0,
+                            detail_y,
                             &detail,
                             caption,
                             weight::NORMAL,

@@ -1,18 +1,20 @@
-//! `Dialog` i warianty — okna modalne (nakładka): zwykłe, alert, o aplikacji, skróty, preferencje.
+//! `Dialog` and variants — modal windows (overlay): plain, alert, about, shortcuts, preferences.
 //!
-//! Bazowy [`Dialog`] rysuje przygaszenie, ramkę i nagłówek z zamknięciem, i wyznacza obszar
-//! zawartości. [`AlertDialog`], [`AboutDialog`], [`ShortcutsDialog`] i [`PreferencesDialog`]
-//! to warianty o różnej zawartości (budują geometrię na bazie [`Dialog`]).
+//! The base [`Dialog`] draws the scrim, frame and header with close, and determines the content
+//! area. [`AlertDialog`], [`AboutDialog`], [`ShortcutsDialog`] and [`PreferencesDialog`]
+//! are variants with different content (they build geometry on top of [`Dialog`]).
 
 use libluna_core::style::weight;
 use libluna_core::{Color, Insets, Point, Rect, Size, Theme};
+use libluna_render::TextLayout;
+#[cfg(test)]
 use libluna_render::TextEngine;
 
 use crate::ctx::PaintCtx;
 use crate::icon;
 use crate::shortcut_label::ShortcutLabel;
 
-/// Bok obszaru przycisku zamknięcia.
+/// Side of the close button area.
 const CLOSE: f64 = 24.0;
 
 fn centered_panel(size: Size, width: f64, height: f64) -> Rect {
@@ -24,7 +26,7 @@ fn centered_panel(size: Size, width: f64, height: f64) -> Rect {
     )
 }
 
-/// Prostokąty okna modalnego.
+/// Modal window rectangles.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DialogRects {
     pub panel: Rect,
@@ -33,7 +35,7 @@ pub struct DialogRects {
     pub close: Rect,
 }
 
-/// Okno modalne (nakładka).
+/// Modal window (overlay).
 #[derive(Debug, Clone)]
 pub struct Dialog {
     title: String,
@@ -64,7 +66,7 @@ impl Dialog {
         &self.title
     }
 
-    /// Prostokąty okna w danym rozmiarze (panel wyśrodkowany).
+    /// Window rectangles for the given size (centered panel).
     pub fn rects(&self, size: Size, theme: &Theme) -> DialogRects {
         let panel = centered_panel(size, self.width, self.height);
         let header_h = theme.metrics.sheet.header;
@@ -86,22 +88,22 @@ impl Dialog {
         }
     }
 
-    /// Całe tło przygaszające.
+    /// Full dimming scrim.
     pub fn scrim_rect(size: Size) -> Rect {
         Rect::from_size(size)
     }
 
-    /// Czy punkt trafia w tło poza panelem (klik zamykający).
+    /// Whether the point hits the scrim outside the panel (closing click).
     pub fn scrim_at(&self, size: Size, theme: &Theme, p: Point) -> bool {
         !self.rects(size, theme).panel.contains(p)
     }
 
-    /// Czy punkt trafia w przycisk zamknięcia.
+    /// Whether the point hits the close button.
     pub fn close_at(&self, size: Size, theme: &Theme, p: Point) -> bool {
         self.rects(size, theme).close.contains(p)
     }
 
-    /// Rysuje przygaszenie i panel z nagłówkiem; zwraca prostokąty.
+    /// Draws the scrim and panel with header; returns rectangles.
     pub fn paint(&self, ctx: &mut PaintCtx, size: Size) -> DialogRects {
         let theme = *ctx.theme;
         let r = self.rects(size, &theme);
@@ -126,7 +128,7 @@ impl Dialog {
     }
 }
 
-/// Okno alertu: tytuł, treść i przyciski.
+/// Alert window: title, content and buttons.
 #[derive(Debug, Clone)]
 pub struct AlertDialog {
     dialog: Dialog,
@@ -134,7 +136,7 @@ pub struct AlertDialog {
     buttons: Vec<String>,
 }
 
-/// Prostokąty okna alertu.
+/// Alert window rectangles.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AlertRects {
     pub dialog: DialogRects,
@@ -156,13 +158,13 @@ impl AlertDialog {
         self
     }
 
-    /// Szerokość okna (np. gdy jest więcej przycisków).
+    /// Window width (e.g. when there are more buttons).
     pub fn width(mut self, width: f64) -> Self {
         self.dialog.width = width;
         self
     }
 
-    fn height(&self, theme: &Theme, text: &TextEngine) -> f64 {
+    fn height(&self, theme: &Theme, text: &dyn TextLayout) -> f64 {
         let pad = theme.spacing.lg;
         let header = theme.metrics.sheet.header;
         let lines = self.wrapped_lines(theme, text).len().max(1) as f64;
@@ -174,13 +176,13 @@ impl AlertDialog {
             + pad
     }
 
-    /// Zawija treść do szerokości okna (zachowuje jawne `\n`).
-    fn wrapped_lines(&self, theme: &Theme, text: &TextEngine) -> Vec<String> {
+    /// Wraps content to the window width (preserves explicit `\n`).
+    fn wrapped_lines(&self, theme: &Theme, text: &dyn TextLayout) -> Vec<String> {
         let width = (self.dialog.width - 2.0 * theme.spacing.lg).max(40.0);
         wrap_text(&self.body, width, text, theme)
     }
 
-    pub fn rects(&self, size: Size, theme: &Theme, text: &TextEngine) -> AlertRects {
+    pub fn rects(&self, size: Size, theme: &Theme, text: &dyn TextLayout) -> AlertRects {
         let lines = self.wrapped_lines(theme, text);
         let dialog = Dialog {
             title: self.dialog.title.clone(),
@@ -214,7 +216,7 @@ impl AlertDialog {
         &self,
         size: Size,
         theme: &Theme,
-        text: &TextEngine,
+        text: &dyn TextLayout,
         p: Point,
     ) -> Option<usize> {
         self.rects(size, theme, text)
@@ -262,8 +264,8 @@ impl AlertDialog {
     }
 }
 
-/// Zawija tekst do `width`, zachowując jawne podziały linii.
-fn wrap_text(body: &str, width: f64, text: &TextEngine, theme: &Theme) -> Vec<String> {
+/// Wraps text to `width`, preserving explicit line breaks.
+fn wrap_text(body: &str, width: f64, text: &dyn TextLayout, theme: &Theme) -> Vec<String> {
     let size = theme.typography.body.size;
     let weight = weight::NORMAL;
     let mut out = Vec::new();
@@ -305,7 +307,7 @@ fn wrap_text(body: &str, width: f64, text: &TextEngine, theme: &Theme) -> Vec<St
     out
 }
 
-fn layout_buttons(labels: &[String], area: Rect, theme: &Theme, text: &TextEngine) -> Vec<Rect> {
+fn layout_buttons(labels: &[String], area: Rect, theme: &Theme, text: &dyn TextLayout) -> Vec<Rect> {
     let bm = theme.metrics.button;
     let mut out = Vec::with_capacity(labels.len());
     let mut right = area.right();
@@ -321,7 +323,7 @@ fn layout_buttons(labels: &[String], area: Rect, theme: &Theme, text: &TextEngin
     out
 }
 
-/// Okno „O aplikacji".
+/// “About” window.
 #[derive(Debug, Clone)]
 pub struct AboutDialog {
     dialog: Dialog,
@@ -409,7 +411,7 @@ impl AboutDialog {
     }
 }
 
-/// Okno ze skrótami klawiszowymi.
+/// Keyboard shortcuts window.
 #[derive(Debug, Clone)]
 pub struct ShortcutsDialog {
     dialog: Dialog,
@@ -424,7 +426,7 @@ impl ShortcutsDialog {
         }
     }
 
-    /// Dodaje pozycję: etykietę akcji + klawisze (np. `["Ctrl","N"]`).
+    /// Adds an entry: action label + keys (e.g. `[\"Ctrl\",\"N\"]`).
     pub fn entry<I, S>(mut self, label: impl Into<String>, keys: I) -> Self
     where
         I: IntoIterator<Item = S>,
@@ -485,7 +487,7 @@ impl Default for ShortcutsDialog {
     }
 }
 
-/// Okno preferencji: [`Dialog`] z obszarem zawartości na [`PreferencesPage`](crate::PreferencesPage).
+/// Preferences window: [`Dialog`] with a content area for [`PreferencesPage`](crate::PreferencesPage).
 #[derive(Debug, Clone)]
 pub struct PreferencesDialog {
     dialog: Dialog,
@@ -498,7 +500,7 @@ impl PreferencesDialog {
         }
     }
 
-    /// Prostokąty (m.in. `content` na [`PreferencesPage`](crate::PreferencesPage)).
+    /// Rectangles (including `content` for [`PreferencesPage`](crate::PreferencesPage)).
     pub fn rects(&self, size: Size, theme: &Theme) -> DialogRects {
         self.dialog.rects(size, theme)
     }

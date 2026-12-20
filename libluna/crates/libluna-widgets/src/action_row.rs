@@ -1,14 +1,14 @@
-//! `ActionRow` — wiersz ustawień: tytuł (i podtytuł) z lewej, obszar na kontrolkę z prawej.
+//! `ActionRow` — settings row: title (and subtitle) on the left, control area on the right.
 //!
-//! Widget immediate: rysuje tekst wiersza i zwraca [`Rect`] na kontrolkę (`suffix`), którą
-//! umieszcza aplikacja. Padding pochodzi z tokenów motywu ([`ActionRowMetrics`](libluna_core::ActionRowMetrics)).
+//! Immediate widget: draws the row text and returns the [`Rect`] for the control (`suffix`), which
+//! the application places. Padding comes from theme tokens ([`ActionRowMetrics`](libluna_core::ActionRowMetrics)).
 
 use libluna_core::style::weight;
 use libluna_core::{Rect, Theme};
 
 use crate::ctx::PaintCtx;
 
-/// Wiersz akcji (ustawienie).
+/// Action row (setting).
 #[derive(Debug, Clone, Default)]
 pub struct ActionRow {
     title: String,
@@ -36,7 +36,7 @@ impl ActionRow {
         self.subtitle.as_deref()
     }
 
-    /// Obszar na kontrolkę (prawa strona) o zadanej szerokości.
+    /// Control area (right side) of the given width.
     pub fn suffix_rect(&self, rect: Rect, theme: &Theme, suffix_width: f64) -> Rect {
         let pad = theme.metrics.row.pad_x;
         Rect::from_xywh(
@@ -47,7 +47,7 @@ impl ActionRow {
         )
     }
 
-    /// Rysuje tytuł (i podtytuł); zwraca obszar na kontrolkę.
+    /// Draws the title (and subtitle); returns the area for the control.
     pub fn paint(&self, ctx: &mut PaintCtx, rect: Rect, suffix_width: f64) -> Rect {
         let theme = *ctx.theme;
         let pad = theme.metrics.row.pad_x;

@@ -1,13 +1,13 @@
-//! `EmojiChooser` — wybór emoji z siatki (GTK4, w duchu libLuny).
+//! `EmojiChooser` — emoji picker from a grid (GTK4, in the spirit of libLuna).
 //!
-//! Prosta, samowystarczalna siatka glifów emoji: wybór jednego z nich. To nie jest pełny
-//! `GtkEmojiChooser` (bez kategorii i wyszukiwania) — libLuna daje zwięzłą paletę znaków.
+//! A simple, self-contained emoji glyph grid: pick one of them. This is not a full
+//! `GtkEmojiChooser` (no categories or search) — libLuna provides a concise character palette.
 
 use libluna_core::{Point, Rect, Theme};
 
 use crate::ctx::PaintCtx;
 
-/// Siatka emoji.
+/// Emoji grid.
 #[derive(Debug, Clone, Default)]
 pub struct EmojiChooser {
     emojis: Vec<String>,
@@ -17,7 +17,7 @@ pub struct EmojiChooser {
 }
 
 impl EmojiChooser {
-    /// Krótka, domyślna paleta emoji (do szybkiego wyboru).
+    /// Short default emoji palette (for quick selection).
     pub fn default_palette() -> Vec<String> {
         [
             "😀", "😄", "😉", "😍", "🤔", "😎", "🥳", "😴", "👍", "👏", "🙏", "💪", "🔥", "✨",
@@ -28,7 +28,7 @@ impl EmojiChooser {
         .collect()
     }
 
-    /// Siatka z listy znaków (4 kolumny, wybrany pierwszy).
+    /// Grid from a list of characters (4 columns, first selected).
     pub fn new(emojis: Vec<String>) -> Self {
         Self {
             emojis,
@@ -68,7 +68,7 @@ impl EmojiChooser {
         self.hovered = hovered.filter(|i| *i < self.emojis.len());
     }
 
-    /// Prostokąty komórek (kwadraty wypełniające szerokość, wierszami).
+    /// Cell rectangles (squares filling the width, row by row).
     pub fn cells(&self, rect: Rect, theme: &Theme) -> Vec<Rect> {
         if self.emojis.is_empty() {
             return Vec::new();
@@ -96,7 +96,7 @@ impl EmojiChooser {
         self.cells(rect, theme).iter().position(|c| c.contains(p))
     }
 
-    /// Obsługuje klik: wybiera emoji. Zwraca `true`, gdy wybór się zmienił.
+    /// Handles a click: selects the emoji. Returns `true` when the selection changed.
     pub fn click_at(&mut self, rect: Rect, theme: &Theme, p: Point) -> bool {
         match self.index_at(rect, theme, p) {
             Some(i) if i != self.selected => {
@@ -107,7 +107,7 @@ impl EmojiChooser {
         }
     }
 
-    /// Wysokość potrzebna na całą siatkę.
+    /// Height needed for the entire grid.
     pub fn height(&self, width: f64, theme: &Theme) -> f64 {
         if self.emojis.is_empty() {
             return 0.0;
@@ -119,7 +119,7 @@ impl EmojiChooser {
         rows * side + (rows - 1.0) * gap
     }
 
-    /// Rysuje siatkę emoji; wybrana dostaje tło akcentu.
+    /// Draws the emoji grid; the selected one gets the accent background.
     pub fn paint(&self, ctx: &mut PaintCtx, rect: Rect) {
         let theme = *ctx.theme;
         let size = theme.typography.title.size;

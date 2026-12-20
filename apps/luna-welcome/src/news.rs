@@ -10,6 +10,7 @@
 //! notatki w języku sesji. Dopiero na końcu używamy pliku bazowego (polskiego).
 
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 
 /// Język plików bazowych w repozytorium (`data/news.md`).
 const BASE_LANGUAGE: &str = "pl";
@@ -27,6 +28,59 @@ pub struct Release {
     pub version: String,
     pub date: String,
     pub items: Vec<String>,
+}
+
+/// Skąd brać „Co nowego”.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum NewsSource {
+    /// Najpierw plik z dysku, potem sieć (jeśli wydanie podało adres), na końcu wbudowane.
+    #[default]
+    Auto,
+    /// Tylko plik z dysku / wbudowane notatki — bez sieci.
+    File,
+    /// Najpierw sieć (z dokumentacji wydania), potem plik / wbudowane.
+    Network,
+}
+
+impl NewsSource {
+    pub fn from_name(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "auto" | "" => Some(Self::Auto),
+            "file" | "local" | "disk" => Some(Self::File),
+            "network" | "net" | "remote" | "online" => Some(Self::Network),
+            _ => None,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::File => "file",
+            Self::Network => "network",
+        }
+    }
+
+    pub fn from_env() -> Self {
+        std::env::var("LUNA_WELCOME_NEWS_SOURCE")
+            .ok()
+            .and_then(|value| Self::from_name(&value))
+            .unwrap_or_default()
+    }
+}
+
+/// Adres „Co nowego” z dystrybucji (env ma pierwszeństwo nad `os-release`).
+pub fn remote_url() -> Option<String> {
+    let env_value = std::env::var("LUNA_WELCOME_NEWS_URL").ok();
+    resolve_remote_url(env_value.as_deref(), crate::os_info::news_url())
+}
+
+fn resolve_remote_url(env_value: Option<&str>, os_value: Option<String>) -> Option<String> {
+    if let Some(value) = env_value.map(str::trim).filter(|v| !v.is_empty()) {
+        if value.starts_with("https://") || value.starts_with("http://") || value.starts_with('/') {
+            return Some(value.to_owned());
+        }
+    }
+    os_value
 }
 
 /// Zestaw wydań, od najnowszego.
@@ -153,14 +207,96 @@ fn push_news_paths(paths: &mut Vec<PathBuf>, base: &Path) {
     }
 }
 
-/// Wczytuje pierwszy istniejący plik; w razie braku — wbudowane notatki.
-pub fn load() -> Notes {
-    let language = language_code();
-    pick_notes(&language, &search_paths(), |path| {
-        let text = std::fs::read_to_string(path).ok()?;
-        let notes = Notes::parse(&text);
-        (!notes.is_empty()).then_some(notes)
-    })
+/// Wczytuje notatki ze źródła wskazanego przez `LUNA_WELCOME_NEWS_SOURCE`
+/// (domyślnie `auto`: plik z dysku, potem sieć, na końcu wbudowane).
+pub fn load(language: &str) -> Notes {
+    load_with(NewsSource::from_env(), language)
+}
+
+/// Wczytuje notatki z konkretnego źródła w języku podanym przez aplikację.
+pub fn load_with(source: NewsSource, language: &str) -> Notes {
+    let paths = search_paths();
+    let url = remote_url();
+    load_with_io(
+        source,
+        language,
+        &paths,
+        url.as_deref(),
+        |path| {
+            let text = std::fs::read_to_string(path).ok()?;
+            let notes = Notes::parse(&text);
+            (!notes.is_empty()).then_some(notes)
+        },
+        fetch_remote,
+    )
+}
+
+fn load_with_io(
+    source: NewsSource,
+    language: &str,
+    paths: &[PathBuf],
+    url: Option<&str>,
+    mut read: impl FnMut(&Path) -> Option<Notes>,
+    mut fetch: impl FnMut(&str) -> Option<String>,
+) -> Notes {
+    if source == NewsSource::Network {
+        if let Some(url) = url {
+            if let Some(notes) = fetch_notes(url, &mut fetch) {
+                return notes;
+            }
+        }
+        return pick_notes(language, paths, read);
+    }
+
+    let local = pick_notes(language, paths, &mut read);
+    if local.source.is_some() || source == NewsSource::File {
+        return local;
+    }
+    if let Some(url) = url {
+        if let Some(notes) = fetch_notes(url, &mut fetch) {
+            return notes;
+        }
+    }
+    local
+}
+
+fn fetch_notes(url: &str, fetch: &mut impl FnMut(&str) -> Option<String>) -> Option<Notes> {
+    let text = fetch(url)?;
+    let notes = Notes::parse(&text);
+    (!notes.is_empty()).then_some(notes)
+}
+
+/// Pobiera treść z sieci przez `curl` albo `wget` z krótkim limitem czasu.
+fn fetch_remote(url: &str) -> Option<String> {
+    let url = url.trim();
+    if url.is_empty() {
+        return None;
+    }
+    if let Ok(path) = std::fs::read_to_string(url) {
+        if !path.trim().is_empty() {
+            return Some(path);
+        }
+    }
+    for (program, args) in [
+        (
+            "curl",
+            vec!["-fsSL", "--connect-timeout", "2", "--max-time", "4", url],
+        ),
+        ("wget", vec!["-qO-", "--timeout=4", "--tries=1", url]),
+    ] {
+        let Ok(output) = Command::new(program)
+            .args(&args)
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+        else {
+            continue;
+        };
+        if output.status.success() && !output.stdout.is_empty() {
+            return Some(String::from_utf8_lossy(&output.stdout).into_owned());
+        }
+    }
+    None
 }
 
 /// Wybiera notatki dla języka: wariant językowy z dysku → wbudowane w języku
@@ -194,11 +330,6 @@ fn pick_notes(
         }
     }
     Notes::parse(EMBEDDED_NEWS)
-}
-
-/// Kod języka wybrany w Ustawieniach (`pl`, `en`, `de`).
-fn language_code() -> String {
-    libluna_i18n::locale().language().to_owned()
 }
 
 /// Wbudowane notatki dla języka; `None`, gdy nie mamy tłumaczenia.
@@ -235,7 +366,7 @@ pub fn system_version(notes: &Notes) -> String {
             return version.trim().to_owned();
         }
     }
-    if let Some(version) = crate::os_info::version() {
+    if let Some(version) = crate::os_info::short_version() {
         return version;
     }
     notes
@@ -308,6 +439,78 @@ mod tests {
             localized_variant(Path::new("/usr/share/luna/welcome/news.md"), ""),
             None
         );
+    }
+
+    #[test]
+    fn news_source_accepts_auto_file_and_network() {
+        assert_eq!(NewsSource::from_name("file"), Some(NewsSource::File));
+        assert_eq!(NewsSource::from_name("network"), Some(NewsSource::Network));
+        assert_eq!(NewsSource::from_name("auto"), Some(NewsSource::Auto));
+        assert_eq!(NewsSource::from_name("nieznane"), None);
+    }
+
+    #[test]
+    fn remote_url_prefers_env_then_release_file() {
+        assert_eq!(
+            resolve_remote_url(
+                Some("https://env.example/news.md"),
+                Some("https://os.example/news.md".to_owned())
+            )
+            .as_deref(),
+            Some("https://env.example/news.md")
+        );
+        assert_eq!(
+            resolve_remote_url(None, Some("/usr/share/os-info/news.md".to_owned())).as_deref(),
+            Some("/usr/share/os-info/news.md")
+        );
+        assert_eq!(resolve_remote_url(Some("ftp://bad"), None), None);
+    }
+
+    #[test]
+    fn network_source_uses_fetched_notes_first() {
+        let fetched = "## 1.0 — 2026-12-01\n- Z sieci\n";
+        let notes = load_with_io(
+            NewsSource::Network,
+            "pl",
+            &[],
+            Some("https://example.org/news.md"),
+            |_| Some(Notes::parse("## 0.1 — 2026-01-01\n- Z pliku\n")),
+            |url| (url == "https://example.org/news.md").then(|| fetched.to_owned()),
+        );
+        assert_eq!(notes.latest().unwrap().items[0], "Z sieci");
+    }
+
+    #[test]
+    fn file_source_never_calls_network() {
+        let notes = load_with_io(
+            NewsSource::File,
+            "pl",
+            &[],
+            Some("https://example.org/news.md"),
+            |_| None,
+            |_| panic!("źródło plikowe nie może pobierać z sieci"),
+        );
+        assert!(!notes.is_empty());
+        assert!(notes.source.is_none());
+    }
+
+    #[test]
+    fn network_failure_falls_back_to_embedded_notes() {
+        let notes = load_with_io(
+            NewsSource::Network,
+            "en",
+            &[],
+            Some("https://example.org/news.md"),
+            |_| None,
+            |_| None,
+        );
+        assert!(!notes.is_empty());
+        assert!(notes
+            .latest()
+            .unwrap()
+            .items
+            .iter()
+            .any(|item| item.contains("installs and updates")));
     }
 
     #[test]

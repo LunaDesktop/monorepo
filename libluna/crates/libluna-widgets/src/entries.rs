@@ -1,17 +1,17 @@
-//! Pola specjalne GTK4: `PasswordEntry` i `EditableLabel`.
+//! Special GTK4 fields: `PasswordEntry` and `EditableLabel`.
 //!
-//! Oba są cienkimi nakładkami na [`Entry`]: cała logika edycji (kursor, wstawianie,
-//! usuwanie) żyje w polu bazowym, a tutaj dodajemy tylko cechy charakterystyczne.
+//! Both are thin wrappers around [`Entry`]: all editing logic (cursor, insertion,
+//! deletion) lives in the base field, and here we add only the characteristic features.
 
 use libluna_core::style::weight;
 use libluna_core::{Point, Rect, Theme};
-use libluna_render::TextEngine;
+use libluna_render::TextLayout;
 
 use crate::ctx::PaintCtx;
 use crate::entry::{Entry, EntryIcon, TextInput};
 use crate::icon;
 
-/// Pole hasła: [`Entry`] z maskowaniem (`•`) i przyciskiem podglądu („oko”).
+/// Password field: [`Entry`] with masking (`•`) and a peek button ("eye").
 #[derive(Debug, Clone, Default)]
 pub struct PasswordEntry {
     entry: Entry,
@@ -42,7 +42,7 @@ impl PasswordEntry {
         self.entry.is_focused()
     }
 
-    /// Czy hasło jest chwilowo widoczne (podgląd).
+    /// Whether the password is temporarily visible (peek).
     pub fn is_peek(&self) -> bool {
         self.entry.is_peek()
     }
@@ -51,7 +51,7 @@ impl PasswordEntry {
         self.entry.set_peek(peek);
     }
 
-    /// Przełącza podgląd; zwraca nowy stan.
+    /// Toggles the peek; returns the new state.
     pub fn toggle_peek(&mut self) -> bool {
         let v = !self.entry.is_peek();
         self.entry.set_peek(v);
@@ -70,12 +70,12 @@ impl PasswordEntry {
         self.entry.set_placeholder(placeholder);
     }
 
-    /// Ustawia kursor na podstawie kliknięcia w pole hasła.
+    /// Sets the cursor based on a click in the password field.
     pub fn place_cursor(
         &mut self,
         rect: Rect,
         theme: &Theme,
-        text: &TextEngine,
+        text: &dyn TextLayout,
         p: Point,
         extend: bool,
     ) -> bool {
@@ -178,7 +178,7 @@ impl PasswordEntry {
         self.entry.contains(rect, p)
     }
 
-    /// Prostokąt przycisku podglądu („oko”) po prawej stronie pola.
+    /// Rect of the peek button ("eye") on the right side of the field.
     pub fn peek_rect(&self, rect: Rect, theme: &Theme) -> Rect {
         let m = theme.metrics.entry;
         Rect::from_xywh(
@@ -197,7 +197,7 @@ impl PasswordEntry {
         self.peek_hover = hovered;
     }
 
-    /// Obsługuje klik: trafienie w „oko” przełącza podgląd. Zwraca `true`, gdy zmieniono stan.
+    /// Handles a click: hitting the "eye" toggles the peek. Returns `true` when the state changed.
     pub fn click_at(&mut self, rect: Rect, theme: &Theme, p: Point) -> bool {
         if self.peek_at(rect, theme, p) {
             self.toggle_peek();
@@ -290,7 +290,7 @@ impl TextInput for PasswordEntry {
     }
 }
 
-/// Etykieta edytowalna: pokazuje tekst, a po wejściu w edycję zamienia się w [`Entry`].
+/// Editable label: shows text, and upon entering edit mode turns into an [`Entry`].
 #[derive(Debug, Clone, Default)]
 pub struct EditableLabel {
     text: String,
@@ -323,14 +323,14 @@ impl EditableLabel {
         self.editing
     }
 
-    /// Wchodzi w tryb edycji (kursor na końcu tekstu).
+    /// Enters edit mode (cursor at the end of the text).
     pub fn start_editing(&mut self) {
         self.editing = true;
         self.entry.set_text(self.text.clone());
         self.entry.set_focused(true);
     }
 
-    /// Zatwierdza edycję: tekst pola staje się tekstem etykiety.
+    /// Commits the edit: the field text becomes the label text.
     pub fn commit(&mut self) {
         if self.editing {
             self.text = self.entry.text().to_string();
@@ -339,7 +339,7 @@ impl EditableLabel {
         }
     }
 
-    /// Anuluje edycję (przywraca poprzedni tekst).
+    /// Cancels the edit (restores the previous text).
     pub fn cancel(&mut self) {
         if self.editing {
             self.editing = false;
@@ -352,7 +352,7 @@ impl EditableLabel {
         theme.metrics.entry.height
     }
 
-    /// Deleguje edycję do pola bazowego (gdy trwa edycja).
+    /// Delegates editing to the base field (when editing is active).
     pub fn entry_mut(&mut self) -> &mut Entry {
         &mut self.entry
     }

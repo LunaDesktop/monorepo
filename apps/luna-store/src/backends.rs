@@ -16,10 +16,15 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use libluna_i18n::LunaI18n;
 use serde_json::Value;
 
 use crate::config::{Privilege, RepoConfig};
 use crate::model::{compare_versions, BackendKind, RawPackage};
+
+/// Klucz tłumaczenia błędu braku uprawnień w wątku roboczym.
+const AUTHORIZATION_REQUIRED_KEY: &str =
+    "Administrator authorization is required to change packages (install polkit/pkexec)";
 
 /// Ustawienia przekazywane do wątku roboczego.
 #[derive(Debug, Clone)]
@@ -27,14 +32,24 @@ pub struct WorkerSettings {
     pub privilege: Privilege,
     /// Hasło administratora podane w aplikacji (tylko dla `sudo -S`).
     pub password: Option<String>,
+    authorization_required: String,
 }
 
 impl WorkerSettings {
     pub fn new(privilege: Privilege) -> Self {
+        Self::with_i18n(privilege, &crate::i18n::new("en"))
+    }
+
+    pub fn with_i18n(privilege: Privilege, i18n: &LunaI18n) -> Self {
         Self {
             privilege,
             password: None,
+            authorization_required: i18n.tr(AUTHORIZATION_REQUIRED_KEY).to_owned(),
         }
+    }
+
+    pub fn set_i18n(&mut self, i18n: &LunaI18n) {
+        self.authorization_required = i18n.tr(AUTHORIZATION_REQUIRED_KEY).to_owned();
     }
 
     pub fn with_password(mut self, password: Option<String>) -> Self {
@@ -86,7 +101,7 @@ fn run_program(program: &str, args: &[String], password: Option<&str>) -> Result
         .env("DEBIAN_FRONTEND", "noninteractive")
         .env("PAG_LANG", "en");
     if is_privilege_wrapper(program) {
-        command.env("PATH", libluna_core::trusted::SAFE_PATH);
+        command.env("PATH", libluna_services::trusted::SAFE_PATH);
     }
     command.stdin(if password.is_some() {
         Stdio::piped()
@@ -249,7 +264,7 @@ pub fn execute_logged(
             .stdout(stdout)
             .stderr(stderr);
         if is_privilege_wrapper(&program) {
-            command.env("PATH", libluna_core::trusted::SAFE_PATH);
+            command.env("PATH", libluna_services::trusted::SAFE_PATH);
         }
         let mut child = command.spawn().map_err(|err| format!("{program}: {err}"))?;
         if let (Some(password), Some(mut stdin)) = (password, child.stdin.take()) {
@@ -298,16 +313,16 @@ pub fn execute_logged(
 /// podstawiony `pkexec`/`sudo` z katalogu użytkownika mógłby przechwycić hasło
 /// albo wykonać polecenie w imieniu użytkownika zamiast roota.
 fn privilege_program(name: &str) -> Option<String> {
-    libluna_core::trusted::trusted_setuid_program(name).map(|path| path.display().to_string())
+    libluna_services::trusted::trusted_setuid_program(name).map(|path| path.display().to_string())
 }
 
 /// Rozwiązuje program operacji uprzywilejowanej wyłącznie do zaufanej ścieżki.
 fn trusted_operation_program(program: &str) -> Result<String, String> {
     let path = Path::new(program);
     let trusted = if path.is_absolute() {
-        libluna_core::trusted::trusted_absolute_program(path)
+        libluna_services::trusted::trusted_absolute_program(path)
     } else {
-        libluna_core::trusted::trusted_program(program)
+        libluna_services::trusted::trusted_program(program)
     };
     trusted
         .map(|path| path.display().to_string())
@@ -363,7 +378,7 @@ fn apply_privilege(settings: WorkerSettings, operation: &Operation) -> Result<Wr
     };
     let sudo = |settings: &WorkerSettings| -> Result<Wrapped, String> {
         let Some(sudo) = privilege_program("sudo") else {
-            return Err(missing_authorization());
+            return Err(missing_authorization(settings));
         };
         if settings.password.is_some() {
             // `-S` czyta hasło ze stdin; `-k` czyści cache, więc każde działanie
@@ -373,7 +388,7 @@ fn apply_privilege(settings: WorkerSettings, operation: &Operation) -> Result<Wr
         } else if crate::admin::sudo_usable() {
             Ok(wrap(sudo, &["-n"], false))
         } else {
-            Err(missing_authorization())
+            Err(missing_authorization(settings))
         }
     };
     match settings.privilege {
@@ -384,7 +399,7 @@ fn apply_privilege(settings: WorkerSettings, operation: &Operation) -> Result<Wr
         }),
         Privilege::Pkexec => match privilege_program("pkexec") {
             Some(pkexec) => Ok(wrap(pkexec, &[], false)),
-            None => Err(missing_authorization()),
+            None => Err(missing_authorization(&settings)),
         },
         Privilege::Sudo => sudo(&settings),
         // Auto: pkexec (okno polkit), a gdy pkexec nie jest setuid root — sudo
@@ -402,10 +417,8 @@ fn apply_privilege(settings: WorkerSettings, operation: &Operation) -> Result<Wr
     }
 }
 
-fn missing_authorization() -> String {
-    libluna_i18n::tr(
-        "Administrator authorization is required to change packages (install polkit/pkexec)",
-    )
+fn missing_authorization(settings: &WorkerSettings) -> String {
+    settings.authorization_required.clone()
 }
 
 // ── Katalog ──────────────────────────────────────────────────────────────────

@@ -6,6 +6,8 @@
 
 use std::path::Path;
 
+use libluna_i18n::LunaI18n;
+
 use crate::plan::FileSystem;
 
 /// Poziom kontroli.
@@ -18,12 +20,12 @@ pub enum Level {
 }
 
 impl Level {
-    pub fn label(self) -> String {
+    pub fn label(self, i18n: &LunaI18n) -> String {
         match self {
-            Self::Ok => libluna_i18n::tr("OK"),
-            Self::Info => libluna_i18n::tr("Info"),
-            Self::Warning => libluna_i18n::tr("Warning"),
-            Self::Error => libluna_i18n::tr("Error"),
+            Self::Ok => i18n.tr("OK").to_owned(),
+            Self::Info => i18n.tr("Info").to_owned(),
+            Self::Warning => i18n.tr("Warning").to_owned(),
+            Self::Error => i18n.tr("Error").to_owned(),
         }
     }
 }
@@ -59,19 +61,19 @@ pub struct Context {
 }
 
 /// Uruchamia wszystkie kontrole.
-pub fn run(context: &Context) -> Vec<Check> {
+pub fn run(context: &Context, i18n: &LunaI18n) -> Vec<Check> {
     vec![
-        architecture(),
-        live_image(context.live),
-        firmware(),
-        secure_boot(),
-        memory(),
-        power(),
-        network(context.network_connected, context.update_system),
-        backend(context.backend_available),
-        disks(context.installable_disks),
-        tools(context),
-        network_manager(),
+        architecture(i18n),
+        live_image(context.live, i18n),
+        firmware(i18n),
+        secure_boot(i18n),
+        memory(i18n),
+        power(i18n),
+        network(context.network_connected, context.update_system, i18n),
+        backend(context.backend_available, i18n),
+        disks(context.installable_disks, i18n),
+        tools(context, i18n),
+        network_manager(i18n),
     ]
 }
 
@@ -80,22 +82,22 @@ pub fn has_errors(checks: &[Check]) -> bool {
     checks.iter().any(|check| check.level == Level::Error)
 }
 
-fn architecture() -> Check {
+fn architecture(i18n: &LunaI18n) -> Check {
     let arch = std::env::consts::ARCH;
     let supported = matches!(arch, "x86_64" | "aarch64");
     Check::new(
-        libluna_i18n::tr("Architecture"),
+        i18n.tr("Architecture").to_owned(),
         arch.to_owned(),
         if supported { Level::Ok } else { Level::Error },
     )
 }
 
-fn live_image(live: bool) -> Check {
+fn live_image(live: bool, i18n: &LunaI18n) -> Check {
     if live {
-        let system = libluna_core::os_name();
+        let system = libluna_services::os::name();
         Check::new(
-            libluna_i18n::tr("Live image"),
-            libluna_i18n::tr_args(
+            i18n.tr("Live image").to_owned(),
+            i18n.tr_args(
                 "Running from the {system} live image",
                 &[("system", &system)],
             ),
@@ -103,10 +105,9 @@ fn live_image(live: bool) -> Check {
         )
     } else {
         Check::new(
-            libluna_i18n::tr("Live image"),
-            libluna_i18n::tr(
-                "Not running from a live image — the installer will copy the running system",
-            ),
+            i18n.tr("Live image").to_owned(),
+            i18n.tr("Not running from a live image — the installer will copy the running system")
+                .to_owned(),
             Level::Warning,
         )
     }
@@ -116,37 +117,39 @@ pub fn is_uefi() -> bool {
     Path::new("/sys/firmware/efi").exists()
 }
 
-fn firmware() -> Check {
+fn firmware(i18n: &LunaI18n) -> Check {
     if is_uefi() {
         Check::new(
-            libluna_i18n::tr("Firmware"),
-            libluna_i18n::tr("UEFI"),
+            i18n.tr("Firmware").to_owned(),
+            i18n.tr("UEFI").to_owned(),
             Level::Ok,
         )
     } else {
         Check::new(
-            libluna_i18n::tr("Firmware"),
-            libluna_i18n::tr("Legacy BIOS (GRUB will use the BIOS target)"),
+            i18n.tr("Firmware").to_owned(),
+            i18n.tr("Legacy BIOS (GRUB will use the BIOS target)")
+                .to_owned(),
             Level::Info,
         )
     }
 }
 
-fn secure_boot() -> Check {
+fn secure_boot(i18n: &LunaI18n) -> Check {
     match secure_boot_enabled() {
         Some(true) => Check::new(
-            libluna_i18n::tr("Secure Boot"),
-            libluna_i18n::tr("Enabled — boot loader is not signed; disable Secure Boot or enroll keys after installation"),
+            i18n.tr("Secure Boot").to_owned(),
+            i18n.tr("Enabled — boot loader is not signed; disable Secure Boot or enroll keys after installation").to_owned(),
             Level::Warning,
         ),
         Some(false) => Check::new(
-            libluna_i18n::tr("Secure Boot"),
-            libluna_i18n::tr("Disabled"),
+            i18n.tr("Secure Boot").to_owned(),
+            i18n.tr("Disabled").to_owned(),
             Level::Ok,
         ),
         None => Check::new(
-            libluna_i18n::tr("Secure Boot"),
-            libluna_i18n::tr("Not available (BIOS or no EFI variables)"),
+            i18n.tr("Secure Boot").to_owned(),
+            i18n.tr("Not available (BIOS or no EFI variables)")
+                .to_owned(),
             Level::Info,
         ),
     }
@@ -170,7 +173,7 @@ pub fn secure_boot_enabled() -> Option<bool> {
     None
 }
 
-fn memory() -> Check {
+fn memory(i18n: &LunaI18n) -> Check {
     let bytes = memory_bytes().unwrap_or(0);
     let level = if bytes == 0 {
         Level::Info
@@ -182,9 +185,9 @@ fn memory() -> Check {
         Level::Ok
     };
     Check::new(
-        libluna_i18n::tr("Memory"),
+        i18n.tr("Memory").to_owned(),
         if bytes == 0 {
-            libluna_i18n::tr("Unknown")
+            i18n.tr("Unknown").to_owned()
         } else {
             format!("{:.1} GiB", bytes as f64 / 1024.0 / 1024.0 / 1024.0)
         },
@@ -210,32 +213,32 @@ fn memory_bytes() -> Option<u64> {
         .and_then(|text| memory_bytes_from(&text))
 }
 
-fn power() -> Check {
+fn power(i18n: &LunaI18n) -> Check {
     match power_state() {
         PowerState::Ac => Check::new(
-            libluna_i18n::tr("Power"),
-            libluna_i18n::tr("Connected to power"),
+            i18n.tr("Power").to_owned(),
+            i18n.tr("Connected to power").to_owned(),
             Level::Ok,
         ),
         PowerState::Battery(percent) if percent < 25 => Check::new(
-            libluna_i18n::tr("Power"),
-            libluna_i18n::tr_args(
+            i18n.tr("Power").to_owned(),
+            i18n.tr_args(
                 "Running on battery ({percent}%) — connect the charger before installing",
                 &[("percent", &percent.to_string())],
             ),
             Level::Warning,
         ),
         PowerState::Battery(percent) => Check::new(
-            libluna_i18n::tr("Power"),
-            libluna_i18n::tr_args(
+            i18n.tr("Power").to_owned(),
+            i18n.tr_args(
                 "Running on battery ({percent}%)",
                 &[("percent", &percent.to_string())],
             ),
             Level::Warning,
         ),
         PowerState::Unknown => Check::new(
-            libluna_i18n::tr("Power"),
-            libluna_i18n::tr("No battery detected"),
+            i18n.tr("Power").to_owned(),
+            i18n.tr("No battery detected").to_owned(),
             Level::Info,
         ),
     }
@@ -297,56 +300,58 @@ fn read_trim(path: &Path) -> Option<String> {
         .filter(|value| !value.is_empty())
 }
 
-fn network(connected: bool, update: bool) -> Check {
+fn network(connected: bool, update: bool, i18n: &LunaI18n) -> Check {
     if connected {
         Check::new(
-            libluna_i18n::tr("Network"),
-            libluna_i18n::tr("Connected to the internet"),
+            i18n.tr("Network").to_owned(),
+            i18n.tr("Connected to the internet").to_owned(),
             Level::Ok,
         )
     } else if update {
         Check::new(
-            libluna_i18n::tr("Network"),
-            libluna_i18n::tr("Not connected — system updates require a network connection"),
+            i18n.tr("Network").to_owned(),
+            i18n.tr("Not connected — system updates require a network connection")
+                .to_owned(),
             Level::Error,
         )
     } else {
         Check::new(
-            libluna_i18n::tr("Network"),
-            libluna_i18n::tr("Not connected — installation can continue offline"),
+            i18n.tr("Network").to_owned(),
+            i18n.tr("Not connected — installation can continue offline")
+                .to_owned(),
             Level::Warning,
         )
     }
 }
 
-fn backend(available: bool) -> Check {
+fn backend(available: bool, i18n: &LunaI18n) -> Check {
     Check::new(
-        libluna_i18n::tr("Installation backend"),
+        i18n.tr("Installation backend").to_owned(),
         if available {
-            libluna_i18n::tr("luna-install-backend found")
+            i18n.tr("luna-install-backend found").to_owned()
         } else {
-            libluna_i18n::tr("luna-install-backend not found")
+            i18n.tr("luna-install-backend not found").to_owned()
         },
         if available { Level::Ok } else { Level::Error },
     )
 }
 
-fn disks(count: usize) -> Check {
+fn disks(count: usize, i18n: &LunaI18n) -> Check {
     Check::new(
-        libluna_i18n::tr("Disks"),
+        i18n.tr("Disks").to_owned(),
         if count > 0 {
-            libluna_i18n::tr_args(
+            i18n.tr_args(
                 "{count} installable disk(s) found",
                 &[("count", &count.to_string())],
             )
         } else {
-            libluna_i18n::tr("No installable disk found")
+            i18n.tr("No installable disk found").to_owned()
         },
         if count > 0 { Level::Ok } else { Level::Error },
     )
 }
 
-fn tools(context: &Context) -> Check {
+fn tools(context: &Context, i18n: &LunaI18n) -> Check {
     let mut missing = Vec::new();
     for tool in ["rsync", "blkid"] {
         if !in_path(tool) {
@@ -361,30 +366,31 @@ fn tools(context: &Context) -> Check {
     }
     if missing.is_empty() {
         Check::new(
-            libluna_i18n::tr("Required tools"),
-            libluna_i18n::tr("All required tools are available"),
+            i18n.tr("Required tools").to_owned(),
+            i18n.tr("All required tools are available").to_owned(),
             Level::Ok,
         )
     } else {
         Check::new(
-            libluna_i18n::tr("Required tools"),
-            libluna_i18n::tr_args("Missing: {tools}", &[("tools", &missing.join(", "))]),
+            i18n.tr("Required tools").to_owned(),
+            i18n.tr_args("Missing: {tools}", &[("tools", &missing.join(", "))]),
             Level::Error,
         )
     }
 }
 
-fn network_manager() -> Check {
+fn network_manager(i18n: &LunaI18n) -> Check {
     if in_path("nmcli") {
         Check::new(
-            libluna_i18n::tr("NetworkManager"),
-            libluna_i18n::tr("nmcli is available"),
+            i18n.tr("NetworkManager").to_owned(),
+            i18n.tr("nmcli is available").to_owned(),
             Level::Ok,
         )
     } else {
         Check::new(
-            libluna_i18n::tr("NetworkManager"),
-            libluna_i18n::tr("nmcli is not available — use the live session's network settings"),
+            i18n.tr("NetworkManager").to_owned(),
+            i18n.tr("nmcli is not available — use the live session's network settings")
+                .to_owned(),
             Level::Warning,
         )
     }
@@ -413,11 +419,14 @@ mod tests {
 
     #[test]
     fn returns_errors_for_zero_disks() {
-        let checks = run(&Context {
-            backend_available: true,
-            installable_disks: 0,
-            ..Context::default()
-        });
+        let checks = run(
+            &Context {
+                backend_available: true,
+                installable_disks: 0,
+                ..Context::default()
+            },
+            &crate::i18n::new("en"),
+        );
         assert!(has_errors(&checks));
     }
 
@@ -431,11 +440,14 @@ mod tests {
 
     #[test]
     fn checks_have_unique_titles() {
-        let checks = run(&Context {
-            backend_available: true,
-            installable_disks: 1,
-            ..Context::default()
-        });
+        let checks = run(
+            &Context {
+                backend_available: true,
+                installable_disks: 1,
+                ..Context::default()
+            },
+            &crate::i18n::new("en"),
+        );
         let mut titles: Vec<_> = checks.iter().map(|check| &check.title).collect();
         titles.sort();
         titles.dedup();

@@ -1,9 +1,9 @@
-//! Backend rysowania na CPU: rasteryzuje [`Scene`] do bufora RGBA8888.
+//! CPU drawing backend: rasterizes [`Scene`] into an RGBA8888 buffer.
 //!
-//! Używa `tiny-skia` do kształtów (z antyaliasingiem, zaokrągleniami i clipem)
-//! oraz [`TextEngine`] do tekstu. Bufor wyjściowy ma format zgodny z `wl_shm`
-//! (ARGB8888 little-endian to to samo ułożenie bajtów co RGBA8888 — do potwierdzenia
-//! przy podłączaniu Waylanda).
+//! Uses `tiny-skia` for shapes (with antialiasing, rounding and clipping)
+//! and [`TextEngine`] for text. The output buffer has a format compatible with `wl_shm`
+//! (ARGB8888 little-endian is the same byte layout as RGBA8888 — to be confirmed
+//! when connecting Wayland).
 
 use libluna_core::{Color, Rect, Scale, Size};
 use tiny_skia::{
@@ -15,19 +15,19 @@ use crate::path_cache::PathCache;
 use crate::scene::{DrawCommand, ImageData, Scene};
 use crate::text::TextEngine;
 
-/// Renderer software'owy: trzyma własny bufor pikseli.
+/// Software renderer: holds its own pixel buffer.
 pub struct SoftwareRenderer {
     pixmap: Pixmap,
     text: TextEngine,
     paths: PathCache,
     /// Whether the text engine uses the monospace face (terminal/editor).
     ///
-    /// Czy silnik tekstu używa fontu o stałej szerokości (terminal/edytor).
+    /// Whether the text engine uses a fixed-width font (terminal/editor).
     mono: bool,
 }
 
 impl SoftwareRenderer {
-    /// Tworzy renderer o zadanym rozmiarze **fizycznym** (piksele).
+    /// Creates a renderer with the given **physical** size (pixels).
     pub fn new(width: u32, height: u32) -> Self {
         Self {
             pixmap: Pixmap::new(width.max(1), height.max(1)).expect("buffer allocation"),
@@ -37,7 +37,7 @@ impl SoftwareRenderer {
         }
     }
 
-    /// Renderer z fontem o stałej szerokości (terminal, edytor kodu).
+    /// Renderer with a monospace font (terminal, code editor).
     pub fn new_mono(width: u32, height: u32) -> Self {
         Self {
             pixmap: Pixmap::new(width.max(1), height.max(1)).expect("buffer allocation"),
@@ -47,7 +47,7 @@ impl SoftwareRenderer {
         }
     }
 
-    /// Zmienia rozmiar bufora (zawartość jest zerowana).
+    /// Resizes the buffer (contents are zeroed).
     pub fn resize(&mut self, width: u32, height: u32) {
         if self.pixmap.width() != width.max(1) || self.pixmap.height() != height.max(1) {
             self.pixmap = Pixmap::new(width.max(1), height.max(1)).expect("buffer reallocation");
@@ -62,21 +62,27 @@ impl SoftwareRenderer {
         self.pixmap.height()
     }
 
-    /// Surowy bufor RGBA8888 (premnożony) — do skopiowania w `wl_shm`.
+    /// Raw RGBA8888 buffer (premultiplied) — to be copied into `wl_shm`.
     pub fn data(&self) -> &[u8] {
         self.pixmap.data()
     }
 
-    /// Koduje bufor do PNG — przydatne do podglądu offline (bez kompozytora).
+    /// Encodes the buffer to PNG — useful for offline preview (without a compositor).
     pub fn encode_png(&self) -> Option<Vec<u8>> {
         self.pixmap.encode_png().ok()
     }
 
+    #[deprecated(note = "use text_layout(); TextEngine is an implementation detail")]
     pub fn text_engine(&self) -> &TextEngine {
         &self.text
     }
 
-    /// Przeładowuje czcionkę z `font.conf` (bez restartu aplikacji).
+    /// Text layout contract used by widgets and platform frames.
+    pub fn text_layout(&self) -> &dyn crate::TextLayout {
+        &self.text
+    }
+
+    /// Reloads the font from `font.conf` (without restarting the application).
     pub fn reload_fonts(&mut self) {
         self.text = if self.mono {
             TextEngine::mono()
@@ -85,12 +91,12 @@ impl SoftwareRenderer {
         };
     }
 
-    /// Mierzy tekst w pikselach logicznych.
+    /// Measures text in logical pixels.
     pub fn measure_text(&self, text: &str, size: f64, weight: u16) -> Size {
         self.text.measure(text, size, weight)
     }
 
-    /// Rasteryzuje scenę. `scale` przelicza piksele logiczne sceny na fizyczne.
+    /// Rasterizes the scene. `scale` converts the scene's logical pixels to physical.
     pub fn draw(&mut self, scene: &Scene, scale: f64, background: Color) {
         let SoftwareRenderer {
             pixmap,
@@ -137,12 +143,34 @@ impl SoftwareRenderer {
                 } => {
                     if *radius <= 0.0 {
                         if color.a > 0.0 {
-                            if let Some(r) = ts_rect(*rect) {
-                                pixmap.fill_rect(r, &paint_rect(*color), transform, mask.as_ref());
+                            if !fast_solid_rect(
+                                pixmap,
+                                *rect,
+                                *color,
+                                scale.factor(),
+                                mask.as_ref(),
+                            ) {
+                                if let Some(r) = ts_rect(*rect) {
+                                    pixmap.fill_rect(
+                                        r,
+                                        &paint_rect(*color),
+                                        transform,
+                                        mask.as_ref(),
+                                    );
+                                }
                             }
                         }
-                    } else if let Some(path) = paths.rect(*rect, *radius) {
-                        fill(pixmap, path, *color, transform, mask.as_ref());
+                    } else if !fast_rounded_fill(
+                        pixmap,
+                        *rect,
+                        *radius,
+                        *color,
+                        scale.factor(),
+                        mask.as_ref(),
+                    ) {
+                        if let Some(path) = paths.rect(*rect, *radius) {
+                            fill(pixmap, path, *color, transform, mask.as_ref());
+                        }
                     }
                 }
                 DrawCommand::StrokeRoundedRect {
@@ -151,8 +179,18 @@ impl SoftwareRenderer {
                     width,
                     color,
                 } => {
-                    if let Some(path) = paths.rect(*rect, *radius) {
-                        stroke(pixmap, path, *width, *color, transform, mask.as_ref());
+                    if !fast_rounded_stroke(
+                        pixmap,
+                        *rect,
+                        *radius,
+                        *width,
+                        *color,
+                        scale.factor(),
+                        mask.as_ref(),
+                    ) {
+                        if let Some(path) = paths.rect(*rect, *radius) {
+                            stroke(pixmap, path, *width, *color, transform, mask.as_ref());
+                        }
                     }
                 }
                 DrawCommand::StrokeLine {
@@ -264,7 +302,7 @@ impl SoftwareRenderer {
                         x1: (r.right() * k).ceil() as i64,
                         y1: (r.bottom() * k).ceil() as i64,
                     });
-                    text.draw(
+                    text.draw_style(
                         pixmap.data_mut(),
                         w,
                         h,
@@ -273,6 +311,7 @@ impl SoftwareRenderer {
                         &run.text,
                         run.size,
                         run.weight,
+                        run.italic,
                         run.color,
                         scale.factor(),
                         clip,
@@ -413,8 +452,8 @@ impl crate::Renderer for SoftwareRenderer {
         SoftwareRenderer::encode_png(self)
     }
 
-    fn text_engine(&self) -> &TextEngine {
-        SoftwareRenderer::text_engine(self)
+    fn text_layout(&self) -> &dyn crate::TextLayout {
+        SoftwareRenderer::text_layout(self)
     }
 
     fn reload_fonts(&mut self) {
@@ -444,10 +483,10 @@ fn paint(color: Color) -> Paint<'static> {
     }
 }
 
-/// Jak [`paint`], ale bez antyaliasingu — dla osiowo wyrównanych prostokątów.
+/// Like [`paint`], but without antialiasing — for axis-aligned rectangles.
 ///
-/// tiny-skia ma bug w ścieżce AA dla prostokątów o ułamkowym położeniu i grubości
-/// bliskiej 1 px (np. separatorów `1.0` na `x.5`); bez AA wynik jest poprawny.
+/// tiny-skia has a bug in the AA path for rectangles with fractional positions and thickness
+/// close to 1 px (e.g. `1.0` separators at `x.5`); without AA the result is correct.
 fn paint_rect(color: Color) -> Paint<'static> {
     Paint {
         shader: Shader::SolidColor(ts_color(color)),
@@ -489,17 +528,26 @@ fn build_mask(pixmap: &Pixmap, path: &Path, transform: Transform) -> Option<Mask
     Some(mask)
 }
 
-/// Dzielenie przez 255 zaokrąglone w górę (szybkie, bez FP).
+/// Division by 255 rounded up (fast, without FP).
 fn div255(x: u32) -> u32 {
     let x = x + 128;
     (x + (x >> 8)) >> 8
 }
 
-/// Szybki blend jednolitego, osiowo wyrównanego prostokąta.
+/// Lookup table for `div255(d * inv_a)`, built once per solid-color draw.
+fn blend_lut(inv_a: u32) -> [u8; 256] {
+    let mut lut = [0u8; 256];
+    for (d, slot) in lut.iter_mut().enumerate() {
+        *slot = div255(d as u32 * inv_a) as u8;
+    }
+    lut
+}
+
+/// Fast blend of a solid, axis-aligned rectangle.
 ///
-/// Zwraca `false`, gdy geometria nie nadaje się do ścieżki szybkiej (skala ≠ 1,
-/// niecałkowite współrzędne) — wtedy rysuje tiny-skia. `mask` jest maską clipu
-/// (pełny rozmiar bufora), więc jej wartość mnożymy per piksel.
+/// Returns `false` when the geometry is not suitable for the fast path (scale ≠ 1,
+/// non-integer coordinates) — then tiny-skia draws. `mask` is the clip mask
+/// (full buffer size), so its value is multiplied per pixel.
 fn fast_solid_rect(
     pixmap: &mut Pixmap,
     rect: Rect,
@@ -507,22 +555,15 @@ fn fast_solid_rect(
     scale: f64,
     mask: Option<&Mask>,
 ) -> bool {
-    if (scale - 1.0).abs() > 1e-3 {
+    if scale <= f64::EPSILON {
         return false;
     }
-    let near_int = |v: f64| (v - v.round()).abs() < 0.01;
-    if !near_int(rect.x())
-        || !near_int(rect.y())
-        || !near_int(rect.width())
-        || !near_int(rect.height())
-    {
-        return false;
-    }
+    let snap = |v: f64| (v * scale).round() as i64;
     let (dw, dh) = (pixmap.width() as i64, pixmap.height() as i64);
-    let x0 = (rect.x() as i64).max(0);
-    let y0 = (rect.y() as i64).max(0);
-    let x1 = ((rect.x() + rect.width()) as i64).min(dw);
-    let y1 = ((rect.y() + rect.height()) as i64).min(dh);
+    let x0 = snap(rect.x()).max(0);
+    let y0 = snap(rect.y()).max(0);
+    let x1 = snap(rect.x() + rect.width()).min(dw);
+    let y1 = snap(rect.y() + rect.height()).min(dh);
     if x0 >= x1 || y0 >= y1 {
         return true;
     }
@@ -553,6 +594,11 @@ fn fast_solid_rect(
     }
 
     let inv_a = 255 - sa;
+    let lut = blend_lut(inv_a);
+    let sr = sr as u8;
+    let sg = sg as u8;
+    let sb = sb as u8;
+    let sa = sa as u8;
     let row_bytes = (x1 - x0) as usize * 4;
     for y in y0..y1 {
         let mask_row = mask_data.map(|data| {
@@ -564,10 +610,15 @@ fn fast_solid_rect(
         match mask_row {
             None => {
                 for px in row.chunks_exact_mut(4) {
-                    px[0] = (sr + div255(px[0] as u32 * inv_a)) as u8;
-                    px[1] = (sg + div255(px[1] as u32 * inv_a)) as u8;
-                    px[2] = (sb + div255(px[2] as u32 * inv_a)) as u8;
-                    px[3] = (sa + div255(px[3] as u32 * inv_a)) as u8;
+                    let d = px[3];
+                    px[0] = (sr + lut[px[0] as usize]) as u8;
+                    px[1] = (sg + lut[px[1] as usize]) as u8;
+                    px[2] = (sb + lut[px[2] as usize]) as u8;
+                    px[3] = if d == 255 {
+                        255
+                    } else {
+                        (sa + lut[d as usize]) as u8
+                    };
                 }
             }
             Some(cov_row) => {
@@ -575,19 +626,24 @@ fn fast_solid_rect(
                     if cov == 0 {
                         continue;
                     }
-                    let cov = cov as u32;
                     if cov == 255 {
-                        px[0] = (sr + div255(px[0] as u32 * inv_a)) as u8;
-                        px[1] = (sg + div255(px[1] as u32 * inv_a)) as u8;
-                        px[2] = (sb + div255(px[2] as u32 * inv_a)) as u8;
-                        px[3] = (sa + div255(px[3] as u32 * inv_a)) as u8;
+                        let d = px[3];
+                        px[0] = (sr + lut[px[0] as usize]) as u8;
+                        px[1] = (sg + lut[px[1] as usize]) as u8;
+                        px[2] = (sb + lut[px[2] as usize]) as u8;
+                        px[3] = if d == 255 {
+                            255
+                        } else {
+                            (sa + lut[d as usize]) as u8
+                        };
                         continue;
                     }
-                    let a = div255(sa * cov);
+                    let cov = cov as u32;
+                    let a = div255(sa as u32 * cov);
                     let inv = 255 - a;
-                    let cr = div255(sr * cov);
-                    let cg = div255(sg * cov);
-                    let cb = div255(sb * cov);
+                    let cr = div255(sr as u32 * cov);
+                    let cg = div255(sg as u32 * cov);
+                    let cb = div255(sb as u32 * cov);
                     px[0] = (cr + div255(px[0] as u32 * inv)) as u8;
                     px[1] = (cg + div255(px[1] as u32 * inv)) as u8;
                     px[2] = (cb + div255(px[2] as u32 * inv)) as u8;
@@ -599,13 +655,348 @@ fn fast_solid_rect(
     true
 }
 
-/// Kopiuje nieprzezroczysty obraz 1:1 (bez maski) wprost do bufora.
+/// Premultiplied RGBA components of a solid color (for the fast paths).
+#[inline]
+fn premultiplied(color: Color) -> (u32, u32, u32, u32) {
+    let [r, g, b, a] = color.to_rgba8();
+    let sa = u32::from(a);
+    (
+        (u32::from(r) * sa + 127) / 255,
+        (u32::from(g) * sa + 127) / 255,
+        (u32::from(b) * sa + 127) / 255,
+        sa,
+    )
+}
+
+/// Blends one premultiplied solid-color pixel with coverage `0..=255`.
+#[inline]
+fn blend_cov(dst: &mut [u8], sr: u32, sg: u32, sb: u32, sa: u32, cov: u32) {
+    if cov == 0 {
+        return;
+    }
+    let a_s = div255(sa * cov);
+    let inv = 255 - a_s;
+    dst[0] = (div255(sr * cov) + div255(u32::from(dst[0]) * inv)) as u8;
+    dst[1] = (div255(sg * cov) + div255(u32::from(dst[1]) * inv)) as u8;
+    dst[2] = (div255(sb * cov) + div255(u32::from(dst[2]) * inv)) as u8;
+    dst[3] = (a_s + div255(u32::from(dst[3]) * inv)) as u8;
+}
+
+/// Fills a horizontal span of pixels fully covered by the shape.
+fn fill_full_row(
+    dst: &mut [u8],
+    mask_row: Option<&[u8]>,
+    sr: u32,
+    sg: u32,
+    sb: u32,
+    sa: u32,
+    lut: &[u8; 256],
+) {
+    if sa == 255 && mask_row.is_none() {
+        let pattern = [sr as u8, sg as u8, sb as u8, 255];
+        for px in dst.chunks_exact_mut(4) {
+            px.copy_from_slice(&pattern);
+        }
+        return;
+    }
+    let sr = sr as u8;
+    let sg = sg as u8;
+    let sb = sb as u8;
+    let sa = sa as u8;
+    match mask_row {
+        None => {
+            for px in dst.chunks_exact_mut(4) {
+                let d = px[3];
+                px[0] = (sr + lut[px[0] as usize]) as u8;
+                px[1] = (sg + lut[px[1] as usize]) as u8;
+                px[2] = (sb + lut[px[2] as usize]) as u8;
+                px[3] = if d == 255 {
+                    255
+                } else {
+                    (sa + lut[d as usize]) as u8
+                };
+            }
+        }
+        Some(cov_row) => {
+            for (px, &cov) in dst.chunks_exact_mut(4).zip(cov_row) {
+                let cov = u32::from(cov);
+                if cov == 255 {
+                    let d = px[3];
+                    px[0] = (sr + lut[px[0] as usize]) as u8;
+                    px[1] = (sg + lut[px[1] as usize]) as u8;
+                    px[2] = (sb + lut[px[2] as usize]) as u8;
+                    px[3] = if d == 255 {
+                        255
+                    } else {
+                        (sa + lut[d as usize]) as u8
+                    };
+                } else if cov != 0 {
+                    blend_cov(px, sr as u32, sg as u32, sb as u32, sa as u32, cov);
+                }
+            }
+        }
+    }
+}
+
+/// Signed distance to a rounded rectangle (`< 0` inside).
+#[inline]
+fn rounded_sdf(px: f64, py: f64, x0: f64, y0: f64, x1: f64, y1: f64, r: f64) -> f64 {
+    let cx = (x0 + x1) * 0.5;
+    let cy = (y0 + y1) * 0.5;
+    let r = r.min((x1 - x0) * 0.5).min((y1 - y0) * 0.5).max(0.0);
+    let qx = (px - cx).abs() - ((x1 - x0) * 0.5 - r);
+    let qy = (py - cy).abs() - ((y1 - y0) * 0.5 - r);
+    let ox = qx.max(0.0);
+    let oy = qy.max(0.0);
+    (ox * ox + oy * oy).sqrt() + qx.max(qy).min(0.0) - r
+}
+
+/// Horizontal cross-section of a rounded rectangle at row center `cy`.
+#[inline]
+fn rounded_span(cy: f64, x0: f64, y0: f64, x1: f64, y1: f64, r: f64) -> (f64, f64) {
+    let r = r.min((x1 - x0) * 0.5).min((y1 - y0) * 0.5).max(0.0);
+    if r <= 0.0 {
+        return (x0, x1);
+    }
+    let cy = cy.clamp(y0, y1);
+    let dy = if cy < y0 + r {
+        (y0 + r) - cy
+    } else if cy > y1 - r {
+        cy - (y1 - r)
+    } else {
+        0.0
+    };
+    let dx = (r * r - dy * dy).max(0.0).sqrt();
+    (x0 + r - dx, x1 - r + dx)
+}
+
+/// Coverage of a rounded rectangle at a pixel center (`0..=1`).
+#[inline]
+fn rounded_coverage(px: f64, py: f64, x0: f64, y0: f64, x1: f64, y1: f64, r: f64) -> f64 {
+    (0.5 - rounded_sdf(px, py, x0, y0, x1, y1, r)).clamp(0.0, 1.0)
+}
+
+fn mask_coverage(mask: Option<&Mask>, x: usize, y: usize) -> u32 {
+    match mask {
+        Some(mask) => u32::from(mask.data()[y * mask.width() as usize + x]),
+        None => 255,
+    }
+}
+
+/// Analytic, span-based fill for a solid rounded rectangle.
+///
+/// Returns `false` only for degenerate geometry (then tiny-skia draws it).
+/// The interior is filled in horizontal spans; only edge/corner pixels use SDF
+/// coverage, so a card/button no longer pays for a full path rasterization.
+fn fast_rounded_fill(
+    pixmap: &mut Pixmap,
+    rect: Rect,
+    radius: f64,
+    color: Color,
+    scale: f64,
+    mask: Option<&Mask>,
+) -> bool {
+    if !scale.is_finite() || scale <= f64::EPSILON {
+        return false;
+    }
+    if rect.width() <= 0.0 || rect.height() <= 0.0 || color.a <= 0.0 {
+        return true;
+    }
+    let (x0, y0, x1, y1) = (
+        rect.x() * scale,
+        rect.y() * scale,
+        (rect.x() + rect.width()) * scale,
+        (rect.y() + rect.height()) * scale,
+    );
+    let r = (radius * scale).max(0.0);
+    let (dw, dh) = (pixmap.width() as i32, pixmap.height() as i32);
+    let start_y = y0.floor() as i32;
+    let end_y = y1.ceil() as i32;
+    let (sr, sg, sb, sa) = premultiplied(color);
+    let lut = blend_lut(255 - sa);
+    let dw_usize = pixmap.width() as usize;
+    let mask_stride = mask.map(|m| m.width() as usize);
+    let mask_data = mask.map(|m| m.data());
+    let dst = pixmap.data_mut();
+    for py in start_y..end_y {
+        if py < 0 || py >= dh {
+            continue;
+        }
+        let cy = py as f64 + 0.5;
+        if cy < y0 - 0.5 || cy > y1 + 0.5 {
+            continue;
+        }
+        let (l, rr) = rounded_span(cy, x0, y0, x1, y1, r);
+        let full_y = cy >= y0 + 0.5 && cy <= y1 - 0.5;
+        let full_start = l.ceil() as i32;
+        let full_end = rr.floor() as i32;
+        let row_base = py as usize * dw_usize;
+        if full_y && full_start < full_end {
+            let fx0 = full_start.max(0);
+            let fx1 = full_end.min(dw);
+            if fx0 < fx1 {
+                let dst_start = (row_base + fx0 as usize) * 4;
+                let dst_end = (row_base + fx1 as usize) * 4;
+                let mask_row = mask_data.map(|data| {
+                    let stride = mask_stride.unwrap_or(dw_usize);
+                    let start = py as usize * stride + fx0 as usize;
+                    &data[start..start + (fx1 - fx0) as usize]
+                });
+                fill_full_row(&mut dst[dst_start..dst_end], mask_row, sr, sg, sb, sa, &lut);
+            }
+        }
+        let cand_left = (l.floor() as i32 - 1).max(0);
+        let cand_right = (rr.ceil() as i32 + 1).min(dw);
+        for x in cand_left..cand_right {
+            if full_y && x >= full_start && x < full_end {
+                continue;
+            }
+            let cov = rounded_coverage(x as f64 + 0.5, cy, x0, y0, x1, y1, r);
+            if cov <= 0.0 {
+                continue;
+            }
+            let m = mask_coverage(mask, x as usize, py as usize);
+            if m == 0 {
+                continue;
+            }
+            let cov = div255((cov * 255.0).round() as u32 * m);
+            let idx = (row_base + x as usize) * 4;
+            blend_cov(&mut dst[idx..idx + 4], sr, sg, sb, sa, cov);
+        }
+    }
+    true
+}
+
+/// Analytic stroke of a solid rounded rectangle (a band of width `width`
+/// centered on the boundary of the rectangle).
+fn fast_rounded_stroke(
+    pixmap: &mut Pixmap,
+    rect: Rect,
+    radius: f64,
+    width: f64,
+    color: Color,
+    scale: f64,
+    mask: Option<&Mask>,
+) -> bool {
+    if !scale.is_finite() || scale <= f64::EPSILON {
+        return false;
+    }
+    if rect.width() <= 0.0 || rect.height() <= 0.0 || width <= 0.0 || color.a <= 0.0 {
+        return true;
+    }
+    let (x0, y0, x1, y1) = (
+        rect.x() * scale,
+        rect.y() * scale,
+        (rect.x() + rect.width()) * scale,
+        (rect.y() + rect.height()) * scale,
+    );
+    let r = (radius * scale).max(0.0);
+    let half = width * scale * 0.5;
+    let (ox0, oy0, ox1, oy1) = (x0 - half, y0 - half, x1 + half, y1 + half);
+    let orad = r + half;
+    // Inner candidate exclusion is shrunk by half a pixel so pixels lying on
+    // the inner antialiased edge still go through the SDF path.
+    let (ix0, iy0, ix1, iy1) = (
+        x0 + half + 0.5,
+        y0 + half + 0.5,
+        x1 - half - 0.5,
+        y1 - half - 0.5,
+    );
+    let irad = (r - half - 0.5).max(0.0);
+    let has_inner = ix1 > ix0 && iy1 > iy0;
+    let (dw, dh) = (pixmap.width() as i32, pixmap.height() as i32);
+    let start_y = oy0.floor() as i32;
+    let end_y = oy1.ceil() as i32;
+    let (sr, sg, sb, sa) = premultiplied(color);
+    let dw_usize = pixmap.width() as usize;
+    let mask_stride = mask.map(|m| m.width() as usize);
+    let mask_data = mask.map(|m| m.data());
+    let dst = pixmap.data_mut();
+    for py in start_y..end_y {
+        if py < 0 || py >= dh {
+            continue;
+        }
+        let cy = py as f64 + 0.5;
+        if cy < oy0 - 0.5 || cy > oy1 + 0.5 {
+            continue;
+        }
+        let row_base = py as usize * dw_usize;
+        let mask_row = mask_data.map(|data| {
+            let stride = mask_stride.unwrap_or(dw_usize);
+            let start = py as usize * stride;
+            &data[start..start + dw_usize]
+        });
+        // Straight vertical sides (between corner arcs): 1-D coverage, no SDF.
+        if r <= 0.0 || (cy >= y0 + r && cy <= y1 - r) {
+            for edge in [x0, x1] {
+                let x_start = ((edge - half - 1.0).floor() as i32 + 1).max(0);
+                let x_end = ((edge + half).floor() as i32 + 1).min(dw);
+                for x in (x_start..x_end).filter(|&x| x >= 0 && x < dw) {
+                    let dist = (x as f64 + 0.5 - edge).abs();
+                    let cov = (0.5 + half - dist).clamp(0.0, 1.0);
+                    if cov <= 0.0 {
+                        continue;
+                    }
+                    let m = mask_row.map_or(255, |row| u32::from(row[x as usize]));
+                    if m == 0 {
+                        continue;
+                    }
+                    let cov = div255((cov * 255.0).round() as u32 * m);
+                    let idx = (row_base + x as usize) * 4;
+                    blend_cov(&mut dst[idx..idx + 4], sr, sg, sb, sa, cov);
+                }
+            }
+            continue;
+        }
+        let (ol, or) = rounded_span(cy, ox0, oy0, ox1, oy1, orad);
+        let inner_span = if has_inner && cy >= iy0 && cy <= iy1 {
+            Some(rounded_span(cy, ix0, iy0, ix1, iy1, irad))
+        } else {
+            None
+        };
+        let mut intervals = [(ol, or); 2];
+        let mut count = 1;
+        if let Some((il, ir)) = inner_span {
+            let il = il.max(ol);
+            let ir = ir.min(or);
+            if il < ir {
+                intervals[0] = (ol, il);
+                intervals[1] = (ir, or);
+                count = 2;
+            }
+        }
+        for &(l, rr) in &intervals[..count] {
+            if rr <= l {
+                continue;
+            }
+            let x_start = (l.floor() as i32 - 1).max(0);
+            let x_end = (rr.ceil() as i32 + 1).min(dw);
+            for x in x_start..x_end {
+                let sd = rounded_sdf(x as f64 + 0.5, cy, x0, y0, x1, y1, r);
+                let cov = (0.5 - (sd.abs() - half)).clamp(0.0, 1.0);
+                if cov <= 0.0 {
+                    continue;
+                }
+                let m = mask_row.map_or(255, |row| u32::from(row[x as usize]));
+                if m == 0 {
+                    continue;
+                }
+                let cov = div255((cov * 255.0).round() as u32 * m);
+                let idx = (row_base + x as usize) * 4;
+                blend_cov(&mut dst[idx..idx + 4], sr, sg, sb, sa, cov);
+            }
+        }
+    }
+    true
+}
+
+/// Copies an opaque image 1:1 (without a mask) directly into the buffer.
 fn blit_opaque(pixmap: &mut Pixmap, src: &ImageData, dx: i32, dy: i32) {
     blit_opaque_impl(pixmap, src, dx, dy, None)
 }
 
-/// Wariant z maską clipu: piksele poza maską zostają nietknięte, a na krawędziach
-/// mieszamy źródło z tłem według pokrycia (antyaliasing clipu).
+/// Variant with a clip mask: pixels outside the mask remain untouched, and at edges
+/// we blend the source with the background by coverage (clip antialiasing).
 fn blit_opaque_masked(pixmap: &mut Pixmap, src: &ImageData, dx: i32, dy: i32, mask: &Mask) {
     blit_opaque_impl(pixmap, src, dx, dy, Some(mask))
 }
@@ -660,11 +1051,11 @@ fn blit_opaque_impl(pixmap: &mut Pixmap, src: &ImageData, dx: i32, dy: i32, mask
     }
 }
 
-/// Rysuje obraz 1:1 z pominięciem w pełni przezroczystych pikseli.
+/// Draws an image 1:1 while skipping fully transparent pixels.
 ///
-/// Format: premultiplied RGBA8. Dla `alpha == 255` to zwykłe kopiowanie,
-/// dla pozostałych — source-over. Piksele z `alpha == 0` są pomijane, co daje
-/// dużą oszczędność na panelu/popupach (przezroczyste tło).
+/// Format: premultiplied RGBA8. For `alpha == 255` it is a plain copy,
+/// for the others — source-over. Pixels with `alpha == 0` are skipped, which gives
+/// a large saving on the panel/popups (transparent background).
 fn blend_sparse(pixmap: &mut Pixmap, src: &ImageData, dx: i32, dy: i32) {
     let dw = pixmap.width() as i32;
     let dh = pixmap.height() as i32;
@@ -843,6 +1234,23 @@ mod tests {
     }
 
     #[test]
+    fn solid_rect_snaps_cleanly_at_fractional_scale() {
+        let mut r = SoftwareRenderer::new(10, 10);
+        let mut s = Scene::new();
+        s.fill_rect(
+            Rect::from_xywh(2.0, 2.0, 4.0, 4.0),
+            Color::from_rgba8(255, 0, 0, 255),
+        );
+        r.draw(&s, 1.25, Color::WHITE);
+        // 2.0×1.25 = 2.5 → 3 px, 6.0×1.25 = 7.5 → 8 px (prawa krawędź exclusive).
+        assert_eq!(pixel(&r, 2, 4), [255, 255, 255, 255]);
+        for x in 3..8 {
+            assert_eq!(pixel(&r, x, 4), [255, 0, 0, 255], "ostra krawędź x={x}");
+        }
+        assert_eq!(pixel(&r, 8, 4), [255, 255, 255, 255]);
+    }
+
+    #[test]
     fn fills_background_opaque() {
         let mut r = SoftwareRenderer::new(8, 8);
         let scene = Scene::new();
@@ -917,6 +1325,59 @@ mod tests {
             corner[0] > 200 && corner[1] > 200 && corner[2] > 200,
             "corner: {corner:?}"
         );
+    }
+
+    #[test]
+    fn rounded_stroke_paints_border_and_leaves_interior() {
+        let mut r = SoftwareRenderer::new(32, 32);
+        let mut s = Scene::new();
+        s.stroke_rounded_rect(
+            Rect::from_xywh(4.0, 4.0, 24.0, 24.0),
+            6.0,
+            2.0,
+            Color::from_rgba8(0, 0, 255, 255),
+        );
+        r.draw(&s, 1.0, Color::WHITE);
+        let top = pixel(&r, 16, 4);
+        assert!(top[2] > 200 && top[0] < 40, "górna krawędź: {top:?}");
+        assert_eq!(pixel(&r, 16, 16), [255, 255, 255, 255]);
+        // Narożnik poza łukiem pozostaje nietknięty.
+        assert_eq!(pixel(&r, 4, 4), [255, 255, 255, 255]);
+    }
+
+    #[test]
+    fn rounded_fill_respects_clip_mask() {
+        let mut r = SoftwareRenderer::new(32, 32);
+        let mut s = Scene::new();
+        s.push_clip(Rect::from_xywh(0.0, 0.0, 16.0, 32.0));
+        s.fill_rounded_rect(
+            Rect::from_xywh(4.0, 4.0, 24.0, 24.0),
+            6.0,
+            Color::from_rgba8(255, 0, 0, 255),
+        );
+        s.pop_clip();
+        r.draw(&s, 1.0, Color::WHITE);
+        assert_eq!(pixel(&r, 8, 16), [255, 0, 0, 255]);
+        assert_eq!(pixel(&r, 20, 16), [255, 255, 255, 255]);
+    }
+
+    #[test]
+    fn rounded_fill_antialiases_fractional_edge() {
+        let mut r = SoftwareRenderer::new(20, 20);
+        let mut s = Scene::new();
+        s.fill_rounded_rect(
+            Rect::from_xywh(2.0, 2.5, 16.0, 10.0),
+            3.0,
+            Color::from_rgba8(255, 255, 255, 255),
+        );
+        r.draw(&s, 1.0, Color::rgba(0.0, 0.0, 0.0, 0.0));
+        // Górny wiersz (y=2) jest w połowie pokryty przez prostokąt.
+        let edge = pixel(&r, 10, 2);
+        assert!(
+            (100..=160).contains(&edge[3]),
+            "częściowe pokrycie krawędzi: {edge:?}"
+        );
+        assert_eq!(pixel(&r, 10, 7)[3], 255);
     }
 
     #[test]
@@ -1001,6 +1462,55 @@ mod tests {
         assert!(s.width > 0.0);
         // Punkt nieużywany wprost — upewnia się, że typ jest w zasięgu.
         let _ = Point::ZERO;
+    }
+
+    #[test]
+    fn resize_to_same_size_keeps_buffer_and_fractional_size_allocates() {
+        let mut r = SoftwareRenderer::new(8, 8);
+        let mut s = Scene::new();
+        s.fill_rect(
+            Rect::from_xywh(0.0, 0.0, 8.0, 8.0),
+            Color::from_rgba8(200, 10, 20, 255),
+        );
+        r.draw(&s, 1.0, Color::WHITE);
+        // A same-size resize must be a no-op (no reallocation, pixels preserved).
+        r.resize(8, 8);
+        assert_eq!(pixel(&r, 4, 4), [200, 10, 20, 255]);
+        // A real resize reallocates the buffer and clears it on the next draw.
+        r.resize(12, 6);
+        assert_eq!((r.width(), r.height()), (12, 6));
+        assert_eq!(r.data().len(), 12 * 6 * 4);
+        r.draw(&Scene::new(), 1.0, Color::WHITE);
+        assert_eq!(pixel(&r, 11, 5), [255, 255, 255, 255]);
+    }
+
+    #[test]
+    fn repeated_draws_produce_identical_frames() {
+        let mut a = SoftwareRenderer::new(64, 48);
+        let mut b = SoftwareRenderer::new(64, 48);
+        let mut scene = Scene::new();
+        scene
+            .fill_rounded_rect(
+                Rect::from_xywh(4.0, 4.0, 40.0, 28.0),
+                8.0,
+                Color::from_rgba8(30, 120, 220, 200),
+            )
+            .push_clip(Rect::from_xywh(0.0, 0.0, 32.0, 48.0))
+            .fill_rect(
+                Rect::from_xywh(10.0, 10.0, 30.0, 20.0),
+                Color::from_rgba8(250, 180, 20, 180),
+            )
+            .pop_clip();
+        a.draw(&scene, 1.25, Color::WHITE);
+        let first = a.data().to_vec();
+        // Re-drawing the same scene into a reused renderer must be deterministic
+        // and must not accumulate state between frames.
+        for _ in 0..8 {
+            a.draw(&scene, 1.25, Color::WHITE);
+            assert_eq!(a.data(), first.as_slice());
+        }
+        b.draw(&scene, 1.25, Color::WHITE);
+        assert_eq!(b.data(), first.as_slice());
     }
 
     #[test]

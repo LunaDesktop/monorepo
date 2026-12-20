@@ -17,3 +17,5 @@ pub mod security_admin;
 pub mod ui;
 
 pub use app::run;
+
+pub mod i18n;

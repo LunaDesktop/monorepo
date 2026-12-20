@@ -3,11 +3,13 @@
 //! Użycie:
 //!   `cargo run --bin editor-render -- [--dark] [--lang CODE] [--file PATH] [--find QUERY] [--about] [--no-workspace] [--tree-menu] [--prompt new-file|new-folder|rename] [--settings] [--plugins] [--rail] [--rail-menu] [wyjście.png]`
 
+use std::cell::RefCell;
 use std::error::Error;
 use std::path::PathBuf;
+use std::rc::Rc;
 
 use libluna_core::{Accent, Size, ThemePreference};
-use libluna_i18n::{set_locale, Locale};
+use libluna_i18n::LunaI18n;
 use libluna_render::{Scene, SoftwareRenderer, TextEngine};
 use luna_editor::app::{App, PromptKind};
 use luna_editor::ui;
@@ -143,8 +145,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
     });
 
-    set_locale(Locale::new(&lang));
-    libluna_i18n::load_catalogs_from_dirs();
+    let mut i18n = luna_editor::i18n::new(lang.as_str());
+    i18n.reload_catalogs();
+    let i18n = Rc::new(RefCell::new(i18n));
     let preference = if dark {
         ThemePreference::Dark
     } else {
@@ -159,7 +162,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         ),
         None => (Some(PathBuf::from("example.rs")), SAMPLE.to_owned()),
     };
-    let mut app = App::with_text(path, &text);
+    let mut app = App::with_text_and_i18n(path, &text, i18n);
     app.view_mut().set_focused(true);
     app.view_mut().set_cursor(0);
     if !show_workspace {

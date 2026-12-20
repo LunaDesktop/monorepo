@@ -1,33 +1,33 @@
-//! Wspólna obsługa schowka w polach tekstowych.
+//! Shared clipboard handling in text fields.
 //!
-//! Widgety nie znają `libluna-platform`, więc nie mogą same sięgnąć do
-//! systemowego schowka. Zamiast tego rozpoznają skrót i zwracają intencję:
-//! aplikacja wysyła tekst przez `Frame::copy_to_clipboard`, a przy `Paste`
-//! prosi o odczyt i wpisuje wynik do właściwego pola po `Event::Paste`.
+//! Widgets do not know `libluna-platform`, so they cannot access the
+//! system clipboard themselves. Instead they recognize the shortcut and return an intent:
+//! the application sends text via `Frame::copy_to_clipboard`, and on `Paste`
+//! requests a read and inserts the result into the right field after `Event::Paste`.
 //!
-//! Dzięki temu logika klawiszy jest identyczna we wszystkich polach
-//! (`Entry`, `SearchEntry`, `PasswordEntry`, `SpinButton`) i testowalna bez okna.
+//! This makes key logic identical across all fields
+//! (`Entry`, `SearchEntry`, `PasswordEntry`, `SpinButton`) and testable without a window.
 
 use libluna_core::event::{ButtonState, KeyEvent};
 
 use crate::entry::TextInput;
 
-/// Co aplikacja ma zrobić ze schowkiem po naciśnięciu Ctrl+C/X/V.
+/// What the application should do with the clipboard after pressing Ctrl+C/X/V.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TextClipboardCommand {
-    /// Skopiuj zaznaczenie; `None`, gdy nic nie jest zaznaczone.
+    /// Copy the selection; `None` when nothing is selected.
     Copy(Option<String>),
-    /// Wytnij zaznaczenie; `None`, gdy nic nie jest zaznaczone.
+    /// Cut the selection; `None` when nothing is selected.
     Cut(Option<String>),
-    /// Poproś o zawartość schowka i wklej ją do aktywnego pola.
+    /// Request clipboard contents and paste them into the active field.
     Paste,
 }
 
-/// Rozpoznaje Ctrl+C / Ctrl+X / Ctrl+V dla pola tekstowego.
+/// Recognizes Ctrl+C / Ctrl+X / Ctrl+V for a text field.
 ///
-/// Zwraca `Some` także wtedy, gdy nie ma zaznaczenia (`Copy(None)`/`Cut(None)`),
-/// żeby skrót nie „przeciekał” do akcji aplikacji (np. kopiowania plików w
-/// menedżerze plików). Zwraca `None` dla pozostałych klawiszy.
+/// Returns `Some` even when there is no selection (`Copy(None)`/`Cut(None)`),
+/// so the shortcut does not "leak" into application actions (e.g. copying files in
+/// a file manager). Returns `None` for other keys.
 pub fn clipboard_command<T: TextInput>(
     entry: &mut T,
     event: &KeyEvent,

@@ -7,6 +7,8 @@
 
 use libluna_core::style::weight;
 use libluna_core::{ButtonState, KeyEvent, Point, Rect, Theme};
+use libluna_render::TextLayout;
+#[cfg(test)]
 use libluna_render::TextEngine;
 use libluna_widgets::{
     Assistant, Banner, BannerKind, Button, ButtonVariant, Calendar, CheckButton, ColorButton,
@@ -509,7 +511,7 @@ fn paint_search_bar(ctx: &mut PaintCtx, rect: Rect, st: &ExampleState) {
 
 fn search_bar_toggle(
     rect: Rect,
-    text: &TextEngine,
+    text: &dyn TextLayout,
     theme: &Theme,
     mode: bool,
 ) -> (Rect, &'static str) {
@@ -1273,7 +1275,7 @@ fn header_variant_bar(variant: usize) -> HeaderBar {
     }
 }
 
-fn header_action_rects(bar_rect: Rect, theme: &Theme, text: &TextEngine) -> (Rect, Rect, Rect) {
+fn header_action_rects(bar_rect: Rect, theme: &Theme, text: &dyn TextLayout) -> (Rect, Rect, Rect) {
     let content = header_variant_bar(3)
         .controls_layout(bar_rect, theme)
         .content;
@@ -1328,7 +1330,7 @@ pub fn pressed(
     rect: Rect,
     p: Point,
     theme: &Theme,
-    text: &TextEngine,
+    text: &dyn TextLayout,
     st: &mut ExampleState,
 ) -> bool {
     let kind = kind(name);
@@ -2005,7 +2007,7 @@ pub fn motion(
     rect: Rect,
     p: Point,
     theme: &Theme,
-    text: &TextEngine,
+    text: &dyn TextLayout,
     st: &mut ExampleState,
 ) -> bool {
     let kind = kind(name);

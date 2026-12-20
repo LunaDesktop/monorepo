@@ -4,8 +4,10 @@
 //! od rysowania ([`crate::ui`]). Dzięki temu strony da się testować bez okna, a te
 //! same funkcje systemowe (`luna::system`) obsługują panel i ustawienia.
 
+use std::cell::RefCell;
 use std::error::Error;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::mpsc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -19,7 +21,7 @@ use libluna_core::{
     InputSettings, LockSettings, OutputMode, PanelSettings, Point, Rect, RegionSettings,
     ThemePreference, ThemeSettings, WindowSettings, WorkspaceLayout,
 };
-use libluna_i18n::{set_locale, tr, tr_args, Locale};
+use libluna_i18n::{Language, LunaI18n};
 use libluna_platform::{run as run_app, AppConfig, Frame};
 use libluna_render::wallpaper;
 use libluna_render::{imageops, ImageData};
@@ -78,7 +80,11 @@ pub struct AdminPrompt {
 
 impl AdminPrompt {
     pub fn new(purpose: AdminPurpose) -> Self {
-        let mut password = PasswordEntry::new(tr("Administrator password"));
+        Self::with_i18n(purpose, &crate::i18n::new("en"))
+    }
+
+    pub fn with_i18n(purpose: AdminPurpose, i18n: &LunaI18n) -> Self {
+        let mut password = PasswordEntry::new(i18n.tr("Administrator password"));
         password.set_focused(true);
         Self {
             purpose,
@@ -94,8 +100,8 @@ impl AdminPrompt {
 }
 
 impl Picker {
-    fn new(kind: PickerKind) -> Self {
-        let mut query = Entry::new(tr("Search")).leading(EntryIcon::Search);
+    fn with_i18n(kind: PickerKind, i18n: &LunaI18n) -> Self {
+        let mut query = Entry::new(i18n.tr("Search")).leading(EntryIcon::Search);
         query.set_focused(true);
         Self {
             kind,
@@ -162,8 +168,14 @@ pub struct WifiPrompt {
 }
 
 impl WifiPrompt {
-    fn new(ssid: String, device: String, security: Security, hidden: bool) -> Self {
-        let mut password = PasswordEntry::new(tr("Wi-Fi password"));
+    fn with_i18n(
+        ssid: String,
+        device: String,
+        security: Security,
+        hidden: bool,
+        i18n: &LunaI18n,
+    ) -> Self {
+        let mut password = PasswordEntry::new(i18n.tr("Wi-Fi password"));
         password.set_focused(true);
         Self {
             ssid,
@@ -224,23 +236,23 @@ pub struct AccountForm {
 }
 
 impl AccountForm {
-    fn new(mode: AccountMode) -> Self {
+    fn with_i18n(mode: AccountMode, i18n: &LunaI18n) -> Self {
         let add = mode == AccountMode::AddUser;
-        let mut login = Entry::new(tr("Login"));
+        let mut login = Entry::new(i18n.tr("Login"));
         if let AccountMode::ChangePassword { login: name } = &mode {
             login.set_text(name.clone());
         }
         let mut form = Self {
             mode,
             login,
-            full_name: Entry::new(tr("Full name")),
-            password: Entry::new(tr("New password"))
+            full_name: Entry::new(i18n.tr("Full name")),
+            password: Entry::new(i18n.tr("New password"))
                 .masked('•')
                 .leading(EntryIcon::Lock),
-            confirm: Entry::new(tr("Repeat password"))
+            confirm: Entry::new(i18n.tr("Repeat password"))
                 .masked('•')
                 .leading(EntryIcon::Lock),
-            admin: Entry::new(tr("Administrator password"))
+            admin: Entry::new(i18n.tr("Administrator password"))
                 .masked('•')
                 .leading(EntryIcon::Lock),
             focus: if add {
@@ -654,6 +666,8 @@ impl AvatarEditor {
 
 /// Stan aplikacji.
 pub struct SettingsApp {
+    /// Instancja tłumaczeń należąca do aplikacji (nie do biblioteki).
+    i18n: Rc<RefCell<LunaI18n>>,
     pub page: Page,
     pub nav: NavList,
     pub nav_pages: Vec<Option<Page>>,
@@ -683,6 +697,12 @@ pub struct SettingsApp {
     pub style: Option<String>,
     /// Czcionka interfejsu (`~/.config/luna/font.conf`).
     pub font_name: String,
+    /// Czcionka monospace (kod, terminal).
+    pub mono_font_name: String,
+    /// Ustawienia kursora (`~/.config/luna/cursor.conf`).
+    pub cursor: libluna_core::CursorSettings,
+    /// Motywy kursorów wykryte w systemie.
+    pub cursor_themes: Vec<libluna_core::CursorThemeInfo>,
     /// Rodziny fontów dla pickera (ładowane przy otwarciu, nie co klatkę).
     pub font_families: Vec<libluna_core::fonts::FontFamily>,
     /// Katalog przeglądarki plików fontów (instalacja z dysku).
@@ -855,6 +875,10 @@ pub struct SettingsApp {
     pub notification_check_at: std::time::Instant,
     /// Aktywny suwak: rodzaj i prostokąt toru (do przeciągania).
     pub drag: Option<(SliderKind, Rect)>,
+    /// Do kiedy lokalna zmiana suwaka głośności ma pierwszeństwo nad odczytem z tła.
+    pub volume_sync_until: Option<std::time::Instant>,
+    /// To samo dla suwaka jasności.
+    pub brightness_sync_until: Option<std::time::Instant>,
     /// Tekst do systemowego schowka (odbierany przez pętlę klatki).
     pub clipboard_text: Option<String>,
     /// Prośba o odczyt schowka; wynik wróci jako `Event::Paste`.
@@ -906,15 +930,33 @@ impl PendingKind {
 
 impl SettingsApp {
     pub fn new(settings: &ThemeSettings) -> Self {
-        let language = libluna_i18n::locale().language().to_owned();
-        let mut languages: Vec<(String, String)> = libluna_i18n::languages()
-            .into_iter()
-            .map(|code| {
-                let name = libluna_i18n::language_name(&code).unwrap_or_else(|| code.clone());
-                (code, name)
-            })
-            .collect();
-        languages.sort_by_cached_key(|(_, name)| name.to_lowercase());
+        Self::with_i18n(settings, Rc::new(RefCell::new(crate::i18n::new("en"))))
+    }
+
+    /// Aplikacja z własną instancją i18n — to aplikacja decyduje o języku.
+    pub fn with_i18n(settings: &ThemeSettings, i18n: Rc<RefCell<LunaI18n>>) -> Self {
+        let (language, languages) = {
+            let runtime = i18n.borrow();
+            let language = runtime.language_code().to_owned();
+            let mut languages: Vec<(String, String)> = runtime
+                .languages()
+                .into_iter()
+                .map(|code| {
+                    let name = runtime
+                        .language_name(&code)
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| code.clone());
+                    (code, name)
+                })
+                .collect();
+            languages.sort_by_cached_key(|(_, name)| name.to_lowercase());
+            (language, languages)
+        };
+        let nav_placeholder = i18n.borrow().tr("Search settings").to_owned();
+        let title = {
+            let runtime = i18n.borrow();
+            app_title(&runtime)
+        };
 
         // Wybrany wcześniej zestaw ikon ma obowiązywać także aplikacje GTK/Qt/KDE;
         // ponawiamy zapis przy starcie, gdyby inny program nadpisał te pliki.
@@ -929,10 +971,11 @@ impl SettingsApp {
         }
 
         let mut app = Self {
+            i18n,
             page: Page::default(),
             nav: NavList::new(Vec::new()),
             nav_pages: Vec::new(),
-            nav_query: Entry::new(tr("Search settings"))
+            nav_query: Entry::new(nav_placeholder)
                 .leading(EntryIcon::Search)
                 .clearable(true),
             search_results: Vec::new(),
@@ -942,7 +985,7 @@ impl SettingsApp {
             user: std::env::var("USER")
                 .or_else(|_| std::env::var("LOGNAME"))
                 .unwrap_or_else(|_| "?".to_owned()),
-            title: app_title(),
+            title,
             storage: None,
             volume: system::read_volume(),
             audio_sink: None,
@@ -956,6 +999,11 @@ impl SettingsApp {
             font_name: libluna_core::fonts::FontSettings::load()
                 .display_name()
                 .unwrap_or_default(),
+            mono_font_name: libluna_core::fonts::FontSettings::load()
+                .mono_display_name()
+                .unwrap_or_default(),
+            cursor: libluna_core::CursorSettings::load(),
+            cursor_themes: libluna_core::cursor::cursor_themes(),
             font_families: Vec::new(),
             font_dir: libluna_core::fonts::default_browse_dir(),
             font_entries: Vec::new(),
@@ -998,7 +1046,7 @@ impl SettingsApp {
             eq_changed_at: std::time::Instant::now(),
             eq_error: None,
             idle: IdleSettings::load(),
-            accounts: libluna_core::accounts::local_users(),
+            accounts: libluna_services::accounts::local_users(),
             account_form: None,
             avatar: None,
             avatar_editor: None,
@@ -1050,6 +1098,8 @@ impl SettingsApp {
             security_next: std::time::Instant::now(),
             notification_check_at: std::time::Instant::now(),
             drag: None,
+            volume_sync_until: None,
+            brightness_sync_until: None,
             clipboard_text: None,
             paste_requested: false,
             paste_target: None,
@@ -1057,6 +1107,26 @@ impl SettingsApp {
         app.rebuild_nav();
         app.avatar = crate::avatar::current_avatar(&app.user);
         app
+    }
+
+    /// Instancja tłumaczeń współdzielona z modułami UI.
+    pub fn i18n(&self) -> &Rc<RefCell<LunaI18n>> {
+        &self.i18n
+    }
+
+    /// Tłumaczy klucz w instancji i18n tej aplikacji.
+    pub fn tr(&self, key: &str) -> String {
+        self.i18n.borrow().tr(key).to_owned()
+    }
+
+    /// Tłumaczy klucz z podstawieniem `{argumentów}`.
+    pub fn tr_args(&self, key: &str, args: &[(&str, &str)]) -> String {
+        self.i18n.borrow().tr_args(key, args)
+    }
+
+    /// Kod języka wybranego w instancji aplikacji.
+    pub fn language_code(&self) -> String {
+        self.i18n.borrow().language_code().to_owned()
     }
 
     /// Pokazuje krótki komunikat nad treścią (bez animacji przy „Reduce motion”).
@@ -1078,7 +1148,7 @@ impl SettingsApp {
         } else {
             pages::search_groups(self)
         };
-        let (mut nav, pages) = nav_entries(&query);
+        let (mut nav, pages) = nav_entries(&self.i18n.borrow(), &query);
         if let Some(selected) = pages.iter().position(|p| *p == Some(self.page)) {
             nav.set_selected(Some(selected));
         }
@@ -1155,7 +1225,10 @@ impl SettingsApp {
             Page::Users => self.sessions = sessions::snapshot(),
             Page::Displays => self.colors = colors::snapshot(),
             Page::Accessibility => self.accessibility = libluna_core::AccessibilitySettings::load(),
-            Page::DefaultApps => self.defaults = default_apps::snapshot(),
+            Page::DefaultApps => {
+                let defaults = default_apps::snapshot(&self.i18n.borrow());
+                self.defaults = defaults;
+            }
             Page::Shortcuts => self.shortcuts = ShortcutSettings::load(),
             Page::Storage => self.storage = pages::storage_usage(),
             _ => {}
@@ -1210,7 +1283,7 @@ impl SettingsApp {
                 Err(mpsc::TryRecvError::Disconnected) => done.push((
                     index,
                     *kind,
-                    Err(tr("The operation was interrupted").to_owned()),
+                    Err(self.tr("The operation was interrupted").to_owned()),
                 )),
                 Err(mpsc::TryRecvError::Empty) => {}
             }
@@ -1220,7 +1293,7 @@ impl SettingsApp {
             match result {
                 Ok(()) => {
                     self.refresh_kind(kind);
-                    self.show_status(tr(kind.success_key()));
+                    self.show_status(self.tr(kind.success_key()));
                 }
                 Err(err) => {
                     // Błąd też odświeża stan — np. po nieudanym `xdg-mime` wracamy
@@ -1243,7 +1316,10 @@ impl SettingsApp {
             PendingKind::Printer => self.printers = printers::snapshot(),
             PendingKind::Color => self.colors = colors::snapshot(),
             PendingKind::Session => self.sessions = sessions::snapshot(),
-            PendingKind::DefaultApps => self.defaults = default_apps::snapshot(),
+            PendingKind::DefaultApps => {
+                let defaults = default_apps::snapshot(&self.i18n.borrow());
+                self.defaults = defaults;
+            }
         }
     }
 
@@ -1251,7 +1327,7 @@ impl SettingsApp {
     pub fn open_info_sheet(&mut self) {
         self.info_scroll = ScrollArea::new();
         self.info_sheet
-            .set_title(Some(tr("Configuration and information")));
+            .set_title(Some(self.tr("Configuration and information")));
         self.info_sheet.set_open_animated(true);
     }
 
@@ -1284,11 +1360,11 @@ impl SettingsApp {
     /// Ładuje wybrany plik do edytora kadrowania.
     pub fn open_avatar_editor(&mut self, path: &Path) -> bool {
         if !path.is_file() {
-            self.show_status(tr("The selected file does not exist"));
+            self.show_status(self.tr("The selected file does not exist"));
             return false;
         }
         let Some(image) = wallpaper::load_path(path) else {
-            self.show_status(tr("Could not read the image"));
+            self.show_status(self.tr("Could not read the image"));
             return false;
         };
         self.avatar_editor = Some(AvatarEditor::new(self.user.clone(), Arc::new(image)));
@@ -1304,8 +1380,9 @@ impl SettingsApp {
         let cropped = imageops::crop_square(&editor.source, x, y, side, 256);
         let Some(png) = wallpaper::encode_png_rgba(&cropped.rgba, cropped.width, cropped.height)
         else {
+            let message = self.tr("Could not prepare the picture");
             if let Some(editor) = &mut self.avatar_editor {
-                editor.error = Some(tr("Could not prepare the picture").to_owned());
+                editor.error = Some(message);
             }
             return;
         };
@@ -1314,8 +1391,10 @@ impl SettingsApp {
                 self.avatar = Some(Arc::new(cropped));
                 self.avatar_editor = None;
                 self.show_status(match saved {
-                    crate::avatar::Saved::System => tr("Profile picture updated"),
-                    crate::avatar::Saved::UserOnly => tr("Profile picture saved for your account"),
+                    crate::avatar::Saved::System => self.tr("Profile picture updated"),
+                    crate::avatar::Saved::UserOnly => {
+                        self.tr("Profile picture saved for your account")
+                    }
                 });
             }
             Err(err) => {
@@ -1331,11 +1410,11 @@ impl SettingsApp {
         match crate::avatar::clear(&self.user) {
             Ok(_) => {
                 self.avatar = None;
-                self.show_status(tr("Profile picture removed"));
+                self.show_status(self.tr("Profile picture removed"));
             }
             Err(err) => self.show_status(format!(
                 "{}: {err}",
-                tr("Could not remove the profile picture")
+                self.tr("Could not remove the profile picture")
             )),
         }
     }
@@ -1354,7 +1433,7 @@ impl SettingsApp {
             None => false,
         };
         if !picked {
-            self.show_status(tr("No wallpapers found"));
+            self.show_status(self.tr("No wallpapers found"));
             return;
         }
         self.choose_wallpaper();
@@ -1363,41 +1442,55 @@ impl SettingsApp {
     /// Ustawia tapetę pulpitu i odświeża Selene (mtime pliku zmienia sygnaturę klatki).
     pub fn set_desktop_wallpaper(&mut self, path: PathBuf) {
         if !path.is_file() {
-            self.show_status(tr("The selected file does not exist"));
+            self.show_status(self.tr("The selected file does not exist"));
             return;
         }
         match wallpaper::write_config(&path) {
-            Ok(()) => self.show_status(tr("Wallpaper updated")),
-            Err(err) => self.show_status(format!("{}: {err}", tr("Could not set the wallpaper"))),
+            Ok(()) => self.show_status(self.tr("Wallpaper updated")),
+            Err(err) => {
+                self.show_status(format!("{}: {err}", self.tr("Could not set the wallpaper")))
+            }
         }
     }
 
     /// Wraca do wbudowanej tapety (usuwa `wallpaper.conf`).
     pub fn clear_desktop_wallpaper(&mut self) {
         match wallpaper::clear_config() {
-            Ok(()) => self.show_status(tr("Built-in wallpaper restored")),
-            Err(err) => self.show_status(format!("{}: {err}", tr("Could not set the wallpaper"))),
+            Ok(()) => self.show_status(self.tr("Built-in wallpaper restored")),
+            Err(err) => {
+                self.show_status(format!("{}: {err}", self.tr("Could not set the wallpaper")))
+            }
         }
     }
 
     /// Odświeża dane z wątku systemowego i plików powłoki.
     pub fn sync_system(&mut self) {
+        let now = std::time::Instant::now();
         if let Ok(sys) = self.system.lock() {
             self.system_ready = true;
             if !sys.user.is_empty() {
                 self.user = sys.user.clone();
             }
-            if !matches!(self.drag.map(|(kind, _)| kind), Some(SliderKind::Volume))
-                && sys.volume.is_some()
-            {
-                self.volume = sys.volume;
+            let dragging_volume =
+                matches!(self.drag.map(|(kind, _)| kind), Some(SliderKind::Volume));
+            let volume_pending = self.volume_sync_until.is_some_and(|t| now < t);
+            if let Some(volume) = sys.volume {
+                if !dragging_volume && (!volume_pending || sys.volume == self.volume) {
+                    self.volume = Some(volume);
+                    self.volume_sync_until = None;
+                }
+            } else if !dragging_volume && self.volume_sync_until.is_some_and(|t| now >= t) {
+                self.volume_sync_until = None;
             }
             self.audio_sink = sys.audio_sink.clone();
-            if !matches!(
+            let dragging_brightness = matches!(
                 self.drag.map(|(kind, _)| kind),
                 Some(SliderKind::Brightness)
-            ) {
+            );
+            let brightness_pending = self.brightness_sync_until.is_some_and(|t| now < t);
+            if !dragging_brightness && (!brightness_pending || sys.brightness == self.brightness) {
                 self.brightness = sys.brightness;
+                self.brightness_sync_until = None;
             }
             self.battery = sys.battery;
             self.power_profile = sys.power_profile.clone();
@@ -1453,7 +1546,7 @@ impl SettingsApp {
             self.notification_check_at = std::time::Instant::now() + Duration::from_secs(2);
             self.notification_daemon = match crate::notify::server_status() {
                 Ok(info) => info,
-                Err(err) => format!("{} ({err})", tr("Not running")),
+                Err(err) => format!("{} ({err})", self.tr("Not running")),
             };
         }
         if self.page == Page::Network {
@@ -1488,6 +1581,12 @@ impl SettingsApp {
             PickerKind::Font => {
                 self.font_families = libluna_core::fonts::families();
             }
+            PickerKind::MonoFont => {
+                self.font_families = libluna_core::fonts::mono_families();
+            }
+            PickerKind::CursorTheme => {
+                self.cursor_themes = libluna_core::cursor::cursor_themes();
+            }
             PickerKind::FontFile => {
                 if self.font_dir.as_os_str().is_empty() || !self.font_dir.is_dir() {
                     self.font_dir = libluna_core::fonts::default_browse_dir();
@@ -1496,7 +1595,7 @@ impl SettingsApp {
             }
             _ => {}
         }
-        let mut picker = Picker::new(kind);
+        let mut picker = Picker::with_i18n(kind, &self.i18n.borrow());
         picker.selected = self.picker_current_index(kind, &picker);
         self.picker = Some(picker);
         self.picker_hover = None;
@@ -1516,7 +1615,7 @@ impl SettingsApp {
             PickerKind::Locale => {
                 let system = libluna_core::region::current_locale();
                 let mut items = vec![PickerItem {
-                    label: format!("{}: {system}", tr("System")),
+                    label: format!("{}: {system}", self.tr("System")),
                     value: String::new(),
                 }];
                 items.extend(self.locales.iter().map(|locale| PickerItem {
@@ -1528,7 +1627,7 @@ impl SettingsApp {
             PickerKind::Timezone => {
                 let system = libluna_core::region::current_timezone();
                 let mut items = vec![PickerItem {
-                    label: format!("{}: {system}", tr("System")),
+                    label: format!("{}: {system}", self.tr("System")),
                     value: String::new(),
                 }];
                 items.extend(self.timezones.iter().map(|zone| PickerItem {
@@ -1539,7 +1638,7 @@ impl SettingsApp {
             }
             PickerKind::IconSet => {
                 let mut items = vec![PickerItem {
-                    label: tr("Vector icons (Luna)"),
+                    label: self.tr("Vector icons (Luna)"),
                     value: String::new(),
                 }];
                 items.extend(self.icon_sets.iter().map(|set| {
@@ -1581,7 +1680,7 @@ impl SettingsApp {
             }
             PickerKind::Style => {
                 let mut items = vec![PickerItem {
-                    label: tr("Default"),
+                    label: self.tr("Default"),
                     value: String::new(),
                 }];
                 items.extend(self.styles.iter().map(|style| PickerItem {
@@ -1592,7 +1691,7 @@ impl SettingsApp {
             }
             PickerKind::Font => {
                 let mut items = vec![PickerItem {
-                    label: tr("System default"),
+                    label: self.tr("System default"),
                     value: String::new(),
                 }];
                 items.extend(self.font_families.iter().map(|family| PickerItem {
@@ -1601,6 +1700,43 @@ impl SettingsApp {
                 }));
                 items
             }
+            PickerKind::MonoFont => {
+                let mut items = vec![PickerItem {
+                    label: self.tr("System default"),
+                    value: String::new(),
+                }];
+                items.extend(self.font_families.iter().map(|family| PickerItem {
+                    label: family.name.clone(),
+                    value: family.regular.display().to_string(),
+                }));
+                items
+            }
+            PickerKind::CursorTheme => {
+                let mut items = vec![PickerItem {
+                    label: self.tr("System default"),
+                    value: String::new(),
+                }];
+                items.extend(self.cursor_themes.iter().map(|theme| {
+                    let label = match &theme.title {
+                        Some(title) if title != &theme.name => {
+                            format!("{} ({})", title, theme.name)
+                        }
+                        _ => theme.name.clone(),
+                    };
+                    PickerItem {
+                        label,
+                        value: theme.name.clone(),
+                    }
+                }));
+                items
+            }
+            PickerKind::CursorSize => libluna_core::cursor::CURSOR_SIZES
+                .into_iter()
+                .map(|size| PickerItem {
+                    label: format!("{size} px"),
+                    value: size.to_string(),
+                })
+                .collect(),
             PickerKind::FontFile => {
                 let parent = self.font_dir.parent().map(Path::to_path_buf);
                 self.font_entries
@@ -1634,7 +1770,7 @@ impl SettingsApp {
                     return Vec::new();
                 };
                 let mut items = vec![PickerItem {
-                    label: tr("Auto (native)"),
+                    label: self.tr("Auto (native)"),
                     value: "auto".to_owned(),
                 }];
                 items.extend(
@@ -1656,7 +1792,7 @@ impl SettingsApp {
                     return Vec::new();
                 };
                 let mut items = vec![PickerItem {
-                    label: tr("Auto"),
+                    label: self.tr("Auto"),
                     value: "auto".to_owned(),
                 }];
                 items.extend(
@@ -1681,9 +1817,9 @@ impl SettingsApp {
                 .iter()
                 .map(|preference| PickerItem {
                     label: match *preference {
-                        DecorationsPreference::Default => tr("Default decorations"),
-                        DecorationsPreference::Theme => tr("Theme decorations"),
-                        DecorationsPreference::Colorful => tr("Colored buttons"),
+                        DecorationsPreference::Default => self.tr("Default decorations"),
+                        DecorationsPreference::Theme => self.tr("Theme decorations"),
+                        DecorationsPreference::Colorful => self.tr("Colored buttons"),
                     }
                     .to_owned(),
                     value: preference.key().to_owned(),
@@ -1760,6 +1896,12 @@ impl SettingsApp {
                 .regular
                 .map(|path| path.display().to_string())
                 .unwrap_or_default(),
+            PickerKind::MonoFont => libluna_core::fonts::FontSettings::load()
+                .mono
+                .map(|path| path.display().to_string())
+                .unwrap_or_default(),
+            PickerKind::CursorTheme => self.cursor.theme.clone().unwrap_or_default(),
+            PickerKind::CursorSize => self.cursor.size.unwrap_or(24).to_string(),
             PickerKind::FontFile => String::new(),
             PickerKind::Resolution => self
                 .selected_resolution()
@@ -1833,19 +1975,48 @@ impl SettingsApp {
                     match libluna_core::fonts::clear_regular() {
                         Ok(()) => {
                             self.font_name.clear();
-                            self.show_status(tr("System font restored"));
+                            self.show_status(self.tr("System font restored"));
                         }
-                        Err(_) => self.show_status(tr("Could not apply the font")),
+                        Err(_) => self.show_status(self.tr("Could not apply the font")),
                     }
                 } else {
                     match libluna_core::fonts::set_regular(Path::new(&item.value)) {
                         Ok(name) => {
                             self.font_name = name;
                             self.font_families = libluna_core::fonts::families();
-                            self.show_status(tr("Font applied"));
+                            self.show_status(self.tr("Font applied"));
                         }
-                        Err(_) => self.show_status(tr("Could not apply the font")),
+                        Err(_) => self.show_status(self.tr("Could not apply the font")),
                     }
+                }
+            }
+            PickerKind::MonoFont => {
+                if item.value.is_empty() {
+                    match libluna_core::fonts::clear_mono() {
+                        Ok(()) => {
+                            self.mono_font_name.clear();
+                            self.show_status(self.tr("System monospace font restored"));
+                        }
+                        Err(_) => self.show_status(self.tr("Could not apply the monospace font")),
+                    }
+                } else {
+                    match libluna_core::fonts::set_mono(Path::new(&item.value)) {
+                        Ok(name) => {
+                            self.mono_font_name = name;
+                            self.font_families = libluna_core::fonts::mono_families();
+                            self.show_status(self.tr("Monospace font applied"));
+                        }
+                        Err(_) => self.show_status(self.tr("Could not apply the monospace font")),
+                    }
+                }
+            }
+            PickerKind::CursorTheme => {
+                let theme = (!item.value.is_empty()).then(|| item.value.clone());
+                self.on_action(Action::SetCursorTheme(theme));
+            }
+            PickerKind::CursorSize => {
+                if let Ok(size) = item.value.parse::<u32>() {
+                    self.on_action(Action::SetCursorSize(size));
                 }
             }
             PickerKind::FontFile => {
@@ -1858,9 +2029,9 @@ impl SettingsApp {
                         Ok(name) => {
                             self.font_name = name;
                             self.font_families = libluna_core::fonts::families();
-                            self.show_status(tr("Font installed and applied"));
+                            self.show_status(self.tr("Font installed and applied"));
                         }
-                        Err(_) => self.show_status(tr("Could not install the font")),
+                        Err(_) => self.show_status(self.tr("Could not install the font")),
                     }
                 }
             }
@@ -1889,11 +2060,11 @@ impl SettingsApp {
         if index >= self.workspace_layout.count() {
             return;
         }
-        let mut entry = Entry::new(tr("Workspace name"));
+        let mut entry = Entry::new(self.tr("Workspace name"));
         entry.set_text(self.workspace_layout.name(index));
         entry.set_focused(true);
         self.editor = Some(TextEditor {
-            title: tr_args("Workspace {n}", &[("n", &(index + 1).to_string())]),
+            title: self.tr_args("Workspace {n}", &[("n", &(index + 1).to_string())]),
             entry,
             purpose: EditorPurpose::WorkspaceName(index),
         });
@@ -1901,10 +2072,10 @@ impl SettingsApp {
 
     /// Otwiera formularz nazwy sieci ukrytej (bez rozgłaszania SSID).
     pub fn open_hidden_network(&mut self) {
-        let mut entry = Entry::new(tr("Network name (SSID)"));
+        let mut entry = Entry::new(self.tr("Network name (SSID)"));
         entry.set_focused(true);
         self.editor = Some(TextEditor {
-            title: tr("Hidden network"),
+            title: self.tr("Hidden network"),
             entry,
             purpose: EditorPurpose::HiddenNetwork,
         });
@@ -1912,10 +2083,10 @@ impl SettingsApp {
 
     /// Otwiera pole ścieżki do importu profilu VPN.
     pub fn open_vpn_import(&mut self) {
-        let mut entry = Entry::new(tr("Path to the VPN profile"));
+        let mut entry = Entry::new(self.tr("Path to the VPN profile"));
         entry.set_focused(true);
         self.editor = Some(TextEditor {
-            title: tr("Import VPN profile"),
+            title: self.tr("Import VPN profile"),
             entry,
             purpose: EditorPurpose::VpnImport,
         });
@@ -1923,10 +2094,10 @@ impl SettingsApp {
 
     /// Otwiera pole adresu nowej drukarki (IPP/driverless).
     pub fn open_printer_add(&mut self) {
-        let mut entry = Entry::new(tr("Printer address (IPP)"));
+        let mut entry = Entry::new(self.tr("Printer address (IPP)"));
         entry.set_focused(true);
         self.editor = Some(TextEditor {
-            title: tr("Add printer"),
+            title: self.tr("Add printer"),
             entry,
             purpose: EditorPurpose::PrinterUri,
         });
@@ -1934,10 +2105,10 @@ impl SettingsApp {
 
     /// Otwiera pole ścieżki pliku ICC.
     pub fn open_color_import(&mut self) {
-        let mut entry = Entry::new(tr("Path to the ICC profile"));
+        let mut entry = Entry::new(self.tr("Path to the ICC profile"));
         entry.set_focused(true);
         self.editor = Some(TextEditor {
-            title: tr("Import color profile"),
+            title: self.tr("Import color profile"),
             entry,
             purpose: EditorPurpose::ColorProfilePath,
         });
@@ -1945,13 +2116,13 @@ impl SettingsApp {
 
     /// Otwiera pole ścieżki katalogu pokazywanego na pulpicie.
     pub fn open_desktop_folder_editor(&mut self) {
-        let mut entry = Entry::new(tr("Folder path"));
+        let mut entry = Entry::new(self.tr("Folder path"));
         if let Some(home) = std::env::var_os("HOME") {
             entry.set_text(home.to_string_lossy().to_string());
         }
         entry.set_focused(true);
         self.editor = Some(TextEditor {
-            title: tr("Add desktop folder"),
+            title: self.tr("Add desktop folder"),
             entry,
             purpose: EditorPurpose::DesktopFolder,
         });
@@ -1971,19 +2142,25 @@ impl SettingsApp {
                 }
                 let Some(device) = self.network.wifi_devices().next().map(|d| d.path.clone())
                 else {
-                    self.show_status(tr("No Wi-Fi adapter found"));
+                    self.show_status(self.tr("No Wi-Fi adapter found"));
                     return;
                 };
                 // Bez skanu nie znamy zabezpieczenia — zakładamy WPA2 i pytamy o hasło.
                 self.wifi_retry = None;
-                self.wifi_prompt = Some(WifiPrompt::new(value, device, Security::Wpa2, true));
+                self.wifi_prompt = Some(WifiPrompt::with_i18n(
+                    value,
+                    device,
+                    Security::Wpa2,
+                    true,
+                    &self.i18n.borrow(),
+                ));
             }
             EditorPurpose::VpnImport => {
                 if value.is_empty() {
                     return;
                 }
                 self.run_task(PendingKind::Vpn, move || vpn::import(&value));
-                self.show_status(tr("Importing the VPN profile…"));
+                self.show_status(self.tr("Importing the VPN profile…"));
             }
             EditorPurpose::PrinterUri => {
                 if value.is_empty() {
@@ -1994,20 +2171,20 @@ impl SettingsApp {
                     return;
                 }
                 let Some(name) = printer_name_from_uri(&value) else {
-                    self.show_status(tr("Could not derive a printer name from the address"));
+                    self.show_status(self.tr("Could not derive a printer name from the address"));
                     return;
                 };
                 self.run_task(PendingKind::Printer, move || {
                     printers::add(&name, &value, "everywhere")
                 });
-                self.show_status(tr("Adding the printer…"));
+                self.show_status(self.tr("Adding the printer…"));
             }
             EditorPurpose::ColorProfilePath => {
                 if value.is_empty() {
                     return;
                 }
                 self.run_task(PendingKind::Color, move || colors::import(&value));
-                self.show_status(tr("Importing the color profile…"));
+                self.show_status(self.tr("Importing the color profile…"));
             }
             EditorPurpose::DesktopFolder => {
                 if value.is_empty() {
@@ -2015,11 +2192,11 @@ impl SettingsApp {
                 }
                 let path = expand_home(&value);
                 if !path.is_dir() {
-                    self.show_status(tr("The selected folder does not exist"));
+                    self.show_status(self.tr("The selected folder does not exist"));
                     return;
                 }
                 if self.desktop.folders.contains(&path) {
-                    self.show_status(tr("This folder is already shown"));
+                    self.show_status(self.tr("This folder is already shown"));
                     return;
                 }
                 self.desktop.folders.push(path);
@@ -2032,10 +2209,11 @@ impl SettingsApp {
     pub fn save_desktop_settings(&mut self) {
         let positions = libluna_core::desktop::load_positions();
         match libluna_core::desktop::save(&self.desktop, &positions) {
-            Ok(()) => self.show_status(tr("Desktop settings saved")),
-            Err(err) => {
-                self.show_status(format!("{}: {err}", tr("Could not save desktop settings")))
-            }
+            Ok(()) => self.show_status(self.tr("Desktop settings saved")),
+            Err(err) => self.show_status(format!(
+                "{}: {err}",
+                self.tr("Could not save desktop settings")
+            )),
         }
     }
 
@@ -2043,8 +2221,11 @@ impl SettingsApp {
     /// przy następnej klatce (bez wylogowania).
     fn save_panel_settings(&mut self) {
         match self.panel.save() {
-            Ok(()) => self.show_status(tr("Panel settings saved")),
-            Err(err) => self.show_status(format!("{}: {err}", tr("Could not save panel settings"))),
+            Ok(()) => self.show_status(self.tr("Panel settings saved")),
+            Err(err) => self.show_status(format!(
+                "{}: {err}",
+                self.tr("Could not save panel settings")
+            )),
         }
     }
 
@@ -2053,12 +2234,12 @@ impl SettingsApp {
         self.workspace_layout
             .set_name(index, (!value.is_empty()).then_some(value));
         if let Err(err) = self.workspace_layout.save() {
-            self.show_status(format!("{}: {err}", tr("Could not save workspaces")));
+            self.show_status(format!("{}: {err}", self.tr("Could not save workspaces")));
             return;
         }
         let name = one_line(&self.workspace_layout.name(index));
         control_send(&format!("workspace-name {index} {name}"));
-        self.show_status(tr("Workspace renamed"));
+        self.show_status(self.tr("Workspace renamed"));
     }
 
     /// Otwiera formularz IPv4 dla urządzenia przewodowego.
@@ -2067,12 +2248,12 @@ impl SettingsApp {
             return;
         };
         let config = info.wired.clone().unwrap_or_default();
-        let mut address = Entry::new(tr("192.168.1.20/24"));
+        let mut address = Entry::new(self.tr("192.168.1.20/24"));
         address.set_text(&config.address);
         address.set_focused(true);
-        let mut gateway = Entry::new(tr("192.168.1.1"));
+        let mut gateway = Entry::new(self.tr("192.168.1.1"));
         gateway.set_text(&config.gateway);
-        let mut dns = Entry::new(tr("1.1.1.1, 8.8.8.8"));
+        let mut dns = Entry::new(self.tr("1.1.1.1, 8.8.8.8"));
         dns.set_text(config.dns.join(", "));
         self.wired_editor = Some(WiredEditor {
             device,
@@ -2119,13 +2300,13 @@ impl SettingsApp {
         let device = editor.device.clone();
         let rx = spawn_network(move || network::set_wired_ipv4(&device, &config));
         self.network_pending = Some(rx);
-        self.show_status(tr("Saving IPv4 configuration…"));
+        self.show_status(self.tr("Saving IPv4 configuration…"));
     }
 
     fn save_region(&mut self) {
         match self.region.save() {
-            Ok(()) => self.show_status(tr("Region settings saved")),
-            Err(err) => self.show_status(format!("{}: {err}", tr("Could not save region"))),
+            Ok(()) => self.show_status(self.tr("Region settings saved")),
+            Err(err) => self.show_status(format!("{}: {err}", self.tr("Could not save region"))),
         }
     }
 
@@ -2143,12 +2324,15 @@ impl SettingsApp {
                     u8::from(self.input.natural_scroll())
                 ));
                 self.show_status(if repeat && scroll {
-                    tr("Input settings applied")
+                    self.tr("Input settings applied")
                 } else {
-                    tr("Input settings saved — restart Selene to apply")
+                    self.tr("Input settings saved — restart Selene to apply")
                 });
             }
-            Err(err) => self.show_status(format!("{}: {err}", tr("Could not save input settings"))),
+            Err(err) => self.show_status(format!(
+                "{}: {err}",
+                self.tr("Could not save input settings")
+            )),
         }
     }
 
@@ -2212,13 +2396,14 @@ impl SettingsApp {
         let live = control_send(&format!("output-mode {name} {value}"));
         match self.displays.save() {
             Ok(()) => self.show_status(if live {
-                tr("Display mode changed")
+                self.tr("Display mode changed")
             } else {
-                tr("Display mode saved — it applies when the session starts")
+                self.tr("Display mode saved — it applies when the session starts")
             }),
-            Err(err) => {
-                self.show_status(format!("{}: {err}", tr("Could not save display settings")))
-            }
+            Err(err) => self.show_status(format!(
+                "{}: {err}",
+                self.tr("Could not save display settings")
+            )),
         }
     }
 
@@ -2283,13 +2468,14 @@ impl SettingsApp {
         let live = control_send(&format!("output-scale {name} {factor}"));
         match self.displays.save() {
             Ok(()) => self.show_status(if live {
-                tr("Interface scale changed")
+                self.tr("Interface scale changed")
             } else {
-                tr("Interface scale saved — it applies when the session starts")
+                self.tr("Interface scale saved — it applies when the session starts")
             }),
-            Err(err) => {
-                self.show_status(format!("{}: {err}", tr("Could not save display settings")))
-            }
+            Err(err) => self.show_status(format!(
+                "{}: {err}",
+                self.tr("Could not save display settings")
+            )),
         }
     }
 
@@ -2372,13 +2558,16 @@ impl SettingsApp {
             self.displays.set_position(name, Some((*x, *y)));
         }
         if let Err(err) = self.displays.save() {
-            self.show_status(format!("{}: {err}", tr("Could not save display settings")));
+            self.show_status(format!(
+                "{}: {err}",
+                self.tr("Could not save display settings")
+            ));
             return;
         }
         for (name, x, y) in positions {
             control_send(&format!("output-position {name} {x} {y}"));
         }
-        self.show_status(tr("Monitor layout saved"));
+        self.show_status(self.tr("Monitor layout saved"));
     }
 
     /// Układa monitory poziomo od lewej do prawej.
@@ -2398,7 +2587,10 @@ impl SettingsApp {
     pub fn reset_displays(&mut self) {
         self.displays = DisplaySettings::default();
         if let Err(err) = self.displays.save() {
-            self.show_status(format!("{}: {err}", tr("Could not save display settings")));
+            self.show_status(format!(
+                "{}: {err}",
+                self.tr("Could not save display settings")
+            ));
             return;
         }
         self.night_light_dirty = false;
@@ -2438,7 +2630,7 @@ impl SettingsApp {
 
         // Nowe tryby pojawią się w migawce po modesecie — odśwież w następnej klatce.
         self.monitors_next = std::time::Instant::now();
-        self.show_status(tr("Display settings restored"));
+        self.show_status(self.tr("Display settings restored"));
     }
 
     /// Wybiera wpis w przeglądarce tapet (katalog otwiera się od razu, plik
@@ -2474,7 +2666,7 @@ impl SettingsApp {
             PickResult::Preview(path) => {
                 // Podgląd na żywo: Selene widzi zmianę `wallpaper.conf` od razu.
                 if let Err(err) = wallpaper::write_config(&path) {
-                    self.show_status(format!("{}: {err}", tr("Could not set the wallpaper")));
+                    self.show_status(format!("{}: {err}", self.tr("Could not set the wallpaper")));
                 }
             }
             PickResult::None => {}
@@ -2496,7 +2688,7 @@ impl SettingsApp {
             None => wallpaper::clear_config(),
         };
         if let Err(err) = result {
-            self.show_status(format!("{}: {err}", tr("Could not set the wallpaper")));
+            self.show_status(format!("{}: {err}", self.tr("Could not set the wallpaper")));
         }
     }
 
@@ -2513,7 +2705,13 @@ impl SettingsApp {
     ) {
         self.wifi_retry = None;
         if security.needs_password() && !known {
-            self.wifi_prompt = Some(WifiPrompt::new(ssid, device, security, hidden));
+            self.wifi_prompt = Some(WifiPrompt::with_i18n(
+                ssid,
+                device,
+                security,
+                hidden,
+                &self.i18n.borrow(),
+            ));
             return;
         }
         if security.needs_password() {
@@ -2522,45 +2720,46 @@ impl SettingsApp {
         let rx =
             spawn_network(move || network::connect_wifi(&device, &ssid, security, None, hidden));
         self.network_pending = Some(rx);
-        self.show_status(tr("Connecting…"));
+        self.show_status(self.tr("Connecting…"));
     }
 
     fn connect_ethernet(&mut self, device: String) {
         let rx = spawn_network(move || network::connect_ethernet(&device));
         self.network_pending = Some(rx);
-        self.show_status(tr("Connecting…"));
+        self.show_status(self.tr("Connecting…"));
     }
 
     fn disconnect_device(&mut self, device: String) {
         let rx = spawn_network(move || network::disconnect_device(&device));
         self.network_pending = Some(rx);
-        self.show_status(tr("Disconnecting…"));
+        self.show_status(self.tr("Disconnecting…"));
     }
 
     fn forget_wifi(&mut self, ssid: String) {
         let rx = spawn_network(move || network::forget_wifi(&ssid).map(|_removed| ()));
         self.network_pending = Some(rx);
-        self.show_status(tr("Forgetting the network…"));
+        self.show_status(self.tr("Forgetting the network…"));
     }
 
     fn forget_profile(&mut self, profile: String) {
         let rx = spawn_network(move || network::forget_connection(&profile));
         self.network_pending = Some(rx);
-        self.show_status(tr("Forgetting the network…"));
+        self.show_status(self.tr("Forgetting the network…"));
     }
 
     fn set_autoconnect(&mut self, profile: String, enabled: bool) {
         let rx = spawn_network(move || network::set_autoconnect(&profile, enabled));
         self.network_pending = Some(rx);
         self.show_status(if enabled {
-            tr("Automatic connection enabled")
+            self.tr("Automatic connection enabled")
         } else {
-            tr("Automatic connection disabled")
+            self.tr("Automatic connection disabled")
         });
     }
 
     /// Zatwierdza hasło Wi-Fi z formularza.
     pub fn submit_wifi_password(&mut self) {
+        let empty_password = self.tr("Enter the Wi-Fi password");
         let Some(prompt) = &mut self.wifi_prompt else {
             return;
         };
@@ -2569,7 +2768,7 @@ impl SettingsApp {
         }
         let password = prompt.password.text().to_owned();
         if password.is_empty() {
-            prompt.error = Some(tr("Enter the Wi-Fi password"));
+            prompt.error = Some(empty_password);
             return;
         }
         prompt.password.clear();
@@ -2584,7 +2783,7 @@ impl SettingsApp {
         if let Some(prompt) = &mut self.wifi_prompt {
             prompt.pending = Some(rx);
         }
-        self.show_status(tr("Connecting…"));
+        self.show_status(self.tr("Connecting…"));
     }
 
     /// Odbiera wynik operacji sieciowej (bez blokowania UI).
@@ -2597,7 +2796,7 @@ impl SettingsApp {
                 Ok(result) => Some(result),
                 Err(mpsc::TryRecvError::Empty) => None,
                 Err(mpsc::TryRecvError::Disconnected) => {
-                    Some(Err(tr("NetworkManager did not respond")))
+                    Some(Err(self.tr("NetworkManager did not respond")))
                 }
             }
         };
@@ -2616,7 +2815,7 @@ impl SettingsApp {
                 Ok(result) => Some(result),
                 Err(mpsc::TryRecvError::Empty) => None,
                 Err(mpsc::TryRecvError::Disconnected) => {
-                    Some(Err(tr("NetworkManager did not respond")))
+                    Some(Err(self.tr("NetworkManager did not respond")))
                 }
             }
         };
@@ -2632,7 +2831,7 @@ impl SettingsApp {
                 self.wifi_retry = None;
                 self.network_monitor.scan();
                 self.network_next = std::time::Instant::now() + Duration::from_secs(2);
-                self.show_status(tr("Network updated"));
+                self.show_status(self.tr("Network updated"));
             }
             Err(raw) => {
                 let secret_problem = {
@@ -2641,7 +2840,7 @@ impl SettingsApp {
                         || lower.contains("password")
                         || lower.contains("hasło")
                 };
-                let err = friendly_network_error(&raw);
+                let err = friendly_network_error(&self.i18n.borrow(), &raw);
                 if !toast {
                     if let Some(prompt) = &mut self.wifi_prompt {
                         prompt.pending = None;
@@ -2653,11 +2852,20 @@ impl SettingsApp {
                 // — poproś o nie zamiast tylko pokazywać błąd.
                 if let Some((device, ssid, security, hidden)) = self.wifi_retry.take() {
                     if secret_problem {
-                        self.wifi_prompt = Some(WifiPrompt::new(ssid, device, security, hidden));
+                        self.wifi_prompt = Some(WifiPrompt::with_i18n(
+                            ssid,
+                            device,
+                            security,
+                            hidden,
+                            &self.i18n.borrow(),
+                        ));
                         return;
                     }
                 }
-                self.show_status(format!("{}: {err}", tr("Could not update the network")));
+                self.show_status(format!(
+                    "{}: {err}",
+                    self.tr("Could not update the network")
+                ));
             }
         }
     }
@@ -2709,6 +2917,15 @@ impl SettingsApp {
         }
     }
 
+    pub fn apply_cursor_globally(&self) {
+        let assets = self
+            .style
+            .as_deref()
+            .and_then(libluna_core::theme_file::load_assets);
+        let choice = self.cursor.effective(assets.as_ref());
+        libluna_core::cursor::apply_globally(&choice);
+    }
+
     /// Oznacza zmianę pasm/preampu (wysłanie do PipeWire po ustabilizowaniu suwaka).
     fn mark_eq_dirty(&mut self) {
         self.eq_changed_at = std::time::Instant::now();
@@ -2724,11 +2941,13 @@ impl SettingsApp {
         {
             return;
         }
-        self.account_form = Some(AccountForm::new(mode));
+        self.account_form = Some(AccountForm::with_i18n(mode, &self.i18n.borrow()));
     }
 
     /// Sprawdza formularz i uruchamia pomocnika w tle (hasła tylko przez stdin).
     pub fn submit_account_form(&mut self) {
+        let mismatch_error = self.tr("The passwords do not match");
+        let missing_admin_error = self.tr("Enter the administrator password");
         let Some(form) = &mut self.account_form else {
             return;
         };
@@ -2763,11 +2982,11 @@ impl SettingsApp {
             return;
         }
         if password != confirm {
-            form.error = Some(tr("The passwords do not match"));
+            form.error = Some(mismatch_error);
             return;
         }
         if admin.is_empty() {
-            form.error = Some(tr("Enter the administrator password"));
+            form.error = Some(missing_admin_error);
             return;
         }
         form.error = None;
@@ -2802,11 +3021,11 @@ impl SettingsApp {
         match result {
             Ok(()) => {
                 let status = match message {
-                    AccountMode::AddUser => tr("Account created"),
-                    AccountMode::ChangePassword { .. } => tr("Password changed"),
+                    AccountMode::AddUser => self.tr("Account created"),
+                    AccountMode::ChangePassword { .. } => self.tr("Password changed"),
                 };
                 self.account_form = None;
-                self.accounts = libluna_core::accounts::local_users();
+                self.accounts = libluna_services::accounts::local_users();
                 self.show_status(status);
             }
             Err(err) => {
@@ -2827,14 +3046,15 @@ impl SettingsApp {
             Ok(()) => {
                 let live = control_send("idle-reload");
                 self.show_status(if live {
-                    tr("Screen and lock timers updated")
+                    self.tr("Screen and lock timers updated")
                 } else {
-                    tr("Timers saved — restart Selene to apply")
+                    self.tr("Timers saved — restart Selene to apply")
                 });
             }
-            Err(err) => {
-                self.show_status(format!("{}: {err}", tr("Could not save the idle settings")))
-            }
+            Err(err) => self.show_status(format!(
+                "{}: {err}",
+                self.tr("Could not save the idle settings")
+            )),
         }
     }
 
@@ -2892,13 +3112,17 @@ impl SettingsApp {
                     return;
                 };
                 self.language = code.clone();
-                let locale = Locale::new(&code);
-                set_locale(locale.clone());
-                libluna_i18n::load_catalogs_from_dirs();
-                let _ = libluna_i18n::save_preferred_locale(&locale);
-                self.title = app_title();
+                let language = Language::new(&code);
+                {
+                    let mut runtime = self.i18n.borrow_mut();
+                    let _ = runtime.save_language(&language);
+                    runtime.set_language(language);
+                    runtime.reload_catalogs();
+                }
+                let title = app_title(&self.i18n.borrow());
+                self.title = title;
                 self.rebuild_nav();
-                self.show_status(tr("Language changed — all Luna apps switch automatically"));
+                self.show_status(self.tr("Language changed — all Luna apps switch automatically"));
             }
             Action::OpenPicker(kind) => self.open_picker(kind),
             Action::SetIconTheme(theme) => {
@@ -2908,12 +3132,47 @@ impl SettingsApp {
                 self.icons.theme = theme;
                 libluna_core::icons::set_active_icon_theme(theme);
                 match self.icons.save() {
-                    Ok(()) => self.show_status(tr("Icon style updated")),
+                    Ok(()) => self.show_status(self.tr("Icon style updated")),
                     Err(err) => {
-                        self.show_status(format!("{}: {err}", tr("Could not save icon style")))
+                        self.show_status(format!("{}: {err}", self.tr("Could not save icon style")))
                     }
                 }
             }
+            Action::SetCursorTheme(theme) => {
+                if self.cursor.theme == theme {
+                    return;
+                }
+                self.cursor.theme = theme;
+                match self.cursor.save() {
+                    Ok(()) => {
+                        self.cursor_themes = libluna_core::cursor::cursor_themes();
+                        self.apply_cursor_globally();
+                        self.show_status(self.tr("Cursor theme updated"));
+                    }
+                    Err(err) => self.show_status(format!(
+                        "{}: {err}",
+                        self.tr("Could not save cursor settings")
+                    )),
+                }
+            }
+            Action::SetCursorSize(size) => {
+                let size = size.clamp(8, 512);
+                if self.cursor.size == Some(size) {
+                    return;
+                }
+                self.cursor.size = Some(size);
+                match self.cursor.save() {
+                    Ok(()) => {
+                        self.apply_cursor_globally();
+                        self.show_status(self.tr("Cursor size updated"));
+                    }
+                    Err(err) => self.show_status(format!(
+                        "{}: {err}",
+                        self.tr("Could not save cursor settings")
+                    )),
+                }
+            }
+
             Action::SetExternalIconSet(name) => {
                 if self.icons.external == name {
                     return;
@@ -2925,12 +3184,12 @@ impl SettingsApp {
                         // Globalnie dla wszystkich procesów libLuny (platforma wykrywa
                         // też zmianę pliku, ale ta aplikacja ma odświeżyć się od razu).
                         libluna_core::icons::set_active_icon_set(self.icons.external.clone());
-                        self.show_status(tr("Icon set updated"));
+                        self.show_status(self.tr("Icon set updated"));
                     }
                     Err(err) => {
                         self.icons = previous;
                         self.icons.apply_current_global();
-                        self.show_status(format!("{}: {err}", tr("Could not save icon set")))
+                        self.show_status(format!("{}: {err}", self.tr("Could not save icon set")))
                     }
                 }
             }
@@ -2965,10 +3224,10 @@ impl SettingsApp {
                 }
                 self.notification_placement = placement;
                 match notifications::save_placement(placement) {
-                    Ok(()) => self.show_status(tr("Notification position updated")),
+                    Ok(()) => self.show_status(self.tr("Notification position updated")),
                     Err(err) => self.show_status(format!(
                         "{}: {err}",
-                        tr("Could not save notification position")
+                        self.tr("Could not save notification position")
                     )),
                 }
             }
@@ -2983,13 +3242,13 @@ impl SettingsApp {
                         // więc panel i podgląd `Super+Tab` widzą nowy zestaw.
                         let live = control_send(&format!("workspace-count {count}"));
                         self.show_status(if live {
-                            tr("Workspace count updated")
+                            self.tr("Workspace count updated")
                         } else {
-                            tr("Workspace count saved — restart Selene to apply")
+                            self.tr("Workspace count saved — restart Selene to apply")
                         });
                     }
                     Err(err) => {
-                        self.show_status(format!("{}: {err}", tr("Could not save workspaces")))
+                        self.show_status(format!("{}: {err}", self.tr("Could not save workspaces")))
                     }
                 }
             }
@@ -3001,16 +3260,19 @@ impl SettingsApp {
                     Ok(()) => {
                         let live = control_send(&format!("workspace-corner {}", u8::from(enabled)));
                         self.show_status(if !live {
-                            tr("Corner switching saved — restart Selene to apply")
+                            self.tr("Corner switching saved — restart Selene to apply")
                         } else if enabled {
-                            tr("Workspaces switch at screen corners")
+                            self.tr("Workspaces switch at screen corners")
                         } else {
-                            tr("Corner switching turned off")
+                            self.tr("Corner switching turned off")
                         });
                     }
                     Err(err) => {
                         self.workspace_layout.set_corner_switch(!enabled);
-                        self.show_status(format!("{}: {err}", tr("Could not save workspaces")));
+                        self.show_status(format!(
+                            "{}: {err}",
+                            self.tr("Could not save workspaces")
+                        ));
                     }
                 }
             }
@@ -3024,16 +3286,19 @@ impl SettingsApp {
                             u8::from(enabled)
                         ));
                         self.show_status(if !live {
-                            tr("Overview corner saved — restart Selene to apply")
+                            self.tr("Overview corner saved — restart Selene to apply")
                         } else if enabled {
-                            tr("Overview opens at the top-left corner")
+                            self.tr("Overview opens at the top-left corner")
                         } else {
-                            tr("Overview corner turned off")
+                            self.tr("Overview corner turned off")
                         });
                     }
                     Err(err) => {
                         self.workspace_layout.set_overview_corner(!enabled);
-                        self.show_status(format!("{}: {err}", tr("Could not save workspaces")));
+                        self.show_status(format!(
+                            "{}: {err}",
+                            self.tr("Could not save workspaces")
+                        ));
                     }
                 }
             }
@@ -3071,7 +3336,10 @@ impl SettingsApp {
             Action::SetDecorationsPreference(preference) => {
                 self.window_settings.decorations = preference;
                 if let Err(err) = self.window_settings.save() {
-                    self.show_status(format!("{}: {err}", tr("Could not save window settings")));
+                    self.show_status(format!(
+                        "{}: {err}",
+                        self.tr("Could not save window settings")
+                    ));
                 }
             }
             Action::SetTrayStyle(tray) => {
@@ -3080,9 +3348,9 @@ impl SettingsApp {
                 // Na pionowym pasku nie ma miejsca na nazwy — pokazujemy
                 // wyjaśnienie zamiast zostawiać użytkownika z „nic się nie stało”.
                 if tray.labels() && !self.panel.position.is_horizontal() {
-                    self.show_status(tr(
-                        "Tray labels are shown only when the panel is horizontal",
-                    ));
+                    self.show_status(
+                        self.tr("Tray labels are shown only when the panel is horizontal"),
+                    );
                 }
             }
             Action::SelectMonitor(index) => {
@@ -3095,7 +3363,7 @@ impl SettingsApp {
             Action::ResetDisplays => self.reset_displays(),
             Action::SetGreeterWallpaperPath(path) => {
                 if !path.is_file() {
-                    self.show_status(tr("The selected file does not exist"));
+                    self.show_status(self.tr("The selected file does not exist"));
                     return;
                 }
                 if self.greeter.wallpaper.as_deref() == Some(path.as_path()) {
@@ -3118,11 +3386,12 @@ impl SettingsApp {
                     ])
                     .spawn()
                 {
-                    Ok(_) => {
-                        self.show_status(tr("Authorization requested — check the system dialog"))
-                    }
-                    Err(err) => self
-                        .show_status(format!("{}: {err}", tr("Could not change automatic time"))),
+                    Ok(_) => self
+                        .show_status(self.tr("Authorization requested — check the system dialog")),
+                    Err(err) => self.show_status(format!(
+                        "{}: {err}",
+                        self.tr("Could not change automatic time")
+                    )),
                 }
             }
             Action::ToggleWifi => {
@@ -3134,14 +3403,14 @@ impl SettingsApp {
                         self.network_next = std::time::Instant::now() + Duration::from_secs(2);
                     }
                     Err(err) => {
-                        self.show_status(format!("{}: {err}", tr("Could not change Wi-Fi")))
+                        self.show_status(format!("{}: {err}", self.tr("Could not change Wi-Fi")))
                     }
                 }
             }
             Action::RefreshWifi => {
                 self.network_monitor.scan();
                 self.network_next = std::time::Instant::now() + Duration::from_secs(2);
-                self.show_status(tr("Scanning for networks…"));
+                self.show_status(self.tr("Scanning for networks…"));
             }
             Action::ConnectWifi {
                 device,
@@ -3174,6 +3443,8 @@ impl SettingsApp {
             Action::SetVolume(percent) => {
                 let muted = self.volume.map(|(_, m)| m).unwrap_or(false);
                 self.volume = Some((percent, muted));
+                self.volume_sync_until =
+                    Some(std::time::Instant::now() + Duration::from_millis(3000));
                 system::set_volume(percent);
             }
             Action::ToggleMute => {
@@ -3181,6 +3452,8 @@ impl SettingsApp {
                 if let Some((volume, muted)) = self.volume {
                     self.volume = Some((volume, !muted));
                 }
+                self.volume_sync_until =
+                    Some(std::time::Instant::now() + Duration::from_millis(3000));
             }
             Action::SetSink(id) => {
                 if self.eq.enabled {
@@ -3227,7 +3500,7 @@ impl SettingsApp {
                 // Wyłączyć można zawsze (np. gdy wtyczka zniknęła przy aktualizacji);
                 // włączenie wymaga zainstalowanej wtyczki.
                 if !self.eq.enabled && !self.eq_available {
-                    self.show_status(tr("The luna-eq plugin is not installed"));
+                    self.show_status(self.tr("The luna-eq plugin is not installed"));
                     return;
                 }
                 self.eq.enabled = !self.eq.enabled;
@@ -3236,9 +3509,9 @@ impl SettingsApp {
                     Ok(()) => {
                         self.eq_error = None;
                         self.show_status(if self.eq.enabled {
-                            tr("Equalizer enabled")
+                            self.tr("Equalizer enabled")
                         } else {
-                            tr("Equalizer disabled")
+                            self.tr("Equalizer disabled")
                         });
                     }
                     Err(err) => {
@@ -3264,6 +3537,8 @@ impl SettingsApp {
             }
             Action::SetBrightness(percent) => {
                 self.brightness = Some(percent);
+                self.brightness_sync_until =
+                    Some(std::time::Instant::now() + Duration::from_millis(3000));
                 system::set_brightness(percent);
             }
             Action::TogglePowerSaver => {
@@ -3308,7 +3583,7 @@ impl SettingsApp {
                     self.greeter_dirty = true;
                 }
                 Some(_) => {}
-                None => self.show_status(tr("No desktop wallpaper is set")),
+                None => self.show_status(self.tr("No desktop wallpaper is set")),
             },
             Action::SetGreeterTheme(preference) => {
                 if self.greeter.theme == preference {
@@ -3335,7 +3610,7 @@ impl SettingsApp {
             Action::SecurityDecision { id, allow } => match luna::security::decide(&id, allow) {
                 Ok(()) => self.refresh_security(),
                 Err(err) => {
-                    self.show_status(format!("{}: {err}", tr("Could not send the decision")))
+                    self.show_status(format!("{}: {err}", self.tr("Could not send the decision")))
                 }
             },
             Action::ClearSecurityPolicy(app_name) => {
@@ -3345,7 +3620,7 @@ impl SettingsApp {
                     Ok(()) => self.refresh_security(),
                     Err(err) => self.show_status(format!(
                         "{}: {err}",
-                        tr("Could not save security decisions")
+                        self.tr("Could not save security decisions")
                     )),
                 }
             }
@@ -3482,7 +3757,7 @@ impl SettingsApp {
                 if !self.demo {
                     libluna_core::egg::unlock();
                 }
-                self.show_status(tr("You found the moon egg"));
+                self.show_status(self.tr("You found the moon egg"));
             }
         }
     }
@@ -3501,19 +3776,17 @@ impl SettingsApp {
         };
         match saved {
             Ok(()) => {
-                let label = crate::pages::shortcut_action_label(action);
-                match conflict {
-                    Some(other) => self.show_status(tr_args(
-                        "Shortcut reassigned from {action}",
-                        &[("action", &crate::pages::shortcut_action_label(other))],
-                    )),
-                    None => self.show_status(tr_args(
-                        "Shortcut saved for {action}",
-                        &[("action", &label)],
-                    )),
-                }
+                let label = crate::pages::shortcut_action_label(action, &self.i18n.borrow());
+                let message = match conflict {
+                    Some(other) => {
+                        let other = crate::pages::shortcut_action_label(other, &self.i18n.borrow());
+                        self.tr_args("Shortcut reassigned from {action}", &[("action", &other)])
+                    }
+                    None => self.tr_args("Shortcut saved for {action}", &[("action", &label)]),
+                };
+                self.show_status(message);
             }
-            Err(err) => self.show_status(format!("{}: {err}", tr("Could not save shortcuts"))),
+            Err(err) => self.show_status(format!("{}: {err}", self.tr("Could not save shortcuts"))),
         }
     }
 
@@ -3525,8 +3798,8 @@ impl SettingsApp {
             self.shortcuts.save()
         };
         match saved {
-            Ok(()) => self.show_status(tr("Shortcuts restored to defaults")),
-            Err(err) => self.show_status(format!("{}: {err}", tr("Could not save shortcuts"))),
+            Ok(()) => self.show_status(self.tr("Shortcuts restored to defaults")),
+            Err(err) => self.show_status(format!("{}: {err}", self.tr("Could not save shortcuts"))),
         }
     }
 
@@ -3537,7 +3810,7 @@ impl SettingsApp {
         if let Err(err) = self.accessibility.save() {
             self.show_status(format!(
                 "{}: {err}",
-                tr("Could not save accessibility settings")
+                self.tr("Could not save accessibility settings")
             ));
         }
     }
@@ -3545,10 +3818,11 @@ impl SettingsApp {
     /// Zapisuje ustawienia ekranu blokady (per użytkownik, bez roota).
     fn save_lock(&mut self) {
         match self.lock.save() {
-            Ok(()) => self.show_status(tr("Lock screen updated")),
-            Err(err) => {
-                self.show_status(format!("{}: {err}", tr("Could not save the lock screen")))
-            }
+            Ok(()) => self.show_status(self.tr("Lock screen updated")),
+            Err(err) => self.show_status(format!(
+                "{}: {err}",
+                self.tr("Could not save the lock screen")
+            )),
         }
     }
 
@@ -3559,10 +3833,10 @@ impl SettingsApp {
             .args(["timedatectl", "set-timezone", &timezone])
             .spawn()
         {
-            Ok(_) => self.show_status(tr("Authorization requested — check the system dialog")),
+            Ok(_) => self.show_status(self.tr("Authorization requested — check the system dialog")),
             Err(err) => self.show_status(format!(
                 "{}: {err}",
-                tr("Could not start system authorization")
+                self.tr("Could not start system authorization")
             )),
         }
     }
@@ -3577,7 +3851,10 @@ impl SettingsApp {
         if self.admin.as_ref().is_some_and(AdminPrompt::is_pending) {
             return;
         }
-        self.admin = Some(AdminPrompt::new(AdminPurpose::Greeter));
+        self.admin = Some(AdminPrompt::with_i18n(
+            AdminPurpose::Greeter,
+            &self.i18n.borrow(),
+        ));
     }
 
     /// Otwiera formularz hasła administratora dla włącznika monitora prywatności.
@@ -3587,7 +3864,7 @@ impl SettingsApp {
             match luna::security::set_system_enabled(enabled) {
                 Ok(()) => {
                     self.refresh_security();
-                    self.show_status(tr(if enabled {
+                    self.show_status(self.tr(if enabled {
                         "Privacy monitor enabled"
                     } else {
                         "Privacy monitor disabled"
@@ -3595,7 +3872,7 @@ impl SettingsApp {
                 }
                 Err(err) => self.show_status(format!(
                     "{}: {err}",
-                    tr("Could not change the privacy monitor")
+                    self.tr("Could not change the privacy monitor")
                 )),
             }
             return;
@@ -3603,11 +3880,15 @@ impl SettingsApp {
         if self.admin.as_ref().is_some_and(AdminPrompt::is_pending) {
             return;
         }
-        self.admin = Some(AdminPrompt::new(AdminPurpose::SecurityEnabled(enabled)));
+        self.admin = Some(AdminPrompt::with_i18n(
+            AdminPurpose::SecurityEnabled(enabled),
+            &self.i18n.borrow(),
+        ));
     }
 
     /// Zatwierdza hasło z formularza; zapis idzie w wątku tła (sudo/PAM).
     pub fn submit_admin_password(&mut self) {
+        let empty_password = self.tr("Enter the administrator password");
         let Some(prompt) = &mut self.admin else {
             return;
         };
@@ -3616,7 +3897,7 @@ impl SettingsApp {
         }
         let password = prompt.password.text().to_owned();
         if password.is_empty() {
-            prompt.error = Some(tr("Enter the administrator password"));
+            prompt.error = Some(empty_password);
             return;
         }
         let purpose = prompt.purpose;
@@ -3651,7 +3932,7 @@ impl SettingsApp {
                 Ok(result) => Some(result),
                 Err(mpsc::TryRecvError::Empty) => None,
                 Err(mpsc::TryRecvError::Disconnected) => {
-                    Some(Err(tr("Administrator authorization failed")))
+                    Some(Err(self.tr("Administrator authorization failed")))
                 }
             }
         };
@@ -3663,11 +3944,11 @@ impl SettingsApp {
                     Some(AdminPurpose::Greeter) => {
                         self.greeter_dirty = false;
                         self.reload_greeter();
-                        self.show_status(tr("Login screen updated"));
+                        self.show_status(self.tr("Login screen updated"));
                     }
                     Some(AdminPurpose::SecurityEnabled(enabled)) => {
                         self.refresh_security();
-                        self.show_status(tr(if enabled {
+                        self.show_status(self.tr(if enabled {
                             "Privacy monitor enabled"
                         } else {
                             "Privacy monitor disabled"
@@ -3688,20 +3969,20 @@ impl SettingsApp {
 
     /// Wysyła testowe powiadomienie przez D-Bus (`luna-shell` jest daemonem).
     fn test_notification(&mut self) {
-        let title = tr("Luna test notification");
-        let body = tr("If you can see this, notifications work");
+        let title = self.tr("Luna test notification");
+        let body = self.tr("If you can see this, notifications work");
         match crate::notify::send_test_notification(&title, &body) {
             Ok(()) => {
                 if let Ok(info) = crate::notify::server_status() {
                     self.notification_daemon = info;
                 }
-                self.show_status(tr("Test notification sent"));
+                self.show_status(self.tr("Test notification sent"));
             }
             Err(err) => {
-                self.notification_daemon = format!("{} ({err})", tr("Not running"));
+                self.notification_daemon = format!("{} ({err})", self.tr("Not running"));
                 self.show_status(format!(
                     "{}: {err}",
-                    tr("Could not send the test notification")
+                    self.tr("Could not send the test notification")
                 ));
             }
         }
@@ -3722,14 +4003,14 @@ impl SettingsApp {
             Ok(()) => {
                 self.greeter_dirty = false;
                 self.reload_greeter();
-                self.show_status(tr("Login screen updated"));
+                self.show_status(self.tr("Login screen updated"));
             }
             Err(err) => {
                 // Cofamy zmianę w UI, żeby nie pokazywać stanu, którego nie ma na dysku.
                 self.reload_greeter();
                 self.show_status(format!(
                     "{}: {err}",
-                    tr("Could not update the login screen")
+                    self.tr("Could not update the login screen")
                 ));
             }
         }
@@ -3739,12 +4020,12 @@ impl SettingsApp {
 /// Tytuł aplikacji z nazwą systemu z `/etc/os-release`.
 ///
 /// Przykład: `Pagan Linux Settings` / `Ustawienia — Pagan Linux`.
-pub fn app_title() -> String {
-    let system = libluna_core::os_name();
-    tr_args("{system} Settings", &[("system", &system)])
+pub fn app_title(i18n: &LunaI18n) -> String {
+    let system = libluna_services::os::name();
+    i18n.tr_args("{system} Settings", &[("system", &system)])
 }
 
-fn nav_entries(query: &str) -> (NavList, Vec<Option<Page>>) {
+fn nav_entries(i18n: &LunaI18n, query: &str) -> (NavList, Vec<Option<Page>>) {
     let sections: [(&str, &[Page]); 3] = [
         (
             "Environment",
@@ -3770,23 +4051,23 @@ fn nav_entries(query: &str) -> (NavList, Vec<Option<Page>>) {
             .iter()
             .copied()
             .filter(|page| {
-                needle.is_empty() || tr(page.title_key()).to_lowercase().contains(&needle)
+                needle.is_empty() || i18n.tr(page.title_key()).to_lowercase().contains(&needle)
             })
             .collect();
         if matching.is_empty() {
             continue;
         }
-        entries.push(NavEntry::Section(tr(section)));
+        entries.push(NavEntry::Section(i18n.tr(section).to_owned()));
         pages.push(None);
         icons.push(None);
         for page in matching {
-            entries.push(NavEntry::Item(tr(page.title_key())));
+            entries.push(NavEntry::Item(i18n.tr(page.title_key()).to_owned()));
             pages.push(Some(page));
             icons.push(Some(page.icon()));
         }
     }
     if entries.is_empty() {
-        entries.push(NavEntry::Section(tr("No results")));
+        entries.push(NavEntry::Section(i18n.tr("No results").to_owned()));
         pages.push(None);
         icons.push(None);
     }
@@ -3878,13 +4159,17 @@ fn snap_position(
 }
 
 /// Zamienia techniczne błędy NetworkManagera na komunikat z podpowiedzią.
-fn friendly_network_error(err: &str) -> String {
+fn friendly_network_error(i18n: &LunaI18n, err: &str) -> String {
     let lower = err.to_lowercase();
     if lower.contains("insufficient privileges") || lower.contains("not authorized") {
-        return tr("NetworkManager requires administrator authorization for this change");
+        return i18n
+            .tr("NetworkManager requires administrator authorization for this change")
+            .to_owned();
     }
     if lower.contains("secrets were required") || lower.contains("no secrets") {
-        return tr("The password was rejected — check it and try again");
+        return i18n
+            .tr("The password was rejected — check it and try again")
+            .to_owned();
     }
     err.to_owned()
 }
@@ -3922,13 +4207,17 @@ fn expand_home(path: &str) -> PathBuf {
 
 /// Uruchamia centrum ustawień.
 pub fn run() -> Result<(), Box<dyn Error>> {
-    // Język z Ustawień (jeśli wybrany) ma pierwszeństwo przed `LANG`.
-    set_locale(libluna_i18n::preferred_locale());
-    libluna_i18n::load_catalogs_from_dirs();
+    let i18n = Rc::new(RefCell::new(crate::i18n::from_config()));
+    let title = {
+        let system = libluna_services::os::name();
+        i18n.borrow()
+            .tr_args("{system} Settings", &[("system", &system)])
+    };
+    let poll_i18n = Rc::clone(&i18n);
 
     let settings = ThemeSettings::load();
     let system_dark = libluna_core::system_dark();
-    let mut app = SettingsApp::new(&settings);
+    let mut app = SettingsApp::with_i18n(&settings, i18n);
     // `luna-settings --page network` — panel otwiera konkretną stronę.
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -3941,7 +4230,8 @@ pub fn run() -> Result<(), Box<dyn Error>> {
         }
     }
     // Tytuł okna pochodzi z nazwy systemu (`/etc/os-release`), nie z „Luna”.
-    let config = AppConfig::new(app.title.clone())
+    let config = AppConfig::new(title)
+        .poll(move || poll_i18n.borrow_mut().poll_config())
         .app_id("eu.luna.Settings")
         .initial_size(1080, 760)
         .settings(settings.clone())
@@ -3950,15 +4240,17 @@ pub fn run() -> Result<(), Box<dyn Error>> {
         .escape_to_exit(false);
 
     app.apply_icon_theme_globally();
+    app.apply_cursor_globally();
     // Język może zmienić inna aplikacja (np. luna-files) — nawigacja trzyma
     // gotowe etykiety, więc odświeżamy ją po zmianie katalogu.
-    let mut ui_language = libluna_i18n::locale().language().to_owned();
+    let mut ui_language = app.language_code();
     run_app(config, move |frame: &mut Frame| {
-        let language = libluna_i18n::locale().language().to_owned();
+        let language = app.language_code();
         if language != ui_language {
             ui_language = language.clone();
             app.language = language;
-            app.title = app_title();
+            let title = app_title(&app.i18n.borrow());
+            app.title = title;
             app.rebuild_nav();
             frame.set_title(app.title.clone());
         }
@@ -4024,6 +4316,10 @@ pub fn run() -> Result<(), Box<dyn Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn tr(key: &str) -> String {
+        crate::i18n::new("en").tr(key).to_owned()
+    }
 
     fn app() -> SettingsApp {
         SettingsApp::new(&ThemeSettings::load())

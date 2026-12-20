@@ -28,7 +28,7 @@ pub fn set_enabled_with_password(enabled: bool, admin_password: &str) -> Result<
     let sudo = sudo_path()?;
     let child = Command::new(sudo)
         .args(["-n", "-p", ""])
-        .env("PATH", libluna_core::trusted::SAFE_PATH)
+        .env("PATH", libluna_services::trusted::SAFE_PATH)
         .arg("--")
         .arg(&helper)
         .arg("set-enabled")
@@ -58,7 +58,7 @@ fn authenticate(admin_password: &str) -> Result<(), String> {
     let sudo = sudo_path()?;
     let mut child = Command::new(sudo)
         .args(["-S", "-p", "", "-v"])
-        .env("PATH", libluna_core::trusted::SAFE_PATH)
+        .env("PATH", libluna_services::trusted::SAFE_PATH)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
@@ -96,12 +96,12 @@ fn last_error(stderr: &[u8]) -> Option<String> {
 /// Nie używamy `PATH`, `current_exe()` ani `LUNA_SECURITY_BIN`: pomocnik jest
 /// uruchamiany jako root przez `sudo`, więc musi być root-owned i niepodmienialny.
 pub fn helper_path() -> Option<PathBuf> {
-    libluna_core::trusted::trusted_root_helper("luna-security")
+    libluna_services::trusted::trusted_root_helper("luna-security")
 }
 
 /// Zaufana ścieżka `sudo` (setuid root, bez zapisu dla grupy/innych).
 fn sudo_path() -> Result<PathBuf, String> {
-    libluna_core::trusted::trusted_setuid_program("sudo")
+    libluna_services::trusted::trusted_setuid_program("sudo")
         .ok_or_else(|| "sudo is not available — use the system authorization dialog".to_owned())
 }
 

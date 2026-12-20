@@ -11,6 +11,8 @@ use std::path::PathBuf;
 
 use libluna_core::config;
 
+use crate::news::NewsSource;
+
 /// Nazwa pliku konfiguracji w katalogu `$XDG_CONFIG_HOME/luna`.
 const FILE: &str = "welcome.conf";
 
@@ -19,11 +21,19 @@ const FILE: &str = "welcome.conf";
 pub struct WelcomeSettings {
     /// Czy okno ma się uruchamiać przy logowaniu.
     pub autostart: bool,
+    /// Czy użytkownik odwiedził stronę „Aplikacje i możliwości” (krok „Poznaj możliwości”).
+    pub explored: bool,
+    /// Źródło „Co nowego”: `auto`, `file` albo `network`.
+    pub news_source: NewsSource,
 }
 
 impl Default for WelcomeSettings {
     fn default() -> Self {
-        Self { autostart: true }
+        Self {
+            autostart: true,
+            explored: false,
+            news_source: NewsSource::Auto,
+        }
     }
 }
 
@@ -50,6 +60,12 @@ impl WelcomeSettings {
         for (key, value) in config::parse_pairs(text) {
             if key.eq_ignore_ascii_case("autostart") {
                 settings.autostart = !is_false(&value);
+            } else if key.eq_ignore_ascii_case("explored") {
+                settings.explored = !is_false(&value);
+            } else if key.eq_ignore_ascii_case("news_source") {
+                if let Some(source) = NewsSource::from_name(&value) {
+                    settings.news_source = source;
+                }
             }
         }
         settings
@@ -63,8 +79,13 @@ impl WelcomeSettings {
         let text = format!(
             "# Luna Welcome — ustawienia okna powitania.\n\
              # autostart = false wyłącza okno przy kolejnym logowaniu.\n\
-             autostart = {}\n",
-            if self.autostart { "true" } else { "false" }
+             # news_source = auto | file | network wybiera źródło nowości.\n\
+             autostart = {}\n\
+             explored = {}\n\
+             news_source = {}\n",
+            if self.autostart { "true" } else { "false" },
+            if self.explored { "true" } else { "false" },
+            self.news_source.name()
         );
         config::save_atomic(&path, &text)
     }

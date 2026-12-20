@@ -1,16 +1,18 @@
-//! `Assistant` — kreator kroków (GTK4): nagłówek z tytułem i wskaźnikiem, treść, stopka z akcjami.
+//! `Assistant` — step wizard (GTK4): header with title and indicator, content, footer with actions.
 //!
-//! Widget immediate: trzyma listę kroków i bieżący indeks. Rysuje chrome (nagłówek, kropki
-//! postępu, stopkę z przyciskami); treść kroku rysuje aplikacja w [`Assistant::content_rect`].
+//! Immediate widget: it holds the list of steps and the current index. It draws the chrome (header, progress
+//! dots, footer with buttons); the application draws the step content in [`Assistant::content_rect`].
 
 use libluna_core::style::weight;
 use libluna_core::{Rect, Theme};
+use libluna_render::TextLayout;
+#[cfg(test)]
 use libluna_render::TextEngine;
 
 use crate::button::{Button, ButtonVariant};
 use crate::ctx::PaintCtx;
 
-/// Kreator kroków.
+/// Step wizard.
 #[derive(Debug, Clone, Default)]
 pub struct Assistant {
     steps: Vec<String>,
@@ -74,18 +76,18 @@ impl Assistant {
         theme.metrics.button.height + theme.spacing.md * 2.0
     }
 
-    /// Prostokąt nagłówka (górna część).
+/// Header rectangle (top part).
     pub fn header_rect(&self, rect: Rect, theme: &Theme) -> Rect {
         Rect::from_xywh(rect.x(), rect.y(), rect.width(), self.header_height(theme))
     }
 
-    /// Prostokąt stopki (dolna część).
+/// Footer rectangle (bottom part).
     pub fn footer_rect(&self, rect: Rect, theme: &Theme) -> Rect {
         let h = self.footer_height(theme);
         Rect::from_xywh(rect.x(), rect.bottom() - h, rect.width(), h)
     }
 
-    /// Obszar treści kroku (między nagłówkiem i stopką).
+/// Step content area (between the header and footer).
     pub fn content_rect(&self, rect: Rect, theme: &Theme) -> Rect {
         let top = self.header_height(theme);
         let bottom = self.footer_height(theme);
@@ -97,7 +99,7 @@ impl Assistant {
         )
     }
 
-    /// Prostokąty kropek postępu (wyśrodkowane w nagłówku).
+/// Progress dot rectangles (centered in the header).
     pub fn indicator_rects(&self, rect: Rect, theme: &Theme) -> Vec<Rect> {
         let w = self.header_rect(rect, theme);
         let d = 8.0;
@@ -117,11 +119,11 @@ impl Assistant {
             .collect()
     }
 
-    /// Prostokąty `[anuluj, dalej/zakończ]` w stopce (wg szerokości przycisków).
+/// `[cancel, next/finish]` rectangles in the footer (according to button widths).
     pub fn buttons(
         &self,
         rect: Rect,
-        text: &TextEngine,
+        text: &dyn TextLayout,
         theme: &Theme,
         cancel_label: &str,
         next_label: &str,
@@ -142,7 +144,7 @@ impl Assistant {
         [cancel, next]
     }
 
-    /// Rysuje chrome kreatora i przyciski stopki.
+/// Draws the wizard chrome and footer buttons.
     pub fn paint(&self, ctx: &mut PaintCtx, rect: Rect, cancel_label: &str, next_label: &str) {
         let theme = *ctx.theme;
         let header = self.header_rect(rect, &theme);

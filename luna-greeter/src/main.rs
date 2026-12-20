@@ -6,10 +6,12 @@
 //! Podgląd na zwykłym pulpicie (bez przejmowania ekranu, bez logowania):
 //! `luna-greeter --preview`
 
+use std::cell::RefCell;
 use std::error::Error;
+use std::rc::Rc;
 
 use libluna_core::ThemeSettings;
-use libluna_i18n::set_locale;
+use libluna_i18n::LunaI18n;
 use libluna_platform::{run, AppConfig, Frame, LayerConfig};
 use luna_greeter::app::GreeterApp;
 use luna_greeter::{greetd, sessions, users};
@@ -41,12 +43,12 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
     }
 
-    set_locale(libluna_i18n::preferred_locale());
-    libluna_i18n::load_catalogs_from_dirs();
+    let i18n = Rc::new(RefCell::new(luna_greeter::i18n::from_config()));
 
     if list {
         println!("Sesje:");
-        for session in sessions::system_sessions() {
+        let language = i18n.borrow().language_code().to_owned();
+        for session in sessions::system_sessions_for(&language) {
             println!(
                 "  {:<24} {:<7} {}",
                 session.name,
@@ -89,7 +91,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         .unwrap_or(false);
 
     let socket = greetd::socket_path();
-    let mut app = GreeterApp::new(socket, preview);
+    let title = i18n.borrow().tr("Luna Greeter").to_owned();
+    let poll_i18n = Rc::clone(&i18n);
+    let mut app = GreeterApp::new_with_i18n(socket, preview, i18n);
 
     // Motyw i akcent ekranu logowania pochodzą z `/etc/luna/greeter.conf`
     // (Ustawienia → Ekran logowania). Reszta wyglądu — z ustawień greetera.
@@ -99,7 +103,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         theme_settings.set_accent(accent);
     }
 
-    let mut config = AppConfig::new("Luna Greeter")
+    let mut config = AppConfig::new(title)
+        .poll(move || poll_i18n.borrow_mut().poll_config())
         .app_id("eu.luna.Greeter")
         .settings(theme_settings)
         .system_dark(system_dark)

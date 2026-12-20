@@ -1,9 +1,11 @@
 //! Stan kalkulatora i pętla aplikacji.
 
+use std::cell::RefCell;
 use std::error::Error;
+use std::rc::Rc;
 
 use libluna_core::{Point, Rect, ThemeSettings};
-use libluna_i18n::{load_catalogs_from_dirs, preferred_locale, set_locale, tr};
+use libluna_i18n::LunaI18n;
 use libluna_platform::{run as run_app, AppConfig, Frame};
 use libluna_widgets::{AlertDialog, BottomSheet, Menu, MenuEntry, ScrollView, WindowControl};
 
@@ -237,6 +239,7 @@ pub struct MenuState {
 
 /// Stan aplikacji.
 pub struct App {
+    i18n: Rc<RefCell<LunaI18n>>,
     pub mode: Mode,
     pub prefs: Prefs,
     /// Czy zapisywać preferencje (w testach wyłączone).
@@ -274,7 +277,13 @@ impl Default for App {
 
 impl App {
     pub fn new() -> Self {
+        Self::with_i18n(Rc::new(RefCell::new(LunaI18n::new("en"))))
+    }
+
+    pub fn with_i18n(i18n: Rc<RefCell<LunaI18n>>) -> Self {
+        let history_title = i18n.borrow().tr("History").to_owned();
         Self {
+            i18n,
             mode: Mode::Standard,
             prefs: Prefs::default(),
             persist_prefs: false,
@@ -285,7 +294,7 @@ impl App {
             history_sheet: {
                 let mut sheet = BottomSheet::new();
                 sheet.set_height(300.0);
-                sheet.set_title(Some(tr("History")));
+                sheet.set_title(Some(history_title));
                 sheet
             },
             history_scroll: ScrollView::new(),
@@ -308,11 +317,25 @@ impl App {
     }
 
     pub fn with_prefs(prefs: Prefs) -> Self {
-        let mut app = Self::new();
+        Self::with_prefs_and_i18n(prefs, Rc::new(RefCell::new(LunaI18n::new("en"))))
+    }
+
+    pub fn with_prefs_and_i18n(prefs: Prefs, i18n: Rc<RefCell<LunaI18n>>) -> Self {
+        let mut app = Self::with_i18n(i18n);
         app.prefs = prefs;
         app.angle = prefs.angle;
         app.mode = prefs.start_mode;
         app
+    }
+
+    /// Translates a key using this application's own i18n instance.
+    pub fn tr(&self, key: &str) -> String {
+        self.i18n.borrow().tr(key).to_owned()
+    }
+
+    /// Translates a key with `{arguments}` using this application's own i18n instance.
+    pub fn tr_args(&self, key: &str, args: &[(&str, &str)]) -> String {
+        self.i18n.borrow().tr_args(key, args)
     }
 
     /// Szerokość okna dobrana do zawartości trybu.
@@ -324,7 +347,7 @@ impl App {
     }
 
     pub fn window_title(&self) -> String {
-        tr("Calculator")
+        self.tr("Calculator")
     }
 
     /// Zapisuje preferencje tylko wtedy, gdy aplikacja działa normalnie.
@@ -348,10 +371,10 @@ impl App {
     /// Otwiera menu główne pod podanym przyciskiem.
     pub fn open_menu(&mut self, anchor: Rect) {
         let entries = vec![
-            MenuEntry::action(tr("History")).shortcut("Ctrl+H"),
-            MenuEntry::action(tr("Settings")).shortcut("Ctrl+,"),
+            MenuEntry::action(self.tr("History")).shortcut("Ctrl+H"),
+            MenuEntry::action(self.tr("Settings")).shortcut("Ctrl+,"),
             MenuEntry::separator(),
-            MenuEntry::action(tr("About Calculator")).shortcut("F1"),
+            MenuEntry::action(self.tr("About Calculator")).shortcut("F1"),
         ];
         self.menu = Some(MenuState {
             menu: Menu::new(entries),
@@ -381,7 +404,8 @@ impl App {
 
     pub fn open_history(&mut self) {
         self.menu = None;
-        self.history_sheet.set_title(Some(tr("History")));
+        let title = self.tr("History");
+        self.history_sheet.set_title(Some(title));
         self.history_sheet.set_open(true);
     }
 
@@ -419,14 +443,12 @@ impl App {
         let body = format!(
             "Luna Calculator {}\n{}\n\n{}\n\n© 2026 Luna Project · GPL-3.0-or-later",
             env!("CARGO_PKG_VERSION"),
-            tr("Standard and scientific calculator for the Luna desktop."),
-            tr("All calculations run locally. No history is saved and no network requests are made."),
+            self.tr("Standard and scientific calculator for the Luna desktop."),
+            self.tr("All calculations run locally. No history is saved and no network requests are made."),
         );
-        self.about = Some(
-            AlertDialog::new(tr("About Calculator"), body)
-                .width(480.0)
-                .button(tr("Done")),
-        );
+        let title = self.tr("About Calculator");
+        let done = self.tr("Done");
+        self.about = Some(AlertDialog::new(title, body).width(480.0).button(done));
     }
 
     /// Podgląd wyniku podczas pisania (bez zatwierdzania `=`).
@@ -693,10 +715,11 @@ fn needs_multiplication(expression: &str, text: &str) -> bool {
 
 /// Uruchamia aplikację.
 pub fn run() -> Result<(), Box<dyn Error>> {
-    set_locale(preferred_locale());
-    load_catalogs_from_dirs();
+    let i18n = Rc::new(RefCell::new(LunaI18n::from_config()));
+    let title = i18n.borrow().tr("Calculator").to_owned();
+    let poll_i18n = Rc::clone(&i18n);
 
-    let mut app = App::with_prefs(Prefs::load());
+    let mut app = App::with_prefs_and_i18n(Prefs::load(), i18n);
     app.persist_prefs = true;
     app.history = History::load();
     if std::env::args().any(|arg| arg == "--scientific") {
@@ -706,7 +729,8 @@ pub fn run() -> Result<(), Box<dyn Error>> {
     let settings = ThemeSettings::load();
     let system_dark = libluna_core::appearance::system_dark();
     let (width, height) = app.preferred_size();
-    let config = AppConfig::new(tr("Calculator"))
+    let config = AppConfig::new(title)
+        .poll(move || poll_i18n.borrow_mut().poll_config())
         .app_id("eu.luna.Calculator")
         .initial_size(width, height)
         .settings(settings)

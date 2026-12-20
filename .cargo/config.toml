@@ -1,0 +1,7 @@
+# Wspólny katalog artefaktów dla wszystkich workspace'ów Luny.
+# Dzięki temu `cargo build`/`cargo test` uruchomione bezpośrednio w dowolnym
+# podkatalogu (selene/, luna/, apps/*) trafia do jednego `target/` w katalogu
+# głównym repozytorium, zamiast tworzyć osobny `target/` w każdym pakiecie.
+# Można nadal nadpisać zmienną środowiskową CARGO_TARGET_DIR.
+[build]
+target-dir = "target"

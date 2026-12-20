@@ -1,15 +1,17 @@
 //! Renderuje Luna Welcome do PNG — podgląd bez kompozytora Wayland.
 //!
 //! Użycie:
-//!   `cargo run --bin welcome-render -- [--dark] [--lang CODE] [--live|--installed] [--focus N] [wyjście.png]`
+//!   `cargo run --bin welcome-render -- [--dark] [--lang CODE] [--live|--installed] [--page home|steps|updates|apps|customize|help|about] [--scale 100|125|150] [--focus N] [wyjście.png]`
 
+use std::cell::RefCell;
 use std::error::Error;
+use std::rc::Rc;
 
-use libluna_core::{Accent, Size, ThemePreference};
-use libluna_i18n::{set_locale, Locale};
+use libluna_core::{Accent, AccessibilitySettings, Size, ThemePreference};
+use libluna_i18n::LunaI18n;
 use libluna_render::{Scene, SoftwareRenderer, TextEngine};
 use luna_welcome::live::LiveEnvironment;
-use luna_welcome::{news, ui, App};
+use luna_welcome::{news, ui, App, Page};
 
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -18,7 +20,9 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut live: Option<bool> = None;
     let mut out: Option<String> = None;
     let mut focus: Option<usize> = None;
-    let mut size = (980_u32, 760_u32);
+    let mut page = Page::Home;
+    let mut size = (1280_u32, 820_u32);
+    let mut text_scale: u8 = 100;
 
     let mut index = 0;
     while index < args.len() {
@@ -51,6 +55,28 @@ fn main() -> Result<(), Box<dyn Error>> {
                 }
                 index += 2;
             }
+            "--page" => {
+                if let Some(value) = args.get(index + 1) {
+                    page = match value.as_str() {
+                        "steps" | "first-steps" => Page::FirstSteps,
+                        "updates" => Page::Updates,
+                        "apps" | "capabilities" => Page::Apps,
+                        "customize" => Page::Customize,
+                        "help" | "docs" => Page::Help,
+                        "about" => Page::About,
+                        _ => Page::Home,
+                    };
+                }
+                index += 2;
+            }
+            "--scale" => {
+                if let Some(value) = args.get(index + 1) {
+                    if let Ok(percent) = value.parse::<u8>() {
+                        text_scale = percent;
+                    }
+                }
+                index += 2;
+            }
             "--focus" => {
                 if let Some(value) = args.get(index + 1) {
                     focus = value.parse().ok();
@@ -72,19 +98,22 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
     });
 
-    set_locale(Locale::new(&lang));
-    libluna_i18n::load_catalogs_from_dirs();
+    let i18n = Rc::new(RefCell::new(luna_welcome::i18n::new(lang.as_str())));
 
     let detected = LiveEnvironment::detect();
     let live = live.unwrap_or(detected.live);
     let environment = LiveEnvironment { live, ..detected };
-    let notes = news::load();
+    let notes = news::load(i18n.borrow().language_code());
     let version = news::system_version(&notes);
-    let mut app = App::with_environment(environment, notes, version);
+    let mut app = App::with_environment_and_i18n(environment, notes, version, i18n);
+    app.page = page;
     if let Some(index) = focus {
-        // Kolejność Tab: akcje ekranu, na końcu checkbox w stopce.
-        let actions = 3 + usize::from(app.live.live);
-        app.focus.set_count(actions + 1);
+        let theme_probe = ThemePreference::Dark.resolve(false, Accent::Blue);
+        let text_probe = TextEngine::system();
+        let actions = ui::layout(&app, Size::new(1280.0, 820.0), &theme_probe, &text_probe)
+            .actions
+            .len();
+        app.focus.set_count(actions);
         app.focus.focus(index);
     }
 
@@ -93,7 +122,13 @@ fn main() -> Result<(), Box<dyn Error>> {
     } else {
         ThemePreference::Light
     };
-    let theme = preference.resolve(false, Accent::Blue);
+    let theme =
+        preference
+            .resolve(false, Accent::Blue)
+            .with_accessibility(&AccessibilitySettings {
+                text_scale,
+                ..AccessibilitySettings::default()
+            });
     let (width, height) = size;
     let size = Size::new(width as f64, height as f64);
     let text = TextEngine::system();

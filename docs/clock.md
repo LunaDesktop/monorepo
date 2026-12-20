@@ -13,11 +13,21 @@ GTK, nie uruchamia usług w tle i nie wysyła żadnych danych.
 | Obszar | Możliwości |
 |---|---|
 | **Zegar** | duży zegar lokalny (12/24 h, sekundy), data, skrót strefy (`CET`, `UTC+02:00`), najbliższe wydarzenie dnia oraz **kilka zegarów światowych** z dodawaniem/usuwaniem stref IANA |
-| **Minutnik** | dowolny czas (godziny/minuty/sekundy), szybkie nastawy 1–60 min, start/pauza/reset, pasek postępu i powiadomienie o końcu |
+| **Minutnik** | dowolny czas (godziny/minuty/sekundy), szybkie nastawy 1–60 min, start/pauza/reset, pasek postępu, powiadomienie i dźwięk o końcu (przełącznik „Dźwięk minutnika”, domyślnie włączony) |
 | **Stoper** | start/pauza, okrążenia z czasem łącznym i różnicą, reset; odświeżanie co 20 ms |
-| **Kalendarz** | miesiąc z kropkami wydarzeń i świąt, wybór dnia, dodawanie/edycja/usuwanie własnych wydarzeń, wydarzenia całodniowe i minutowe, import/eksport `.ics` |
-| **Ustawienia** | automatyczny motyw o wybranych godzinach, kraj i święta, format zegara, eksport/import kalendarza, informacje o prywatności |
+| **Kalendarz** | miesiąc z kropkami wydarzeń i świąt, wybór dnia, dodawanie/edycja/usuwanie własnych wydarzeń, wydarzenia całodniowe i minutowe, import/eksport `.ics`, prywatne subskrypcje `.ics` (tylko odczyt) |
+| **Ustawienia** | automatyczny motyw o wybranych godzinach, kraj i święta, format zegara, subskrypcje kalendarza, eksport/import kalendarza, informacje o prywatności |
 | **Widget pod paskiem** | po zamknięciu aplikacji działający minutnik/stoper pokazuje się jako kompaktowa karta pod panelem; kliknięcie wraca do właściwej strony `luna-clock` |
+
+## Interfejs
+
+Okno korzysta ze standardowych widgetów libLuny: `HeaderBar` z `ViewSwitcher`, `Card`, `PreferencesGroup`/`Row` (przewijane ustawienia), `Dialog` (formularz wydarzenia, wybór strefy/kraju, import `.ics`), `Toast`, `MenuButton` oraz menu „☰” z pozycjami **Ustawienia**, **Skróty klawiszowe** i **O aplikacji**. Opcje formatu daty otwierają standardowe menu rozwijane libLuny (`Menu`/popover) z zaznaczoną bieżącą wartością.
+
+![Otwarte menu główne](images/clock-menu.png)
+
+![Menu rozwijane w ustawieniach](images/clock-settings-menu.png)
+
+Skróty klawiszowe: `1`–`5` (przełączanie stron), `Tab` (następna strona), `Space` (start/pauza minutnika i stopera, `Dziś` w kalendarzu), `T` (dziś), `N` (nowe wydarzenie), strzałki `←`/`→` (poprzedni/następny miesiąc), `Ctrl+,` (ustawienia), `?` (skróty), `F1` (o aplikacji), `Ctrl+Q` (zamknięcie).
 
 ## Prywatność
 
@@ -26,8 +36,16 @@ GTK, nie uruchamia usług w tle i nie wysyła żadnych danych.
   `~/.local/share/luna/clock/events.tsv`), w prostym, czytelnym formacie
   i z prawami `0600` (dostęp tylko dla właściciela).
 - Święta publiczne są **wyliczane w pamięci** z wbudowanych reguł (daty stałe,
-  Wielkanoc i święta ruchome). Aplikacja nie wykonuje żadnych zapytań sieciowych
-  i nie zna konta użytkownika.
+  Wielkanoc i święta ruchome). Aplikacja nie zna konta użytkownika i poza jawnym
+  pobraniem subskrypcji nie wykonuje żadnych zapytań sieciowych.
+- **Subskrypcje `.ics`** (Google Calendar, Outlook, iCloud, Nextcloud…) są
+  **tylko do odczytu** i nie wymagają OAuth ani logowania. Adres subskrypcji jest
+  traktowany jak sekret: leży w `subscriptions.tsv` z prawami `0600`, a w
+  interfejsie widać tylko nazwę hosta. Dozwolony jest wyłącznie HTTPS z limitem
+  rozmiaru i czasu; pobieranie odbywa się **tylko po kliknięciu odświeżania**
+  (brak odświeżania w tle). Błędy nie zawierają adresu, a lokalne wydarzenia
+  nigdy nie są nigdzie wysyłane. Pobrane wpisy mają ikonę globusa i nie można
+  ich edytować ani usuwać z poziomu subskrypcji.
 - Import `.ics` czyta wskazany plik lokalny. Eksport zapisuje
   `calendar.ics` w katalogu danych — bez chmury i bez telemetrii.
 - Kraj jest wykrywany z locale/strefy czasowej albo wybierany ręcznie; wybór

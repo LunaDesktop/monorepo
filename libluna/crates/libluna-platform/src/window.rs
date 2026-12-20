@@ -1,16 +1,18 @@
-//! Pojedyncze okno Wayland (`xdg-shell`) z buforem `wl_shm`, wejściem i pętlą zdarzeń.
+//! A single Wayland window (`xdg-shell`) with a `wl_shm` buffer, input and an event loop.
 //!
-//! Kontrakt: [`run`] otwiera okno i woła domknięcie rysujące. Domknięcie otrzymuje
-//! [`Frame`], który daje dostęp do sceny, motywu, silnika tekstu oraz **zdarzeń wejścia**
-//! od ostatniej klatki. Motywem steruje się z poziomu domknięcia przez
-//! [`Frame::set_preference`] i [`Frame::set_accent`] (zmiana jest natychmiast odzwierciedlona
-//! i zapisana).
+//! Contract: [`run`] opens a window and calls the drawing closure. The closure receives
+//! [`Frame`], which provides access to the scene, theme, text engine and **input events**
+//! from the last frame. The theme is controlled from the closure via
+//! [`Frame::set_preference`] and [`Frame::set_accent`] (the change is immediately reflected
+//! and saved).
 //!
-//! Dekoracje są po stronie klienta (CSD) — rysujemy własny HeaderBar.
+//! Decorations are client-side (CSD) — we draw our own HeaderBar.
 
 use std::cell::RefCell;
 use std::error::Error;
+use std::fmt;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc, Mutex,
@@ -23,7 +25,7 @@ use libluna_core::{
 };
 use libluna_render::{
     diff_bounds, diff_bounds_in, gpu::GpuRenderer, DamageRect, Renderer, Scene, SoftwareRenderer,
-    TextEngine,
+    TextLayout,
 };
 
 use smithay_client_toolkit::reexports::calloop::{EventLoop, LoopHandle};
@@ -96,35 +98,41 @@ use wayland_client::{
     Connection, Dispatch, Proxy, QueueHandle,
 };
 
-/// Minimalny odstęp między klatkami wywołanymi **wyłącznie** ruchem kursora.
-/// Bez tego każdy ruch myszy (setki zdarzeń/s) wysyłałby cały bufor 1920×680.
+/// Minimum interval between frames triggered **only** by cursor movement.
+/// Without this, every mouse movement (hundreds of events/s) would send the entire 1920×680 buffer.
 const MOTION_FRAME: Duration = Duration::from_millis(12);
 
-/// Maksymalne tempo prezentacji powłoki (~60 Hz). Bez tego pętla potrafiła wysłać
-/// kilkaset buforów na sekundę: każde wybudzenie przez `wl_buffer.release` kończyło się
-/// kolejnym `commit`, a kompozytor dopiero co zwolnił bufor. Powłoka paliła CPU, a obraz
-/// i tak nie był szybszy niż odświeżanie monitora.
+/// Maximum presentation rate of the shell (~60 Hz). Without this, the loop could send
+/// several hundred buffers per second: every wake-up from `wl_buffer.release` ended with
+/// another `commit` while the compositor had just released the buffer. The shell burned CPU, yet the image
+/// was no faster than the monitor refresh anyway.
 const FRAME_INTERVAL: Duration = Duration::from_millis(16);
 
-/// Domknięcie rysujące jedną klatkę (łącznie z obsługą zdarzeń).
+/// How often the loop checks configuration files (`theme.conf`, `window.conf`, `icons.conf`,
+/// `font.conf`, `system-dark`) and the environment for changes made by other processes.
+/// Every wake-up used to hit the filesystem several times (also during 60 Hz animations),
+/// even though these settings change rarely.
+const APPEARANCE_POLL: Duration = Duration::from_millis(250);
+
+/// Closure that draws a single frame (including event handling).
 type RenderFn = dyn for<'a> FnMut(&mut Frame<'a>);
 
-/// Uchwyt do wybudzania pętli zdarzeń z innego wątku.
+/// Handle for waking the event loop from another thread.
 ///
-/// Używany np. przez powłokę po odebraniu powiadomienia D-Bus: [`WakeHandle::wake`]
-/// sprawia, że okno zostanie przerysowane, mimo że nie było żadnego zdarzenia wejścia.
+/// Used e.g. by the shell after receiving a D-Bus notification: [`WakeHandle::wake`]
+/// causes the window to be redrawn even though there was no input event.
 #[derive(Clone)]
 pub struct WakeHandle {
     ping: calloop::ping::Ping,
 }
 
 impl WakeHandle {
-    /// Budzi pętlę zdarzeń (bezpieczne z dowolnego wątku).
+    /// Wakes the event loop (safe from any thread).
     pub fn wake(&self) {
         self.ping.ping();
     }
 
-    /// Uchwyt bez podłączonej pętli — dla testów i trybów headless.
+    /// A handle with no loop attached — for tests and headless modes.
     #[doc(hidden)]
     pub fn detached() -> Self {
         let (ping, _source) = calloop::ping::make_ping().expect("calloop ping");
@@ -132,38 +140,58 @@ impl WakeHandle {
     }
 }
 
-/// Konfiguracja okna.
-#[derive(Debug, Clone)]
+/// Window configuration.
+#[derive(Clone)]
 pub struct AppConfig {
     pub title: String,
     pub app_id: String,
     pub initial_size: (u32, u32),
     pub settings: ThemeSettings,
-    /// Czy system zgłasza tryb ciemny (dla preferencji `System`).
+    /// Whether the system reports dark mode (for the `System` preference).
     pub system_dark: bool,
-    /// Gdy ustawione — zamiast okna `xdg-shell` tworzymy powierzchnię `wlr-layer-shell`
-    /// (panel/dock/tło). To tryb używany przez powłokę Luna.
+    /// When set — instead of an `xdg-shell` window we create a `wlr-layer-shell` surface
+    /// (panel/dock/background). This is the mode used by the Luna shell.
     pub layer: Option<LayerConfig>,
-    /// Przezroczyste tło powierzchni (dla paneli/OSD warstwowych).
+    /// Transparent surface background (for layered panels/OSD).
     pub transparent: bool,
-    /// Czy `Escape` ma zamykać aplikację. Domyślnie **nie** — aplikacja,
-    /// która naprawdę chce takiego skrótu, musi go jawnie włączyć.
+    /// Whether `Escape` should close the application. Defaults to **no** — an application
+    /// that really wants such a shortcut must explicitly enable it.
     ///
-    /// Dzięki temu Esc może służyć do zamykania menu, anulowania operacji
-    /// albo po prostu trafić do pola tekstowego/terminala, zamiast kończyć proces.
+    /// This lets Esc close menus, cancel operations,
+    /// or simply reach a text field/terminal instead of terminating the process.
     pub escape_to_exit: bool,
-    /// Czy tekst ma być rysowany fontem o stałej szerokości (terminal, edytor kodu).
+    /// Whether text should be drawn with a monospace font (terminal, code editor).
     pub monospace: bool,
-    /// Włącza `Event::ClipboardChanged` przy każdej zmianie selekcji w `wl_data_device`.
+    /// Enables `Event::ClipboardChanged` on every selection change in `wl_data_device`.
     pub watch_clipboard: bool,
+    /// Cheap application poll called on every event-loop wake; `true` requests a redraw.
+    on_poll: Option<Rc<dyn Fn() -> bool>>,
 }
 
-/// Region wejścia powierzchni.
+impl fmt::Debug for AppConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AppConfig")
+            .field("title", &self.title)
+            .field("app_id", &self.app_id)
+            .field("initial_size", &self.initial_size)
+            .field("settings", &self.settings)
+            .field("system_dark", &self.system_dark)
+            .field("layer", &self.layer)
+            .field("transparent", &self.transparent)
+            .field("escape_to_exit", &self.escape_to_exit)
+            .field("monospace", &self.monospace)
+            .field("watch_clipboard", &self.watch_clipboard)
+            .field("on_poll", &self.on_poll.is_some())
+            .finish()
+    }
+}
+
+/// Surface input region.
 ///
-/// `Auto` pozwala kompozytorowi wyliczyć region z kanału alfa (panele) — kliknięcia
-/// w przezroczyste części przechodzą do okien pod spodem. `Rects` ustawia jawny region;
-/// powłoka używa go, by przy otwartym popupie przechwycić **wszystkie** kliknięcia
-/// i zamknąć popup także po kliknięciu poza jego obrysem.
+/// `Auto` lets the compositor derive the region from the alpha channel (panels) — clicks
+/// in transparent areas pass through to windows underneath. `Rects` sets an explicit region;
+/// the shell uses it to capture **all** clicks while a popup is open
+/// and close the popup even when clicking outside its bounds.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub enum InputRegion {
     #[default]
@@ -171,32 +199,32 @@ pub enum InputRegion {
     Rects(Vec<Rect>),
 }
 
-/// Konfiguracja powierzchni warstwowej (`wlr-layer-shell`).
+/// Layer surface configuration (`wlr-layer-shell`).
 #[derive(Debug, Clone)]
 pub struct LayerConfig {
-    /// Przestrzeń nazw (np. „luna-panel”).
+    /// Namespace (e.g. "luna-panel").
     pub namespace: String,
-    /// Warstwa rysowania.
+    /// Drawing layer.
     pub layer: Layer,
-    /// Kotwice krawędzi (np. `TOP|LEFT|RIGHT` = pasek na całą szerokość).
+    /// Edge anchors (e.g. `TOP|LEFT|RIGHT` = full-width bar).
     pub anchor: Anchor,
-    /// Rozmiar (0 = wybierze kompozytor/klient).
+    /// Size (0 = chosen by the compositor/client).
     pub size: (u32, u32),
-    /// Marginesy: góra, prawa, dół, lewa.
+    /// Margins: top, right, bottom, left.
     pub margin: (i32, i32, i32, i32),
-    /// Strefa wyłączna (zarezerwowane miejsce; 0 = brak).
+    /// Exclusive zone (reserved space; 0 = none).
     pub exclusive_zone: i32,
-    /// Czy panel przyjmuje fokus klawiatury na żądanie.
+    /// Whether the panel accepts keyboard focus on request.
     pub keyboard: bool,
-    /// Czy powierzchnia przejmuje klawiaturę **wyłącznie** (ekran blokady).
+    /// Whether the surface takes keyboard input **exclusively** (lock screen).
     ///
-    /// `true` ustawia `KeyboardInteractivity::Exclusive` i pozwala kompozytorowi
-    /// nadać fokus od razu po zmapowaniu, bez kliknięcia.
+    /// `true` sets `KeyboardInteractivity::Exclusive` and lets the compositor
+    /// grant focus immediately after mapping, without a click.
     pub keyboard_exclusive: bool,
 }
 
 impl LayerConfig {
-    /// Pasek na górnej krawędzi, na całą szerokość, o zadanej grubości.
+    /// A bar on the top edge, full width, with the given thickness.
     pub fn top_panel(namespace: impl Into<String>, thickness: u32, exclusive: bool) -> Self {
         Self {
             namespace: namespace.into(),
@@ -210,7 +238,7 @@ impl LayerConfig {
         }
     }
 
-    /// Panel nakładkowy (OSD/notyfikacje) na środku, bez strefy wyłącznej.
+    /// Overlay panel (OSD/notifications) in the center, without an exclusive zone.
     pub fn overlay(namespace: impl Into<String>, width: u32, height: u32) -> Self {
         Self {
             namespace: namespace.into(),
@@ -224,9 +252,9 @@ impl LayerConfig {
         }
     }
 
-    /// Powierzchnia „chrome”: pasek o grubości `bar` plus przezroczysty obszar pod nim
-    /// (na OSD i powiadomienia). Strefa wyłączna obejmuje tylko pasek.
-    /// Gdy `total == 0`, powierzchnia rozciąga się na cały monitor (`Anchor::BOTTOM`).
+    /// "Chrome" surface: a bar of thickness `bar` plus a transparent area below it
+    /// (for OSD and notifications). The exclusive zone covers only the bar.
+    /// When `total == 0`, the surface extends across the entire monitor (`Anchor::BOTTOM`).
     pub fn top_chrome(namespace: impl Into<String>, bar: u32, total: u32) -> Self {
         let anchor = if total == 0 {
             Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT
@@ -245,7 +273,7 @@ impl LayerConfig {
         }
     }
 
-    /// Powierzchnia „chrome” przy dolnej krawędzi (pasek + obszar nad nim).
+    /// "Chrome" surface at the bottom edge (bar + area above it).
     pub fn bottom_chrome(namespace: impl Into<String>, bar: u32, total: u32) -> Self {
         let anchor = if total == 0 {
             Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT
@@ -264,7 +292,7 @@ impl LayerConfig {
         }
     }
 
-    /// Powierzchnia „chrome” przy lewej krawędzi (pionowy pasek + obszar po prawej).
+    /// "Chrome" surface at the left edge (vertical bar + area to the right).
     pub fn left_chrome(namespace: impl Into<String>, bar: u32, total: u32) -> Self {
         let anchor = if total == 0 {
             Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT
@@ -283,7 +311,7 @@ impl LayerConfig {
         }
     }
 
-    /// Powierzchnia „chrome” przy prawej krawędzi (pionowy pasek + obszar po lewej).
+    /// "Chrome" surface at the right edge (vertical bar + area to the left).
     pub fn right_chrome(namespace: impl Into<String>, bar: u32, total: u32) -> Self {
         let anchor = if total == 0 {
             Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT
@@ -302,12 +330,12 @@ impl LayerConfig {
         }
     }
 
-    /// Tło pulpitu: pełnoekranowa powierzchnia **pod oknami**, bez rezerwacji
-    /// miejsca i bez fokusu klawiatury.
+    /// Desktop background: a full-screen surface **below windows**, with no reserved
+    /// space and no keyboard focus.
     ///
-    /// Klient rysuje tylko ikony (resztę zostawia przezroczystą), więc tapeta
-    /// kompozytora pozostaje widoczna. `size = (0, 0)` oznacza „rozciągnij na
-    /// całe wyjście” — rozmiar przychodzi w `configure`.
+    /// The client draws only icons (leaving the rest transparent), so the compositor's
+    /// wallpaper remains visible. `size = (0, 0)` means "stretch across
+    /// the entire output" — the size arrives in `configure`.
     pub fn background(namespace: impl Into<String>) -> Self {
         Self {
             namespace: namespace.into(),
@@ -321,8 +349,8 @@ impl LayerConfig {
         }
     }
 
-    /// Pełnoekranowa powierzchnia blokady (overlay, wszystkie krawędzie,
-    /// klawiatura wyłączna). Kompozytor nadaje jej fokus od razu po zmapowaniu.
+    /// Full-screen lock surface (overlay, all edges,
+    /// exclusive keyboard). The compositor grants it focus immediately after mapping.
     pub fn lock_screen(namespace: impl Into<String>) -> Self {
         Self {
             namespace: namespace.into(),
@@ -350,16 +378,17 @@ impl AppConfig {
             escape_to_exit: false,
             monospace: false,
             watch_clipboard: false,
+            on_poll: None,
         }
     }
 
-    /// Tworzy powierzchnię warstwową zamiast zwykłego okna.
+    /// Creates a layer surface instead of a regular window.
     pub fn layer(mut self, layer: LayerConfig) -> Self {
         self.layer = Some(layer);
         self
     }
 
-    /// Przezroczyste tło (panel/OSD warstwowy).
+    /// Transparent background (layered panel/OSD).
     pub fn transparent(mut self, transparent: bool) -> Self {
         self.transparent = transparent;
         self
@@ -385,182 +414,195 @@ impl AppConfig {
         self
     }
 
-    /// Włącza/wyłącza zamykanie aplikacji klawiszem `Escape`.
+    /// Enables/disables closing the application with the `Escape` key.
     ///
-    /// Domyślnie wyłączone. Włączaj tylko w narzędziach, w których Esc
-    /// naprawdę ma zakończyć program.
+    /// Disabled by default. Enable only in tools where Esc
+    /// is really supposed to terminate the program.
     pub fn escape_to_exit(mut self, enabled: bool) -> Self {
         self.escape_to_exit = enabled;
         self
     }
 
-    /// Włącza font o stałej szerokości (terminal, edytor kodu).
+    /// Enables a monospace font (terminal, code editor).
     pub fn monospace(mut self, enabled: bool) -> Self {
         self.monospace = enabled;
         self
     }
 
-    /// Włącza powiadomienia o zmianie schowka (`Event::ClipboardChanged`).
+    /// Enables clipboard change notifications (`Event::ClipboardChanged`).
     pub fn watch_clipboard(mut self, watch: bool) -> Self {
         self.watch_clipboard = watch;
         self
     }
+
+    /// Registers a cheap poll callback called whenever the event loop wakes.
+    ///
+    /// Returning `true` requests a redraw. This keeps app-owned external state
+    /// (for example translations reloaded from the application's own config)
+    /// reactive without coupling the platform to a particular policy crate.
+    pub fn poll<F>(mut self, callback: F) -> Self
+    where
+        F: Fn() -> bool + 'static,
+    {
+        self.on_poll = Some(Rc::new(callback));
+        self
+    }
 }
 
-/// Akcje okna zgłaszane przez aplikację (przez [`Frame::close`] itd.).
+/// Window actions reported by the application (via [`Frame::close`] etc.).
 #[derive(Debug, Clone, Default)]
 pub struct WindowActions {
     pub close: bool,
     pub minimize: bool,
     pub toggle_maximize: bool,
-    /// Żądanie rozpoczęcia przeciągania okna (klient przesuwa je przez kompozytor).
+    /// Request to start dragging the window (the client moves it via the compositor).
     pub move_requested: bool,
-    /// Żądanie zmiany rozmiaru; bitmaska: 1 = góra, 2 = dół, 4 = lewo, 8 = prawo.
+    /// Resize request; bitmask: 1 = top, 2 = bottom, 4 = left, 8 = right.
     pub resize_requested: Option<u8>,
-    /// Tekst do umieszczenia w systemowym schowku (`wl_data_device`).
+    /// Text to place in the system clipboard (`wl_data_device`).
     pub clipboard: Option<String>,
-    /// Pliki do przeciągnięcia poza aplikację (Wayland DnD, `text/uri-list`).
+    /// Files to drag outside the application (Wayland DnD, `text/uri-list`).
     pub drag: Option<Vec<PathBuf>>,
-    /// Prośba o odczyt schowka; wynik przyjdzie jako [`Event::Paste`].
+    /// Request to read the clipboard; the result arrives as [`Event::Paste`].
     pub paste_requested: bool,
-    /// Tekst do selekcji pierwotnej (`zwp_primary_selection_v1`, middle-click).
+    /// Text for the primary selection (`zwp_primary_selection_v1`, middle-click).
     pub primary: Option<String>,
-    /// Prośba o odczyt selekcji pierwotnej; wynik jako [`Event::Paste`].
+    /// Request to read the primary selection; the result as [`Event::Paste`].
     pub primary_paste: bool,
-    /// Nowy tytuł okna (dla `xdg_toplevel`); używane przy zmianie języka.
+    /// New window title (for `xdg_toplevel`); used when changing language.
     pub title: Option<String>,
 }
 
-/// Kontekst rysowania i obsługi zdarzeń przekazywany do domknięcia aplikacji.
+/// Drawing and event-handling context passed to the application closure.
 ///
-/// Scena jest w pikselach **logicznych**; [`Frame::scale`] mówi, ile pikseli
-/// fizycznych przypada na jednostkę. Zdarzenia z [`Frame::events`] dotyczą okresu
-/// od poprzedniej klatki.
+/// The scene is in **logical** pixels; [`Frame::scale`] tells how many physical
+/// pixels per unit. Events in [`Frame::events`] cover the period
+/// since the previous frame.
 pub struct Frame<'a> {
-    /// Scena w pikselach **logicznych**. Platforma czyści ją przed każdym wywołaniem
-    /// domknięcia (aplikacja rysuje całą klatkę od zera — nie musi wołać `clear`).
+    /// Scene in **logical** pixels. The platform clears it before each call
+    /// to the closure (the application draws the whole frame from scratch — no need to call `clear`).
     pub scene: &'a mut Scene,
-    /// Rozwiązany motyw (jasny/ciemny + akcent) dla bieżącej klatki.
+    /// Resolved theme (light/dark + accent) for the current frame.
     pub theme: Theme,
-    pub text: &'a TextEngine,
+    pub text: &'a dyn TextLayout,
     pub size: Size,
     pub scale: f64,
-    /// Zdarzenia wejścia od poprzedniej klatki.
+    /// Input events since the previous frame.
     pub events: &'a [Event],
-    /// Czas od poprzedniej klatki (sekundy) — dla animacji (`advance(dt, …)`).
+    /// Time since the previous frame (seconds) — for animation (`advance(dt, …)`).
     pub dt: f64,
     settings: &'a mut ThemeSettings,
     actions: &'a mut WindowActions,
     frame_requested: &'a mut bool,
-    /// Termin kolejnej klatki (np. zegar), niezależny od animacji.
+    /// Deadline for the next frame (e.g. clock), independent of animation.
     frame_deadline: &'a mut Option<Instant>,
     motion_redraw: &'a mut bool,
     input_region: &'a RefCell<InputRegion>,
     system_dark: bool,
-    /// Uchwyt do wybudzania pętli z innego wątku (np. po powiadomieniu D-Bus).
+    /// Handle for waking the loop from another thread (e.g. after a D-Bus notification).
     waker: WakeHandle,
 }
 
 impl Frame<'_> {
-    /// Prosi o ponowne rozwiązanie motywu (np. po zmianie ustawień dostępności).
+    /// Requests re-resolving the theme (e.g. after changing accessibility settings).
     pub fn reload_theme(&mut self) {
         self.settings.touch();
     }
 
-    /// Prosi o zmianę tytułu okna. Ma sens tylko dla zwykłych okien
-    /// (`xdg_toplevel`); powierzchnie warstwowe nie mają tytułu w taskbarze.
+    /// Requests changing the window title. Only meaningful for regular windows
+    /// (`xdg_toplevel`); layer surfaces have no title in the taskbar.
     pub fn set_title(&mut self, title: impl Into<String>) {
         self.actions.title = Some(title.into());
     }
 
-    /// Prosi o zamknięcie okna.
+    /// Requests closing the window.
     pub fn close(&mut self) {
         self.actions.close = true;
     }
 
-    /// Prosi o zminimalizowanie okna.
+    /// Requests minimizing the window.
     pub fn minimize(&mut self) {
         self.actions.minimize = true;
     }
 
-    /// Przełącza maksymalizację okna.
+    /// Toggles window maximization.
     pub fn toggle_maximize(&mut self) {
         self.actions.toggle_maximize = true;
     }
 
-    /// Rozpoczyna przeciąganie okna. Wywołaj przy wciśnięciu lewego przycisku na
-    /// własnym pasku tytułu (CSD) — dalszy ruch wykonuje już kompozytor, więc okno
-    /// nie „ucieka” względem kursora i działa też poza jego powierzchnią.
+    /// Starts dragging the window. Call when the left button is pressed on
+    /// your own title bar (CSD) — further movement is handled by the compositor, so the window
+    /// does not "run away" from the cursor and works even outside its surface.
     ///
-    /// Ma sens tylko dla zwykłych okien (`xdg_toplevel`), nie dla powierzchni
-    /// warstwowych.
+    /// Only meaningful for regular windows (`xdg_toplevel`), not for layer
+    /// surfaces.
     pub fn begin_move(&mut self) {
         self.actions.move_requested = true;
     }
 
-    /// Rozpoczyna zmianę rozmiaru okna z podanej krawędzi/rogu.
+    /// Starts resizing the window from the given edge/corner.
     ///
-    /// `edges` to bitmaska: 1 = góra, 2 = dół, 4 = lewo, 8 = prawo (jak w xdg-shell).
+    /// `edges` is a bitmask: 1 = top, 2 = bottom, 4 = left, 8 = right (as in xdg-shell).
     pub fn begin_resize(&mut self, edges: u8) {
         if edges & 0xf != 0 {
             self.actions.resize_requested = Some(edges & 0xf);
         }
     }
 
-    /// Kopiuje tekst do systemowego schowka (`wl_data_device`, `text/plain`).
+    /// Copies text to the system clipboard (`wl_data_device`, `text/plain`).
     ///
-    /// Schowek jest ustawiany po zakończeniu klatki, z serialem ostatniego
-    /// zdarzenia wejścia — dlatego wywołuj to w reakcji na kliknięcie lub klawisz.
+    /// The clipboard is set after the frame finishes, with the serial of the last
+    /// input event — so call this in response to a click or key.
     pub fn copy_to_clipboard(&mut self, text: impl Into<String>) {
         self.actions.clipboard = Some(text.into());
     }
 
-    /// Prosi o odczyt systemowego schowka.
+    /// Requests reading the system clipboard.
     ///
-    /// Odczyt idzie w tle (nie blokuje klatki); wynik wraca jako
-    /// [`Event::Paste`](libluna_core::Event::Paste) w jednej z kolejnych klatek.
+    /// The read runs in the background (does not block the frame); the result returns as
+    /// [`Event::Paste`](libluna_core::Event::Paste) in one of the following frames.
     pub fn paste_from_clipboard(&mut self) {
         self.actions.paste_requested = true;
     }
 
-    /// Ustawia tekst selekcji pierwotnej (X11 PRIMARY, middle-click).
+    /// Sets the primary selection text (X11 PRIMARY, middle-click).
     pub fn copy_to_primary(&mut self, text: impl Into<String>) {
         self.actions.primary = Some(text.into());
     }
 
-    /// Prosi o odczyt selekcji pierwotnej; wynik wraca jako [`Event::Paste`].
+    /// Requests reading the primary selection; the result returns as [`Event::Paste`].
     pub fn paste_from_primary(&mut self) {
         self.actions.primary_paste = true;
     }
 
-    /// Rozpoczyna przeciąganie plików **poza aplikację** (Wayland DnD).
+    /// Starts dragging files **outside the application** (Wayland DnD).
     ///
-    /// Odbiorca (przeglądarka, inny menedżer plików, edytor) dostaje listę
-    /// `text/uri-list` z absolutnymi ścieżkami (`file://…`) oraz `text/plain`
-    /// z samymi ścieżkami. Kompozytor przejmuje wskaźnik do końca przeciągania,
-    /// więc wywołaj to w reakcji na ruch po wciśnięciu przycisku.
+    /// The recipient (browser, another file manager, editor) receives a list
+    /// `text/uri-list` with absolute paths (`file://…`) and `text/plain`
+    /// with just the paths. The compositor grabs the pointer until the drag ends,
+    /// so call this in response to motion after pressing the button.
     ///
-    /// Upuszczenie w innym oknie nie zmienia plików w tej aplikacji — decyzję
-    /// „przenieś czy kopiuj” podejmuje odbiorca (oferujemy `copy` i `move`).
+    /// Dropping in another window does not modify files in this application — the
+    /// "move or copy" decision is made by the recipient (we offer `copy` and `move`).
     pub fn start_file_drag(&mut self, paths: Vec<PathBuf>) {
         if !paths.is_empty() {
             self.actions.drag = Some(paths);
         }
     }
 
-    /// Czas od poprzedniej klatki w sekundach (do kroku animacji).
+    /// Time since the previous frame in seconds (for the animation step).
     pub fn delta_time(&self) -> f64 {
         self.dt
     }
 
-    /// Prosi o kolejną klatkę — używane, gdy trwa animacja (utrzymuje płynność).
-    /// Dopóki aplikacja nie zawoła tej metody, okno odświeża się tylko na zdarzenia.
+    /// Requests the next frame — used while an animation is running (keeps it smooth).
+    /// Until the application calls this method, the window refreshes only on events.
     pub fn request_frame(&mut self) {
         *self.frame_requested = true;
     }
 
-    /// Prosi o klatkę po `delay` — np. zegar w panelu albo okresowe sprawdzanie stanu.
-    /// Jeśli termin jest już ustawiony wcześniej, zostaje zachowany.
+    /// Requests a frame after `delay` — e.g. a panel clock or periodic state check.
+    /// If a deadline is already set earlier, it is kept.
     pub fn request_frame_after(&mut self, delay: Duration) {
         let deadline = Instant::now() + delay;
         match *self.frame_deadline {
@@ -569,91 +611,92 @@ impl Frame<'_> {
         }
     }
 
-    /// Włącza/wyłącza odświeżanie na **sam ruch wskaźnika** (np. podświetlenie pod
-    /// kursorem w launcherze). Domyślnie wyłączone dla powierzchni warstwowych, bo
-    /// ruch myszy potrafi wysyłać setki zdarzeń na sekundę i wywoływać lawinę
-    /// commitów buforów. Powłoka włącza to tylko, gdy otwarte jest menu/launcher.
+    /// Enables/disables redraw on **pointer motion alone** (e.g. hover highlight in
+    /// the launcher). Disabled by default for layer surfaces, because
+    /// mouse motion can send hundreds of events per second and trigger a flood
+    /// of buffer commits. The shell enables it only when a menu/launcher is open.
     pub fn set_motion_redraw(&mut self, on: bool) {
         *self.motion_redraw = on;
     }
 
-    /// Czy włączone jest odświeżanie na ruch wskaźnika.
+    /// Whether redraw on pointer motion is enabled.
     pub fn motion_redraw(&self) -> bool {
         *self.motion_redraw
     }
 
-    /// Ustawia region wejścia powierzchni (patrz [`InputRegion`]). Zmiana jest
-    /// zastosowana przy najbliższym `commit` (czyli w tej samej klatce).
+    /// Sets the surface input region (see [`InputRegion`]). The change is
+    /// applied on the next `commit` (i.e. in the same frame).
     ///
-    /// Metoda bierze `&self`, bo powłoka wywołuje ją, trzymając już wypożyczone
-    /// `frame.text`/`frame.events`.
+    /// The method takes `&self` because the shell calls it while already holding borrows
+    /// of `frame.text`/`frame.events`.
     pub fn set_input_region(&self, region: InputRegion) {
         *self.input_region.borrow_mut() = region;
     }
-    /// Bieżące ustawienia wyglądu (kopia).
+    /// Current appearance settings (a copy).
     pub fn settings(&self) -> ThemeSettings {
         self.settings.clone()
     }
 
-    /// Mierzy tekst w pikselach logicznych (szerokość i wysokość).
+    /// Measures text in logical pixels (width and height).
     pub fn measure_text(&self, text: &str, size: f64, weight: u16) -> Size {
-        self.text.measure(text, size, weight)
+        let measured = self.text.measure(text, size, weight);
+        Size::new(measured.width, measured.height)
     }
 
-    /// Bieżąca preferencja trybu.
+    /// Current mode preference.
     pub fn preference(&self) -> ThemePreference {
         self.settings.preference()
     }
 
-    /// Ustawia preferencję trybu (auto/jasny/ciemny); zmiana jest zapisywana.
+    /// Sets the mode preference (auto/light/dark); the change is saved.
     pub fn set_preference(&mut self, preference: ThemePreference) {
         self.settings.set_preference(preference);
         let _ = self.settings.save();
     }
 
-    /// Bieżący kolor akcentu.
+    /// Current accent color.
     pub fn accent(&self) -> Accent {
         self.settings.accent()
     }
 
-    /// Ustawia kolor akcentu; zmiana jest zapisywana.
+    /// Sets the accent color; the change is saved.
     pub fn set_accent(&mut self, accent: Accent) {
         self.settings.set_accent(accent);
         let _ = self.settings.save();
     }
 
-    /// Nazwa wybranego stylu (instalowanego z pliku), jeśli ustawiona.
+    /// Name of the selected style (installed from a file), if set.
     pub fn style(&self) -> Option<&str> {
         self.settings.style()
     }
 
-    /// Ustawia styl (instalowany z pliku); zapisuje i przerysowuje.
+    /// Sets the style (installed from a file); saves and redraws.
     pub fn set_style(&mut self, style: Option<String>) {
         self.settings.set_style(style);
         let _ = self.settings.save();
     }
 
-    /// Czy system zgłasza tryb ciemny.
+    /// Whether the system reports dark mode.
     pub const fn system_dark(&self) -> bool {
         self.system_dark
     }
 
-    /// Uchwyt do wybudzania pętli zdarzeń z innego wątku.
+    /// Handle for waking the event loop from another thread.
     pub fn waker(&self) -> WakeHandle {
         self.waker.clone()
     }
 }
 
-/// Otwiera okno i uruchamia pętlę zdarzeń, wołając `render` przy każdej potrzebie
-/// odświeżenia (start, zmiana rozmiaru/skali, zdarzenia wejścia, zmiana motywu).
+/// Opens a window and runs the event loop, calling `render` whenever
+/// a refresh is needed (start, size/scale change, input events, theme change).
 ///
-/// Funkcja wraca, gdy okno zostanie zamknięte przez użytkownika, `Frame::close`
-/// albo aplikację, która jawnie włączyła [`AppConfig::escape_to_exit`].
-/// Ustawia `WAYLAND_DISPLAY`, gdy go brak (terminal uruchomiony w sesji X11).
+/// The function returns when the window is closed by the user, `Frame::close`
+/// or an application that explicitly enabled [`AppConfig::escape_to_exit`].
+/// Sets `WAYLAND_DISPLAY` when missing (terminal started in an X11 session).
 ///
-/// Kolejność: zmienna → marker Selene (`luna-wayland`) → `wayland-0`/`wayland-1`.
-/// Dzięki temu `luna-files`, `luna-demo` i inne aplikacje libLuny działają także
-/// z terminala odziedziczonego po X11, gdzie `WAYLAND_DISPLAY` nie jest ustawione.
+/// Order: variable → Selene marker (`luna-wayland`) → `wayland-0`/`wayland-1`.
+/// Thanks to this, `luna-files`, `luna-demo` and other libLuna applications also work
+/// from a terminal inherited from X11, where `WAYLAND_DISPLAY` is not set.
 fn ensure_wayland_display() -> Result<(), Box<dyn Error>> {
     if std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty()) {
         return Ok(());
@@ -690,14 +733,21 @@ fn ensure_wayland_display() -> Result<(), Box<dyn Error>> {
     .into())
 }
 
-/// Tworzy backend rysowania.
+/// Whether `LUNA_GPU` asks for the GPU backend (unset = preferred, `0`/empty = disabled).
+fn gpu_requested(value: Option<&str>) -> bool {
+    match value {
+        None => true,
+        Some(value) => !value.is_empty() && value != "0",
+    }
+}
+
+/// Creates the drawing backend.
 ///
-/// `LUNA_GPU=1` prosi o GPU; brak EGL/kontekstu **nie może** przewrócić aplikacji,
-/// więc spadamy do CPU z jednym czytelnym komunikatem. Domyślnie CPU.
+/// The GPU backend is preferred whenever EGL/GLES initialization succeeds. Missing EGL or a
+/// context failure **must not** crash the application: we fall back to CPU with one clear
+/// message. `LUNA_GPU=0` forces the CPU backend (diagnostics/remote sessions).
 pub(crate) fn new_renderer(monospace: bool, width: u32, height: u32) -> Box<dyn Renderer> {
-    let want_gpu = std::env::var("LUNA_GPU")
-        .map(|v| !v.is_empty() && v != "0")
-        .unwrap_or(false);
+    let want_gpu = gpu_requested(std::env::var("LUNA_GPU").ok().as_deref());
     if want_gpu {
         let gpu = if monospace {
             GpuRenderer::new_mono(width, height)
@@ -901,12 +951,9 @@ where
         height: ih,
         scale: 1.0,
         system_dark: config.system_dark,
-        system_dark_config: config.system_dark,
         theme_stamp: None,
         window_stamp: None,
-        locale_stamp: libluna_i18n::locale_config_path()
-            .and_then(|p| std::fs::metadata(p).ok())
-            .and_then(|m| m.modified().ok()),
+        last_appearance_check: Instant::now() - APPEARANCE_POLL,
         icons_stamp: IconSettings::config_path()
             .and_then(|p| std::fs::metadata(p).ok())
             .and_then(|m| m.modified().ok()),
@@ -927,6 +974,8 @@ where
         seat: None,
         last_serial: 0,
         last_pointer_serial: 0,
+        last_pointer_pos: None,
+        last_title_click: None,
         axis_source: None,
         data_device_manager,
         data_device: None,
@@ -980,6 +1029,7 @@ where
         wake,
         escape_to_exit: config.escape_to_exit,
         watch_clipboard: config.watch_clipboard,
+        on_poll: config.on_poll.clone(),
     };
 
     while !app.exit {
@@ -1015,8 +1065,8 @@ where
             }
         }
         event_loop.dispatch(timeout, &mut app)?;
-        // Motyw/system „auto” mogą zmienić się w innym procesie — sprawdzaj przy każdym
-        // przebudzeniu pętli (stat pliku jest tani), żeby zmiana działała też bez zdarzeń.
+        // Motyw/system „auto” mogą zmienić się w innym procesie — sprawdzaj okresowo
+        // (z limitem `APPEARANCE_POLL`), żeby zmiana działała też bez zdarzeń.
         app.refresh_appearance();
         if app.needs_redraw && app.configured {
             if app.motion_only_pending() && app.last_present.elapsed() < MOTION_FRAME {
@@ -1054,91 +1104,93 @@ struct App {
     height: u32,
     scale: f64,
     system_dark: bool,
-    /// Wartość z `AppConfig` (jawny override). Reszta pochodzi z systemu (`auto`).
-    system_dark_config: bool,
-    /// Znacznik czasu `theme.conf` — wykrywa zmiany motywu w innych procesach.
+    /// `theme.conf` timestamp — detects theme changes in other processes.
     theme_stamp: Option<std::time::SystemTime>,
-    /// Znacznik czasu `window.conf` — zmiana dekoracji powoduje przemalowanie okna.
+    /// `window.conf` timestamp — changing decorations triggers window repaint.
     window_stamp: Option<std::time::SystemTime>,
-    /// Znacznik czasu `locale.conf` — język zmieniony w Ustawieniach działa od razu.
-    locale_stamp: Option<std::time::SystemTime>,
-    /// Znacznik czasu `icons.conf` — wybór zestawu ikon działa w całym systemie.
+    /// `icons.conf` timestamp — chosen icon set takes effect system-wide.
     icons_stamp: Option<std::time::SystemTime>,
-    /// Znacznik czasu `font.conf` — czcionka z Ustawień działa bez restartu.
+    /// `font.conf` timestamp — font from Settings takes effect without restart.
     font_stamp: Option<std::time::SystemTime>,
-    /// Czy tło powierzchni ma być przezroczyste (panele/OSD).
+    /// When configuration files were last polled (see [`APPEARANCE_POLL`]).
+    last_appearance_check: Instant,
+    /// Whether the surface background should be transparent (panels/OSD).
     transparent: bool,
     buffer: Option<Buffer>,
-    /// Format wybrany dla buforów shm (`Abgr/Xbgr` = bez swizzle; `Argb` = fallback).
+    /// Format chosen for shm buffers (`Abgr/Xbgr` = no swizzle; `Argb` = fallback).
     buffer_format: Option<wl_shm::Format>,
     target: Target,
-    /// Powierzchnia warstwowa ma sens dopiero po pierwszej konfiguracji.
+    /// A layer surface makes sense only after the first configure.
     configured: bool,
     compositor: CompositorState,
-    /// `wp_viewport` — mapuje bufor o rozmiarze fizycznym na logiczny rozmiar powierzchni.
+    /// `wp_viewport` — maps a physically sized buffer to the logical surface size.
     viewport: Option<WpViewport>,
-    /// `wp_fractional_scale_v1` — dokładny (ułamkowy) współczynnik skali powierzchni.
+    /// `wp_fractional_scale_v1` — exact (fractional) surface scale factor.
     fractional_scale: Option<WpFractionalScaleV1>,
-    /// Kolejka zdarzeń — potrzebna do tworzenia regionów wejścia w trakcie działania.
+    /// Event queue — needed to create input regions at runtime.
     qh: QueueHandle<App>,
     keyboard: Option<wl_keyboard::WlKeyboard>,
     pointer: Option<wl_pointer::WlPointer>,
-    /// Ostatni `wl_seat` — potrzebny do `xdg_toplevel.move`/`resize`.
+    /// Last `wl_seat` — needed for `xdg_toplevel.move`/`resize`.
     seat: Option<wl_seat::WlSeat>,
-    /// Serial ostatniego zdarzenia wejścia (wymagany przez `wl_data_device.set_selection`).
+    /// Serial of the last input event (required by `wl_data_device.set_selection`).
     last_serial: u32,
-    /// Serial ostatniego **wciśnięcia wskaźnika** (wymagany przez `move`/`resize`).
+    /// Serial of the last **pointer press** (required by `move`/`resize`).
     last_pointer_serial: u32,
-    /// Ostatnie `axis_source` z `wl_pointer` — sctk dostarcza je w osobnym zdarzeniu
-    /// o zerowej wartości, a kolejne `axis` nie powtarza źródła. Bez zapamiętania
-    /// nie da się odróżnić rolki od gładzika przy skalowaniu kroku.
+    /// Position of the last pointer press (for header double-click detection).
+    last_pointer_pos: Option<Point>,
+    /// Last left button press on the title bar: `(position, time)`.
+    last_title_click: Option<(Point, Instant)>,
+    /// Last `axis_source` from `wl_pointer` — sctk delivers it in a separate event
+    /// with zero value, and subsequent `axis` events do not repeat the source. Without remembering it,
+    /// it is impossible to distinguish a wheel from a touchpad when scaling the step.
     axis_source: Option<wl_pointer::AxisSource>,
-    /// Menedżer schowka (może być niedostępny w starym kompozytorze).
+    /// Clipboard manager (may be unavailable in an old compositor).
     data_device_manager: Option<DataDeviceManagerState>,
-    /// Urządzenie schowka dla aktywnego seat.
+    /// Clipboard device for the active seat.
     data_device: Option<DataDevice>,
-    /// Trzymane, dopóki nasza oferta jest aktualną selekcją — inaczej `Drop`
-    /// zniszczyłby `wl_data_source` i schowek „umarł” zaraz po skopiowaniu.
+    /// Kept while our offer is the current selection — otherwise `Drop`
+    /// would destroy `wl_data_source` and the clipboard would "die" right after copying.
     clipboard_source: Option<CopyPasteSource>,
-    /// Tekst aktualnie oferowany w schowku (wysyłany na żądanie innej aplikacji).
+    /// Text currently offered on the clipboard (sent on demand to another application).
     clipboard_text: Option<String>,
-    /// Menedżer selekcji pierwotnej (opcjonalny).
+    /// Primary selection manager (optional).
     primary_manager: Option<PrimarySelectionManagerState>,
-    /// Urządzenie selekcji pierwotnej dla aktywnego seat.
+    /// Primary selection device for the active seat.
     primary_device: Option<PrimarySelectionDevice>,
-    /// Źródło PRIMARY musi żyć, dopóki jest bieżącą selekcją.
+    /// The PRIMARY source must live as long as it is the current selection.
     primary_source: Option<PrimarySelectionSource>,
-    /// Tekst oferowany w selekcji pierwotnej.
+    /// Text offered in the primary selection.
     primary_text: Option<String>,
-    /// Aktywne źródło przeciągania plików — musi żyć do końca operacji.
+    /// Active file drag source — must live until the end of the operation.
     drag_source: Option<DragSource>,
-    /// Pliki oferowane w trwającym przeciąganiu.
+    /// Files offered in the ongoing drag.
     drag_paths: Option<Vec<PathBuf>>,
-    /// Ostatnia pozycja przeciągania **z innej aplikacji** (dla zdarzenia `Drop`).
+    /// Last drag position **from another application** (for the `Drop` event).
     drag_pos: Option<Point>,
-    /// Czy kompozytor wybrał przenoszenie (a nie kopiowanie).
+    /// Whether the compositor chose moving (rather than copying).
     drag_move: bool,
-    /// Wynik odczytu `text/uri-list` z upuszczonej oferty.
+    /// Result of reading `text/uri-list` from the dropped offer.
     drop_data: Arc<Mutex<Option<(Point, bool, Vec<PathBuf>)>>>,
-    /// Jeden odczyt upuszczonych danych naraz.
+    /// One dropped-data read at a time.
     drop_busy: Arc<AtomicBool>,
-    /// Połączenie Waylanda — `flush` po zleceniu odczytu schowka.
+    /// Wayland connection — `flush` after requesting a clipboard read.
     conn: Connection,
-    /// Wynik odczytu schowka, przekazywany z wątku do pętli.
+    /// Clipboard read result, passed from the thread to the loop.
     paste_text: Arc<Mutex<Option<String>>>,
-    /// Jeden odczyt schowka naraz.
+    /// One clipboard read at a time.
     paste_busy: Arc<AtomicBool>,
     modifiers: Modifiers,
     renderer: Box<dyn Renderer>,
-    /// Poprzednia klatka (RGBA8888) — do wyznaczania prostokąta uszkodzenia.
+    /// Previous frame (RGBA8888) — for determining the damage rectangle.
     last_frame: Vec<u8>,
-    /// Poprzednio narysowana scena — do pomijania `renderer.draw`, gdy komendy
-    /// są identyczne (oszczędza rasteryzację na klatkach „bez zmian”).
+    /// Previously drawn scene — for skipping `renderer.draw` when commands
+    /// are identical (saves rasterization on "no-change" frames).
     last_scene: Scene,
-    /// Rozmiar/skala/tło, dla których `last_scene` jest aktualna.
+    /// Size/scale/background for which `last_scene` is current.
     last_scene_key: Option<(u32, u32, u64, Color)>,
     settings: ThemeSettings,
-    /// Rozwiązany motyw razem ze stylem z pliku; `None` = trzeba przeliczyć.
+    /// Resolved theme together with the style from the file; `None` = needs recalculation.
     theme_cache: Option<Theme>,
     scene: Scene,
     render: Box<RenderFn>,
@@ -1147,56 +1199,58 @@ struct App {
     /// A pointer enter/leave must reach the screen even on layer surfaces where
     /// plain motion is throttled; otherwise a hover preview could stay visible.
     ///
-    /// Wejście/wyjście kursora musi trafić na ekran także na powierzchniach
-    /// warstwowych, gdzie zwykły ruch jest dławiony — inaczej podgląd hover
-    /// mógłby zostać na ekranie.
+    /// Pointer enter/leave must reach the screen even on layer
+    /// surfaces where plain motion is throttled — otherwise a hover preview
+    /// could stay visible on screen.
     force_present: bool,
     /// A motion event requested a frame while motion redraw was enabled. That
     /// frame must be presented even if the callback disables motion redraw while
     /// rendering it (e.g. the pointer just left the hovered element).
     ///
-    /// Zdarzenie ruchu zażądało klatki przy włączonym odświeżaniu na ruch. Taką
-    /// klatkę trzeba wysłać, nawet jeśli callback wyłączy odświeżanie w trakcie
-    /// rysowania (np. kursor właśnie zjechał z elementu).
+    /// A motion event requested a frame with motion redraw enabled. Such a
+    /// frame must be presented even if the callback disables refresh while
+    /// drawing it (e.g. the cursor just left the element).
     motion_present: bool,
     actions: WindowActions,
-    /// Aplikacja poprosiła o kolejną klatkę (animacja w toku).
+    /// The application requested another frame (animation in progress).
     frame_requested: bool,
-    /// Termin kolejnej klatki zaplanowanej przez aplikację (np. zegar).
+    /// Deadline for the next frame scheduled by the application (e.g. clock).
     frame_deadline: Option<Instant>,
-    /// Czy sam ruch kursora ma wywoływać przerysowanie (patrz [`Frame::set_motion_redraw`]).
+    /// Whether cursor motion alone should trigger redraw (see [`Frame::set_motion_redraw`]).
     motion_redraw: bool,
-    /// Żądany region wejścia powierzchni.
+    /// Requested surface input region.
     input_region: RefCell<InputRegion>,
-    /// Region faktycznie ustawiony (żeby nie tworzyć nowego `wl_region` co klatkę).
+    /// Region actually set (so we do not create a new `wl_region` every frame).
     applied_input_region: Option<InputRegion>,
-    /// Diagnostyka (`LUNA_STATS=1`): koszt rysowania i wysyłki bufora.
+    /// Diagnostics (`LUNA_STATS=1`): cost of drawing and presenting the buffer.
     stats: bool,
     stat_frames: u64,
-    /// Klatki pominięte przez damage lite (identyczne z poprzednią).
+    /// Frames skipped by damage lite (identical to the previous one).
     stat_skipped: u64,
     stat_ms_draw: f64,
     stat_ms_present: f64,
     stat_report: Instant,
-    /// Znacznik czasu poprzedniej klatki (do liczenia `dt`).
+    /// Timestamp of the previous frame (for computing `dt`).
     last_tick: Instant,
-    /// Kiedy ostatnio wysłaliśmy bufor (limit klatek na ruch kursora).
+    /// When we last presented a buffer (motion redraw frame limit).
     last_present: Instant,
     maximized: bool,
     /// Last window app id and title — used by the minimize fallback.
     ///
-    /// Ostatni `app_id` i tytuł okna — używane przez fallback minimalizacji.
+    /// Last `app_id` and window title — used by the minimize fallback.
     window_app_id: String,
     window_title: String,
-    /// Uchwyt wybudzania pętli (np. z wątku D‑Bus).
+    /// Loop wake handle (e.g. from the D-Bus thread).
     wake: WakeHandle,
-    /// Czy `Escape` zamyka aplikację (patrz [`AppConfig::escape_to_exit`]).
+    /// Whether `Escape` closes the application (see [`AppConfig::escape_to_exit`]).
     escape_to_exit: bool,
-    /// Czy nasłuchiwać zmian schowka (`Event::ClipboardChanged`).
+    /// Whether to listen for clipboard changes (`Event::ClipboardChanged`).
     watch_clipboard: bool,
+    /// Application poll callback (see [`AppConfig::poll`]).
+    on_poll: Option<Rc<dyn Fn() -> bool>>,
 }
 
-/// Powierzchnia docelowa: zwykłe okno albo powierzchnia warstwowa (panel/dock).
+/// Target surface: a regular window or a layer surface (panel/dock).
 enum Target {
     Window(Window),
     Layer(LayerSurface),
@@ -1224,9 +1278,9 @@ impl Target {
 /// client-side decoration's minimize button uses this fallback instead. The
 /// compositor finds the window by app id + title and hides it.
 ///
-/// Prosi Selene o minimalizację tego okna przez gniazdo sterowania. Przycisk
-/// minimalizacji w dekoracjach klienta używa tego fallbacku, bo Selene ogłasza
-/// xdg-shell 6 (bez `set_minimized` z wersji 7).
+/// Asks Selene to minimize this window over its control socket. The minimize
+/// button in client-side decorations uses this fallback because Selene advertises
+/// xdg-shell 6 (without `set_minimized` from version 7).
 fn luna_control_minimize(app_id: &str, title: &str) {
     use std::io::Write;
     let Ok(runtime) = std::env::var("XDG_RUNTIME_DIR") else {
@@ -1245,7 +1299,7 @@ impl App {
     fn queue(&mut self, event: Event) {
         let is_motion = matches!(event, Event::PointerMotion { .. } | Event::PointerLeave);
         let is_layer = matches!(&self.target, Target::Layer(_));
-        self.pending_events.push(event);
+        push_pending_event(&mut self.pending_events, event);
         // Dla powierzchni warstwowych (np. powłoka luna-shell) sam ruch kursora nie
         // wymusza przerysowania — chyba że aplikacja jawnie o to poprosi
         // ([`Frame::set_motion_redraw`], np. gdy otwarty jest launcher i chcemy
@@ -1259,7 +1313,7 @@ impl App {
         }
     }
 
-    /// Klawisz powtarzany przez SCTK — przekazywany jako `Pressed` z `repeat: true`.
+    /// Key repeated by SCTK — forwarded as `Pressed` with `repeat: true`.
     ///
     /// A key repeated by SCTK's timer, forwarded as `Pressed` with `repeat: true`.
     fn key_repeat(&mut self, event: SctkKeyEvent) {
@@ -1273,9 +1327,24 @@ impl App {
         }));
     }
 
-    /// Wykrywa zmiany motywu zapisane przez inny proces (np. Quick Panel w powłoce)
-    /// i aktualizuje stan „system ciemny” dla trybu Auto.
+    /// Detects theme changes saved by another process (e.g. Quick Panel in the shell)
+    /// and updates the "system dark" state for Auto mode.
+    ///
+    /// Filesystem checks are throttled to [`APPEARANCE_POLL`]; the application's
+    /// own `on_poll` callback still runs on every wake-up.
     fn refresh_appearance(&mut self) {
+        if self.last_appearance_check.elapsed() >= APPEARANCE_POLL {
+            self.last_appearance_check = Instant::now();
+            self.refresh_appearance_files();
+        }
+        // Aplikacja może zgłosić własny tani stan zewnętrzny (np. tłumaczenia),
+        // który ma wymusić przerysowanie po zmianie.
+        if self.on_poll.as_ref().is_some_and(|poll| poll()) {
+            self.needs_redraw = true;
+        }
+    }
+
+    fn refresh_appearance_files(&mut self) {
         let stamp = ThemeSettings::config_path()
             .and_then(|p| std::fs::metadata(p).ok())
             .and_then(|m| m.modified().ok());
@@ -1283,6 +1352,10 @@ impl App {
             self.theme_stamp = stamp;
             self.settings = ThemeSettings::load();
             self.theme_cache = None;
+            self.renderer.reload_fonts();
+            let icons = IconSettings::load();
+            libluna_core::icons::set_active_icon_set(icons.effective_external());
+            libluna_core::icons::set_active_icon_theme(icons.theme);
             self.needs_redraw = true;
             if self.stats {
                 eprintln!("luna-platform: przeładowano motyw z pliku");
@@ -1297,7 +1370,7 @@ impl App {
             self.window_stamp = window_stamp;
             self.needs_redraw = true;
         }
-        let effective = self.system_dark_config || libluna_core::appearance::system_dark();
+        let effective = libluna_core::appearance::system_dark();
         if effective != self.system_dark {
             self.system_dark = effective;
             self.theme_cache = None;
@@ -1326,27 +1399,6 @@ impl App {
             }
         }
 
-        // Język zmieniony w Ustawieniach ma działać **w całym systemie** bez restartu
-        // aplikacji. Każdy proces libLuny sprawdza `locale.conf` przy przebudzeniu pętli.
-        let locale_stamp = libluna_i18n::locale_config_path()
-            .and_then(|p| std::fs::metadata(p).ok())
-            .and_then(|m| m.modified().ok());
-        if locale_stamp != self.locale_stamp {
-            self.locale_stamp = locale_stamp;
-            libluna_i18n::set_locale(libluna_i18n::preferred_locale());
-            libluna_i18n::load_catalogs_from_dirs();
-            // Nowe procesy uruchomione z tej aplikacji (np. z launchera) mają
-            // dziedziczyć nowy język, nawet jeśli sesja wystartowała ze starym.
-            libluna_i18n::sync_environment(&libluna_i18n::locale());
-            self.needs_redraw = true;
-            if self.stats {
-                eprintln!(
-                    "luna-platform: język = {}",
-                    libluna_i18n::locale().language()
-                );
-            }
-        }
-
         // Czcionka wybrana w Ustawieniach: `font.conf` zmienia się bez restartu
         // aplikacji. Każdy proces libLuny sprawdza plik przy przebudzeniu pętli.
         //
@@ -1365,10 +1417,10 @@ impl App {
         }
     }
 
-    /// Rozwiązuje motyw bieżących ustawień (z ewentualnym stylem z pliku).
+    /// Resolves the theme for current settings (with any style from a file).
     ///
-    /// Wynik jest cache'owany, bo `resolve_themed` czyta katalogi stylów i plik
-    /// `.theme`; bez tego każda klatka (także panelu) robiłaby I/O.
+    /// The result is cached because `resolve_themed` reads style directories and a
+    /// `.theme` file; otherwise every frame (even in a panel) would do I/O.
     fn resolved_theme(&mut self) -> Theme {
         if let Some(theme) = self.theme_cache {
             return theme;
@@ -1473,7 +1525,23 @@ impl App {
         }
     }
 
-    /// Wykonuje akcje okna zgłoszone w trakcie klatki.
+    /// Detects a **double press on the window header**.
+    ///
+    /// libLuna applications report `begin_move` on every press on the title
+    /// bar, so this is the most reliable place for the standard "double-click =
+    /// maximize / restore": there is no need to repeat this logic in every
+    /// window separately. The second click no longer starts dragging.
+    fn register_title_click(&mut self) -> bool {
+        let Some(position) = self.last_pointer_pos else {
+            return false;
+        };
+        let now = Instant::now();
+        let double = is_title_double_click(self.last_title_click, now, position);
+        self.last_title_click = if double { None } else { Some((position, now)) };
+        double
+    }
+
+    /// Executes window actions reported during the frame.
     fn apply_actions(&mut self) {
         if let Some(text) = self.actions.clipboard.take() {
             self.set_clipboard(text);
@@ -1519,6 +1587,9 @@ impl App {
             self.exit = true;
         }
         let (want_move, want_resize) = (self.actions.move_requested, self.actions.resize_requested);
+        // Detekcja dwukliku musi być **przed** pożyczeniem `self.target` (metoda
+        // bierze `&mut self`, a `window` pożycza pole `target`).
+        let title_double = want_move && self.register_title_click();
         if std::env::var("LUNA_DEBUG_INPUT").is_ok() && (want_move || want_resize.is_some()) {
             eprintln!(
                 "platform: actions move={want_move} resize={want_resize:?} seat={} target_window={}",
@@ -1545,7 +1616,7 @@ impl App {
                     luna_control_minimize(&self.window_app_id, &self.window_title);
                 }
             }
-            if self.actions.toggle_maximize {
+            if self.actions.toggle_maximize || title_double {
                 self.maximized = !self.maximized;
                 if self.maximized {
                     window.set_maximized();
@@ -1561,7 +1632,7 @@ impl App {
                             "platform: move={want_move} resize={want_resize:?} serial={serial}"
                         );
                     }
-                    if want_move {
+                    if want_move && !title_double {
                         window.move_(&seat, serial);
                     } else if let Some(edges) = want_resize {
                         window.resize(&seat, serial, resize_edge(edges));
@@ -1571,11 +1642,11 @@ impl App {
         }
     }
 
-    /// Ustawia systemowy schowek przez `wl_data_device`.
+    /// Sets the system clipboard via `wl_data_device`.
     ///
-    /// `wl_data_source` musi pozostać żywe, dopóki inne aplikacje mogą czytać
-    /// schowek — dlatego trzymamy je w `clipboard_source`, a treść w
-    /// `clipboard_text` (wysyłana w [`DataSourceHandler::send_request`]).
+    /// `wl_data_source` must stay alive while other applications can read
+    /// the clipboard — so we keep it in `clipboard_source`, and the content in
+    /// `clipboard_text` (sent in [`DataSourceHandler::send_request`]).
     fn set_clipboard(&mut self, text: String) {
         if self.last_serial == 0 {
             return;
@@ -1598,7 +1669,7 @@ impl App {
         self.clipboard_source = Some(source);
     }
 
-    /// Ustawia selekcję pierwotną (PRIMARY). Nie wymaga formatów — to zawsze tekst.
+    /// Sets the primary selection (PRIMARY). No formats required — it is always text.
     fn set_primary(&mut self, text: String) {
         if self.last_serial == 0 {
             return;
@@ -1620,11 +1691,11 @@ impl App {
         self.primary_source = Some(source);
     }
 
-    /// Rozpoczyna Wayland DnD z listą plików (`text/uri-list`).
+    /// Starts Wayland DnD with a list of files (`text/uri-list`).
     ///
-    /// Serial musi pochodzić z wciśnięcia przycisku — bierzemy ostatni zapisany
-    /// przycisk wskaźnika. Brak `wl_data_device` (stary kompozytor) oznacza, że
-    /// przeciąganie poza okno po prostu nie zadziała.
+    /// The serial must come from a button press — we take the last recorded
+    /// pointer button. Absence of `wl_data_device` (old compositor) means that
+    /// dragging outside the window simply will not work.
     fn start_file_drag(&mut self, paths: Vec<PathBuf>) {
         let (Some(manager), Some(device)) = (&self.data_device_manager, &self.data_device) else {
             return;
@@ -1647,7 +1718,7 @@ impl App {
         self.drag_source = Some(source);
     }
 
-    /// Wczytuje tekst ze schowka w wątku tła (odpytanie oferty może czekać na źródło).
+    /// Reads clipboard text in a background thread (querying the offer may wait for the source).
     fn request_paste(&mut self) {
         if self.paste_busy.swap(true, Ordering::SeqCst) {
             return;
@@ -1678,7 +1749,7 @@ impl App {
         }
     }
 
-    /// To samo dla selekcji pierwotnej (środkowy przycisk myszy).
+    /// Same for the primary selection (middle mouse button).
     fn request_primary_paste(&mut self) {
         if self.paste_busy.swap(true, Ordering::SeqCst) {
             return;
@@ -1741,7 +1812,7 @@ impl App {
             let mut frame = Frame {
                 scene,
                 theme,
-                text: renderer.text_engine(),
+                text: renderer.text_layout(),
                 size: Size::new(width as f64, height as f64),
                 scale,
                 events,
@@ -1792,7 +1863,7 @@ impl App {
             // `Scene`), bierzemy całą klatkę — inaczej zostałby stary obraz.
             let damage = if same_key {
                 self.last_scene
-                    .damage_bounds(&self.scene, self.renderer.text_engine())
+                    .damage_bounds(&self.scene, self.renderer.text_layout())
             } else {
                 None
             };
@@ -1943,10 +2014,10 @@ impl App {
         true
     }
 
-    /// Ustawia region wejścia, gdy zmienił się od poprzedniej klatki.
+    /// Sets the input region when it changed since the previous frame.
     ///
-    /// `InputRegion::Auto` wysyła **pusty** region — kompozytor traktuje go jako
-    /// „wróć do regionu z kanału alfa”. `Rects` wysyła jawne prostokąty.
+    /// `InputRegion::Auto` sends an **empty** region — the compositor treats it as
+    /// "revert to the region from the alpha channel". `Rects` sends explicit rectangles.
     fn apply_input_region(&mut self) -> bool {
         let desired = self.input_region.borrow().clone();
         if self.applied_input_region.as_ref() == Some(&desired) {
@@ -1970,7 +2041,7 @@ impl App {
         true
     }
 
-    /// Czy oczekujące zdarzenia to wyłącznie ruch kursora (bez kliknięć/klawiszy).
+    /// Whether pending events are only cursor motion (no clicks/keys).
     fn motion_only_pending(&self) -> bool {
         !self.pending_events.is_empty()
             && self
@@ -1980,8 +2051,41 @@ impl App {
     }
 }
 
-/// Zamienia prostokąt odczytu z backendu (piksele fizyczne) na `DamageRect`
-/// ograniczony do powierzchni.
+/// Appends an event to the pending queue, coalescing consecutive pointer-motion events.
+///
+/// The compositor can deliver several motion events in one batch, but only the latest
+/// position matters for a frame. Returns `true` when the event replaced an earlier motion.
+fn push_pending_event(pending: &mut Vec<Event>, event: Event) -> bool {
+    match event {
+        Event::PointerMotion {
+            position,
+            modifiers,
+        } => {
+            if let Some(Event::PointerMotion {
+                position: prev_position,
+                modifiers: prev_modifiers,
+            }) = pending.last_mut()
+            {
+                *prev_position = position;
+                *prev_modifiers = modifiers;
+                true
+            } else {
+                pending.push(Event::PointerMotion {
+                    position,
+                    modifiers,
+                });
+                false
+            }
+        }
+        other => {
+            pending.push(other);
+            false
+        }
+    }
+}
+
+/// Converts a readback rectangle from the backend (physical pixels) into a `DamageRect`
+/// clamped to the surface.
 fn readback_region(rect: libluna_core::Rect, width: u32, height: u32) -> DamageRect {
     clamp_damage(
         DamageRect {
@@ -1995,7 +2099,7 @@ fn readback_region(rect: libluna_core::Rect, width: u32, height: u32) -> DamageR
     )
 }
 
-/// Ogranicza prostokąt do rozmiaru bufora (nigdy poza pamięć).
+/// Clamps a rectangle to the buffer size (never out of bounds).
 fn clamp_damage(d: DamageRect, width: u32, height: u32) -> DamageRect {
     let x = d.x.min(width);
     let y = d.y.min(height);
@@ -2007,7 +2111,7 @@ fn clamp_damage(d: DamageRect, width: u32, height: u32) -> DamageRect {
     }
 }
 
-/// Kopiuje z `src` do `dst` tylko prostokąt `damage` (RGB(A) → docelowa kolejność).
+/// Copies only the `damage` rectangle from `src` to `dst` (RGB(A) → target order).
 fn copy_region(dst: &mut [u8], src: &[u8], width: u32, damage: DamageRect, direct: bool) {
     let stride = width as usize;
     for row in damage.y as usize..(damage.y + damage.height) as usize {
@@ -2032,11 +2136,11 @@ fn copy_region(dst: &mut [u8], src: &[u8], width: u32, damage: DamageRect, direc
     }
 }
 
-/// Czyta bieżącą selekcję schowka jako tekst (wątek tła).
+/// Reads the current clipboard selection as text (background thread).
 ///
-/// Preferujemy UTF-8; limit 4 MiB chroni przed „nieskończonym” schowkiem.
-/// `flush` jest konieczny — bez niego żądanie `wl_data_offer.receive` nie
-/// dotarłoby do źródła i odczyt czekałby w nieskończoność.
+/// We prefer UTF-8; the 4 MiB limit protects against an "infinite" clipboard.
+/// `flush` is necessary — without it the `wl_data_offer.receive` request would not
+/// reach the source and the read would wait forever.
 fn read_clipboard(device: &WlDataDevice, conn: &Connection, serial: u32) -> Option<String> {
     let data = device.data::<DataDeviceData>()?;
     let offer = data.selection_offer()?;
@@ -2054,11 +2158,11 @@ fn read_clipboard(device: &WlDataDevice, conn: &Connection, serial: u32) -> Opti
     Some(String::from_utf8_lossy(&bytes).into_owned())
 }
 
-/// Czyta selekcję pierwotną (PRIMARY) — zawsze jako tekst.
+/// Reads the primary selection (PRIMARY) — always as text.
 ///
-/// SCTK nie wystawia `zwp_primary_selection_offer_v1.accept`, ale źródła
-/// Wayland wysyłają dane po samym `receive`; `accept` jest tylko podpowiedzią
-/// dla źródeł X11 (most obsługuje XWM).
+/// SCTK does not expose `zwp_primary_selection_offer_v1.accept`, but Wayland
+/// sources send data on `receive` alone; `accept` is only a hint
+/// for X11 sources (the bridge handles XWM).
 fn read_primary(
     device: &ZwpPrimarySelectionDeviceV1,
     conn: &Connection,
@@ -2073,7 +2177,7 @@ fn read_primary(
     Some(String::from_utf8_lossy(&bytes).into_owned())
 }
 
-/// Najlepszy tekstowy typ MIME z listy oferty.
+/// Best text MIME type from the offer's list.
 fn pick_text_mime(types: &[String]) -> Option<String> {
     types
         .iter()
@@ -2082,11 +2186,11 @@ fn pick_text_mime(types: &[String]) -> Option<String> {
         .map(|(_, mime)| mime.clone())
 }
 
-/// Wybiera najlepszy dostępny typ MIME dla wklejanego tekstu.
+/// Chooses the best available MIME type for pasted text.
 ///
-/// Kolejność: UTF-8 → `text/plain` → `UTF8_STRING` → starsze typy X11.
-/// Porównujemy bez wielkości liter, bo klienci piszą `charset=UTF-8`
-/// i `charset=utf-8` zamiennie.
+/// Order: UTF-8 → `text/plain` → `UTF8_STRING` → older X11 types.
+/// We compare case-insensitively because clients write `charset=UTF-8`
+/// and `charset=utf-8` interchangeably.
 fn pick_clipboard_mime(offer: &SelectionOffer) -> Option<String> {
     offer.with_mime_types(|types| {
         types
@@ -2104,7 +2208,7 @@ fn is_password_manager_hint_mime(mime: &str) -> bool {
     })
 }
 
-/// Ranga typu MIME (mniejsza = lepsza); `None` dla typów nietekstowych.
+/// MIME type rank (lower = better); `None` for non-text types.
 fn clipboard_mime_rank(mime: &str) -> Option<u8> {
     let lower = mime.trim().to_ascii_lowercase();
     let base = lower.split(';').next().unwrap_or("").trim();
@@ -2122,10 +2226,10 @@ fn clipboard_mime_rank(mime: &str) -> Option<u8> {
     }
 }
 
-/// Czyta dane z rury schowka z limitem czasu i rozmiaru.
+/// Reads data from the clipboard pipe with time and size limits.
 ///
-/// Źródło schowka może nie zamknąć `fd` (np. gdy aplikacja padnie) — `read_to_end`
-/// zawiesiłby wątek na zawsze i zablokował kolejne wklejania.
+/// The clipboard source may not close `fd` (e.g. when the application crashes) — `read_to_end`
+/// would hang the thread forever and block subsequent pastes.
 fn read_selection_pipe(pipe: &ReadPipe) -> Option<Vec<u8>> {
     use std::os::fd::AsRawFd;
 
@@ -2180,21 +2284,21 @@ fn read_selection_pipe(pipe: &ReadPipe) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// Zamienia zdarzenie `wl_pointer.axis` na przesunięcie w pikselach logicznych.
+/// Converts a `wl_pointer.axis` event into a logical-pixel delta.
 ///
-/// Protokół potrafi opisać ten sam ruch na dwa sposoby: `axis` (piksele, używane
-/// przez gładziki) oraz `axis_discrete`/`axis_value120` (ząbki kółka). Bierzemy
-/// **jedną** jednostkę dla całej aplikacji:
+/// The protocol can describe the same motion in two ways: `axis` (pixels, used
+/// by touchpads) and `axis_discrete`/`axis_value120` (wheel notches). We take
+/// **one** unit for the whole application:
 ///
-/// - rolka (`source=Wheel`, także bez źródła, gdy jest `discrete`) →
-///   `ząbki × `[`SCROLL_NOTCH_PX`](libluna_core::SCROLL_NOTCH_PX),
-/// - gładzik (`Finger`/`Continuous`) → `axis` bez zmian (to już piksele).
+/// - wheel (`source=Wheel`, also without a source when `discrete` is present) →
+///   `notches × `[`SCROLL_NOTCH_PX`](libluna_core::SCROLL_NOTCH_PX),
+/// - touchpad (`Finger`/`Continuous`) → `axis` unchanged (already pixels).
 ///
-/// Kompozytory wysyłają `axis` w standardowych pikselach (15 na ząbek).
-/// Rolka bez `discrete` (protokół v8+: `axis_value120`, którego sctk 0.19 nie
-/// mapuje) jest więc skalowana z 15 px do [`SCROLL_NOTCH_PX`] — dzięki temu
-/// jeden ząbek to nadal jeden krok aplikacji, a klienty zewnętrzne dostają
-/// standardowe wartości.
+/// Compositors send `axis` in standard pixels (15 per notch).
+/// A wheel without `discrete` (protocol v8+: `axis_value120`, which sctk 0.19 does not
+/// map) is therefore scaled from 15 px to [`SCROLL_NOTCH_PX`] — thanks to this,
+/// one notch is still one application step, and external clients get
+/// standard values.
 fn axis_scroll_pixels(
     horizontal: AxisScroll,
     vertical: AxisScroll,
@@ -2230,12 +2334,29 @@ fn map_button(code: u32) -> PointerButton {
     }
 }
 
-/// Skala z `wp_fractional_scale_v1` jest w 120-tnych (180 = 1.5×).
+/// The scale from `wp_fractional_scale_v1` is in 120ths (180 = 1.5×).
 fn fractional_scale_factor(raw: u32) -> f64 {
     (raw as f64 / 120.0).max(1.0)
 }
 
-/// Bitmaska krawędzi (1=góra, 2=dół, 4=lewo, 8=prawo) → `xdg_toplevel::ResizeEdge`.
+/// Edge bitmask (1=top, 2=bottom, 4=left, 8=right) → `xdg_toplevel::ResizeEdge`.
+/// Maximum interval between clicks that count as a double-click.
+const TITLE_DOUBLE_CLICK: Duration = Duration::from_millis(400);
+/// How many pixels the cursor may "drift" between clicks (hand tremor).
+const TITLE_DOUBLE_CLICK_SLOP: f64 = 8.0;
+
+/// Whether `position` at `now` is a second click after `last`.
+///
+/// Extracted from [`App::register_title_click`] so it can be tested
+/// without a Wayland window.
+fn is_title_double_click(last: Option<(Point, Instant)>, now: Instant, position: Point) -> bool {
+    last.is_some_and(|(previous, at)| {
+        now.saturating_duration_since(at) < TITLE_DOUBLE_CLICK
+            && (previous.x - position.x).abs() <= TITLE_DOUBLE_CLICK_SLOP
+            && (previous.y - position.y).abs() <= TITLE_DOUBLE_CLICK_SLOP
+    })
+}
+
 fn resize_edge(bits: u8) -> xdg_toplevel::ResizeEdge {
     match bits & 0xf {
         1 => xdg_toplevel::ResizeEdge::Top,
@@ -2554,8 +2675,8 @@ impl App {
     /// resize grab when the pointer is near the surface border — exactly like the
     /// header asks for `move`.
     ///
-    /// Aplikacje Luny rysują własny HeaderBar (CSD), więc przy krawędzi muszą
-    /// poprosić kompozytor o grab resize — tak samo, jak pasek tytułu prosi o move.
+    /// Luna applications draw their own HeaderBar (CSD), so near the edge they must
+    /// ask the compositor for a resize grab — just as the title bar asks for move.
     fn resize_edges_at(&self, position: Point) -> Option<u8> {
         if self.maximized || !matches!(self.target, Target::Window(_)) {
             return None;
@@ -2625,6 +2746,7 @@ impl PointerHandler for App {
                     // Serial jest wymagany przez `xdg_toplevel.move`/`resize`.
                     self.last_serial = serial;
                     self.last_pointer_serial = serial;
+                    self.last_pointer_pos = Some(position);
 
                     // Krawędź/róg okna CSD: przejmujemy wciśnięcie i prosimy
                     // kompozytor o resize. Nie przekazujemy go do aplikacji,
@@ -2675,7 +2797,12 @@ impl PointerHandler for App {
                     if dx == 0.0 && dy == 0.0 {
                         continue;
                     }
-                    self.queue(Event::Scroll(ScrollEvent { position, dx, dy }));
+                    self.queue(Event::Scroll(ScrollEvent {
+                        position,
+                        dx,
+                        dy,
+                        modifiers: self.modifiers,
+                    }));
                 }
             }
         }
@@ -2889,10 +3016,10 @@ impl DataDeviceHandler for App {
 }
 
 impl App {
-    /// Akceptuje ofertę przeciągania, jeśli zawiera pliki (`text/uri-list`).
+    /// Accepts a drag offer if it contains files (`text/uri-list`).
     ///
-    /// Bez `accept` źródło dostaje informację, że upuszczenie jest niemożliwe
-    /// (i np. przeglądarka pokaże „zakaz”).
+    /// Without `accept`, the source is told that dropping is impossible
+    /// (and e.g. a browser shows "forbidden").
     fn accept_drag(&mut self, device: &WlDataDevice) {
         let Some(data) = device.data::<DataDeviceData>() else {
             return;
@@ -2908,7 +3035,7 @@ impl App {
         offer.accept_mime_type(offer.serial, Some(mime));
     }
 
-    /// Wczytuje `text/uri-list` z upuszczonej oferty w wątku tła.
+    /// Reads `text/uri-list` from the dropped offer in a background thread.
     fn read_drop(&mut self, device: &WlDataDevice) {
         if self.drop_busy.swap(true, Ordering::SeqCst) {
             return;
@@ -3041,10 +3168,10 @@ impl Dispatch<wl_region::WlRegion, ()> for App {
     }
 }
 
-/// Linia `text/uri-list` dla jednej ścieżki (`file:///home/…`).
+/// A `text/uri-list` line for a single path (`file:///home/…`).
 ///
-/// Kodujemy wszystko poza znakami unreserved i `/` — spacje, `#`, `?`
-/// i znaki spoza ASCII muszą być procentowane, inaczej odbiorca utnie ścieżkę.
+/// We encode everything except unreserved characters and `/` — spaces, `#`, `?`
+/// and non-ASCII characters must be percent-encoded, otherwise the recipient truncates the path.
 fn file_uri(path: &std::path::Path) -> String {
     let mut out = String::from("file://");
     for byte in path.to_string_lossy().bytes() {
@@ -3058,7 +3185,7 @@ fn file_uri(path: &std::path::Path) -> String {
     out
 }
 
-/// Pierwszy MIME z oferty nadający się na pliki (`text/uri-list`, potem `text/plain`).
+/// First MIME type from the offer suitable for files (`text/uri-list`, then `text/plain`).
 fn drag_mime(
     offer: &smithay_client_toolkit::data_device_manager::data_offer::DragOffer,
 ) -> Option<String> {
@@ -3076,7 +3203,7 @@ fn drag_mime(
     })
 }
 
-/// Dekoduje `%XX` (UTF-8) ze ścieżki URI.
+/// Decodes `%XX` (UTF-8) from a URI path.
 fn percent_decode(value: &str) -> String {
     let bytes = value.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
@@ -3096,7 +3223,7 @@ fn percent_decode(value: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// Zamienia `file://…` na ścieżkę lokalną (obsługuje `file:///…` i `file://localhost/…`).
+/// Converts `file://…` into a local path (supports `file:///…` and `file://localhost/…`).
 fn uri_to_path(line: &str) -> Option<PathBuf> {
     let line = line.trim();
     if line.is_empty() || line.starts_with('#') {
@@ -3114,12 +3241,12 @@ fn uri_to_path(line: &str) -> Option<PathBuf> {
         .then(|| PathBuf::from(percent_decode(line)))
 }
 
-/// Parsuje `text/uri-list` (linie CRLF, komentarze `#`).
+/// Parses `text/uri-list` (CRLF lines, `#` comments).
 pub fn parse_uri_list(text: &str) -> Vec<PathBuf> {
     text.lines().filter_map(uri_to_path).collect()
 }
 
-/// Parsuje listę ścieżek (jedna na linię) — zapas dla odbiorców wysyłających `text/plain`.
+/// Parses a path list (one per line) — fallback for recipients sending `text/plain`.
 pub fn parse_path_list(text: &str) -> Vec<PathBuf> {
     text.lines()
         .map(str::trim)
@@ -3128,7 +3255,7 @@ pub fn parse_path_list(text: &str) -> Vec<PathBuf> {
         .collect()
 }
 
-/// Zawartość `text/uri-list` (linie CRLF, na końcu pusta linia).
+/// Contents of `text/uri-list` (CRLF lines, empty line at the end).
 pub fn uri_list(paths: &[PathBuf]) -> String {
     let mut out = String::new();
     for path in paths {
@@ -3204,6 +3331,34 @@ mod tests {
             Some(wl_pointer::AxisSource::Wheel),
         );
         assert_eq!(dy, libluna_core::SCROLL_NOTCH_PX);
+    }
+
+    #[test]
+    fn title_double_click_needs_two_close_clicks_in_time() {
+        let start = Instant::now();
+        let position = Point::new(120.0, 16.0);
+        let first = Some((position, start));
+
+        // Dwa kliknięcia w to samo miejsce w 200 ms = dwuklik.
+        assert!(is_title_double_click(
+            first,
+            start + Duration::from_millis(200),
+            position
+        ));
+        // Za późno — to dwa osobne kliknięcia (przeciąganie okna).
+        assert!(!is_title_double_click(
+            first,
+            start + Duration::from_millis(700),
+            position
+        ));
+        // Za daleko — użytkownik przesunął kursor, więc nie ma dwukliku.
+        assert!(!is_title_double_click(
+            first,
+            start + Duration::from_millis(100),
+            Point::new(200.0, 16.0)
+        ));
+        // Pierwsze kliknięcie nigdy nie jest dwuklikiem.
+        assert!(!is_title_double_click(None, start, position));
     }
 
     #[test]
@@ -3293,6 +3448,59 @@ mod tests {
         // Nie bierzemy HTML ani obrazków, gdy w ofercie jest tekst.
         assert_eq!(clipboard_mime_rank("text/html"), None);
         assert_eq!(clipboard_mime_rank("image/png"), None);
+    }
+
+    #[test]
+    fn app_config_poll_accepts_a_stateful_closure() {
+        use std::cell::Cell;
+        use std::rc::Rc;
+
+        let calls = Rc::new(Cell::new(0));
+        let counter = Rc::clone(&calls);
+        let config = AppConfig::new("App").poll(move || {
+            counter.set(counter.get() + 1);
+            counter.get() == 2
+        });
+        let poll = config.on_poll.as_ref().expect("poll hook registered");
+        assert!(!poll());
+        assert!(poll());
+        assert_eq!(calls.get(), 2);
+    }
+
+    #[test]
+    fn gpu_is_preferred_unless_explicitly_disabled() {
+        assert!(gpu_requested(None));
+        assert!(gpu_requested(Some("1")));
+        assert!(gpu_requested(Some("yes")));
+        assert!(!gpu_requested(Some("")));
+        assert!(!gpu_requested(Some("0")));
+    }
+
+    #[test]
+    fn consecutive_pointer_motion_is_coalesced() {
+        use libluna_core::{Modifiers, Point};
+
+        let mut pending = Vec::new();
+        let motion = |x: f64| Event::PointerMotion {
+            position: Point::new(x, x),
+            modifiers: Modifiers::NONE,
+        };
+        assert!(!push_pending_event(&mut pending, motion(1.0)));
+        assert!(push_pending_event(&mut pending, motion(2.0)));
+        assert!(push_pending_event(&mut pending, motion(3.0)));
+        assert_eq!(pending.len(), 1);
+        assert_eq!(
+            pending[0],
+            motion(3.0),
+            "only the latest motion position should reach the frame"
+        );
+
+        // A non-motion event stays between motions: motion after a button press is kept.
+        assert!(!push_pending_event(&mut pending, Event::PointerLeave));
+        assert!(!push_pending_event(&mut pending, motion(4.0)));
+        assert_eq!(pending.len(), 3);
+        assert_eq!(pending[1], Event::PointerLeave);
+        assert_eq!(pending[2], motion(4.0));
     }
 
     #[test]

@@ -8,8 +8,8 @@ use libluna_core::{
     Accent, Color, Easing, Event, Insets, KeyEvent, Point, PointerButton, Rect, Size, Theme,
     ThemePreference, ThemeSettings,
 };
-use libluna_i18n::{tr, Locale};
-use libluna_render::TextEngine;
+use libluna_i18n::{Locale, LunaI18n};
+use libluna_render::{TextEngine, TextLayout};
 use libluna_widgets::layout::{Layout as Tree, LayoutCtx, Node};
 use libluna_widgets::{
     clipboard_command, ActionRow, BottomSheet, Button, Card, CheckButton, ControlsLayout,
@@ -56,6 +56,8 @@ pub enum Popover {
 /// Stan aplikacji demo, który nie należy do warstwy platformy ani do widgetów.
 #[derive(Clone)]
 pub struct Demo {
+    /// Instancja tłumaczeń należąca do demo (aplikacja decyduje o języku).
+    pub i18n: LunaI18n,
     pub option_a: bool,
     pub volume: f64,
     pub volume_dragging: bool,
@@ -140,7 +142,14 @@ pub enum PasteTarget {
 
 impl Default for Demo {
     fn default() -> Self {
+        Self::with_i18n(crate::i18n::new("en"))
+    }
+}
+
+impl Demo {
+    pub fn with_i18n(i18n: LunaI18n) -> Self {
         Self {
+            i18n,
             option_a: true,
             volume: 0.65,
             volume_dragging: false,
@@ -214,6 +223,16 @@ impl Default for Demo {
             paste_target: None,
         }
     }
+
+    /// Tłumaczy klucz w instancji i18n tego demo.
+    pub fn tr(&self, key: &str) -> String {
+        self.i18n.tr(key).to_owned()
+    }
+
+    /// Tłumaczy klucz z podstawieniem `{argumentów}`.
+    pub fn tr_args(&self, key: &str, args: &[(&str, &str)]) -> String {
+        self.i18n.tr_args(key, args)
+    }
 }
 
 /// Prostokąty interaktywnych elementów — wspólne dla rysowania i hit-testingu.
@@ -256,23 +275,23 @@ fn segment_labels() -> [&'static str; 3] {
 }
 
 /// Pasek tytułu z tytułem i kontrolkami okna po prawej.
-fn header_bar() -> HeaderBar {
+fn header_bar(demo: &Demo) -> HeaderBar {
     HeaderBar::new()
-        .title(tr("Application"))
+        .title(demo.tr("Application"))
         .controls(ControlsSide::Right)
 }
 
 /// Lista nawigacji z aktualnie przetłumaczonymi etykietami (kolejność stała).
-pub fn make_nav() -> NavList {
+pub fn make_nav(demo: &Demo) -> NavList {
     NavList::new(vec![
-        NavEntry::Item(tr("Overview")),
-        NavEntry::Item(tr("Account")),
-        NavEntry::Item(tr("Appearance")),
-        NavEntry::Item(tr("Notifications")),
-        NavEntry::Section(tr("Advanced")),
-        NavEntry::Item(tr("Network")),
-        NavEntry::Item(tr("System")),
-        NavEntry::Item(tr("Widgets")),
+        NavEntry::Item(demo.tr("Overview")),
+        NavEntry::Item(demo.tr("Account")),
+        NavEntry::Item(demo.tr("Appearance")),
+        NavEntry::Item(demo.tr("Notifications")),
+        NavEntry::Section(demo.tr("Advanced")),
+        NavEntry::Item(demo.tr("Network")),
+        NavEntry::Item(demo.tr("System")),
+        NavEntry::Item(demo.tr("Widgets")),
     ])
 }
 
@@ -282,14 +301,14 @@ pub fn is_gallery(demo: &Demo) -> bool {
 }
 
 /// Pozycje menu „☰" (aktualnie przetłumaczone).
-pub fn menu_entries() -> Menu {
+pub fn menu_entries(demo: &Demo) -> Menu {
     Menu::new(vec![
-        MenuEntry::action(tr("New Window")).shortcut("Ctrl+N"),
-        MenuEntry::action(tr("Keyboard Shortcuts")),
+        MenuEntry::action(demo.tr("New Window")).shortcut("Ctrl+N"),
+        MenuEntry::action(demo.tr("Keyboard Shortcuts")),
         MenuEntry::separator(),
-        MenuEntry::action(tr("Settings")),
-        MenuEntry::action(tr("Style")),
-        MenuEntry::action(tr("About")),
+        MenuEntry::action(demo.tr("Settings")),
+        MenuEntry::action(demo.tr("Style")),
+        MenuEntry::action(demo.tr("About")),
     ])
 }
 
@@ -304,7 +323,7 @@ pub fn tab_bar(demo: &Demo) -> TabBar {
         .tabs
         .tabs()
         .iter()
-        .map(|t| Tab::new(tr(&t.title)).closable(t.closable))
+        .map(|t| Tab::new(demo.tr(&t.title)).closable(t.closable))
         .collect();
     let mut bar = TabBar::with_tabs(tabs);
     bar.set_selected(demo.tabs.selected());
@@ -314,7 +333,7 @@ pub fn tab_bar(demo: &Demo) -> TabBar {
 
 /// Pasek ścieżki demo z przetłumaczonymi etykietami (składniki to klucze i18n).
 pub fn path_bar(demo: &Demo) -> PathBar {
-    let mut bar = PathBar::new(demo.path.components().iter().map(|k| tr(k)));
+    let mut bar = PathBar::new(demo.path.components().iter().map(|k| demo.tr(k)));
     bar.set_hovered(demo.path_hover);
     bar
 }
@@ -328,7 +347,7 @@ pub fn visible_indices(demo: &Demo) -> Vec<usize> {
     }
     all.iter()
         .enumerate()
-        .filter(|(_, it)| tr(&it.label).to_lowercase().contains(&query))
+        .filter(|(_, it)| demo.tr(&it.label).to_lowercase().contains(&query))
         .map(|(i, _)| i)
         .collect()
 }
@@ -343,7 +362,7 @@ pub fn item_view(demo: &Demo) -> ItemView {
         .iter()
         .map(|&i| {
             let it = &demo.items.items()[i];
-            let mut item = Item::new(tr(&it.label)).kind(it.kind);
+            let mut item = Item::new(demo.tr(&it.label)).kind(it.kind);
             if let Some(detail) = &it.detail {
                 item = item.detail(detail.clone());
             }
@@ -369,32 +388,41 @@ pub fn empty_state(demo: &Demo) -> Option<StatusPage> {
     let query = demo.search.text().trim();
     if !query.is_empty() {
         if visible_indices(demo).is_empty() {
-            return Some(StatusPage::new(tr("No results")).action(tr("Clear")));
+            return Some(StatusPage::new(demo.tr("No results")).action(demo.tr("Clear")));
         }
         None
     } else if demo.items.is_empty() {
-        Some(StatusPage::new(tr("Nothing here")))
+        Some(StatusPage::new(demo.tr("Nothing here")))
     } else {
         None
     }
 }
 
 /// Kody języków i kontrolka wyboru (nazwy natywne).
-pub fn language_dropdown(codes: &[String]) -> DropDown {
+pub fn language_dropdown(demo: &Demo, codes: &[String]) -> DropDown {
     let names: Vec<String> = codes
         .iter()
-        .map(|c| libluna_i18n::language_name(c).unwrap_or_else(|| c.to_uppercase()))
+        .map(|c| {
+            demo.i18n
+                .language_name(c)
+                .map(str::to_owned)
+                .unwrap_or_else(|| c.to_uppercase())
+        })
         .collect();
     let mut dd = DropDown::new(names);
-    let current = libluna_i18n::locale().language().to_owned();
+    let current = demo.i18n.language_code().to_owned();
     if let Some(i) = codes.iter().position(|c| *c == current) {
         dd.set_selected(i);
     }
     dd
 }
 
-fn theme_switcher(preference: ThemePreference, hovered: Option<usize>) -> ViewSwitcher {
-    let mut vs = ViewSwitcher::new(segment_labels().map(tr));
+fn theme_switcher(
+    demo: &Demo,
+    preference: ThemePreference,
+    hovered: Option<usize>,
+) -> ViewSwitcher {
+    let mut vs = ViewSwitcher::new(segment_labels().map(|key| demo.tr(key)));
     let index = ThemePreference::ALL
         .iter()
         .position(|p| *p == preference)
@@ -404,8 +432,8 @@ fn theme_switcher(preference: ThemePreference, hovered: Option<usize>) -> ViewSw
     vs
 }
 
-fn view_switcher(view_mode: usize, hovered: Option<usize>) -> ViewSwitcher {
-    let mut vs = ViewSwitcher::new([tr("List"), tr("Grid")]);
+fn view_switcher(demo: &Demo, view_mode: usize, hovered: Option<usize>) -> ViewSwitcher {
+    let mut vs = ViewSwitcher::new([demo.tr("List"), demo.tr("Grid")]);
     vs.set_selected(view_mode);
     vs.set_hovered(hovered);
     vs
@@ -415,20 +443,20 @@ fn view_switcher(view_mode: usize, hovered: Option<usize>) -> ViewSwitcher {
 pub fn popover_menu(
     size: Size,
     theme: &Theme,
-    text: &TextEngine,
+    text: &dyn TextLayout,
     lay: &Layout,
     demo: &Demo,
 ) -> Option<(Rect, Menu)> {
     let viewport = Rect::from_xywh(0.0, 0.0, size.width, size.height);
     match demo.popover? {
         Popover::Menu => {
-            let menu = menu_entries();
+            let menu = menu_entries(demo);
             let w = menu.width(text, theme);
             Some((menu.place(lay.burger, w, viewport, theme), menu))
         }
         Popover::Language => {
-            let codes = libluna_i18n::languages();
-            let menu = language_dropdown(&codes).menu();
+            let codes = demo.i18n.languages();
+            let menu = language_dropdown(demo, &codes).menu();
             let w = menu.width(text, theme);
             Some((menu.place(lay.language, w, viewport, theme), menu))
         }
@@ -436,7 +464,7 @@ pub fn popover_menu(
         Popover::Options => None,
         // Wybór stylu: „Domyślny” + style z plików.
         Popover::Styles => {
-            let mut entries = vec![MenuEntry::action(tr("Default"))];
+            let mut entries = vec![MenuEntry::action(demo.tr("Default"))];
             for style in style_list() {
                 entries.push(MenuEntry::action(style.name));
             }
@@ -479,7 +507,7 @@ pub fn layout(size: Size, theme: &Theme, demo: &Demo) -> Layout {
 
     // Pasek tytułu jako widget: kontrolki okna + obszar na treść.
     let header_rect = Rect::from_xywh(0.0, 0.0, size.width, header_h);
-    let header = header_bar().controls_layout(header_rect, theme);
+    let header = header_bar(demo).controls_layout(header_rect, theme);
     let hb_cy = header_rect.center().y;
     let content = header.content;
     let sidebar_button = Rect::from_xywh(content.x(), hb_cy - control / 2.0, control, control);
@@ -671,21 +699,21 @@ pub fn handle_events(
     events: &[Event],
     size: Size,
     theme: &Theme,
-    text: &TextEngine,
+    text: &dyn TextLayout,
     demo: &mut Demo,
 ) {
     let lay = layout(size, theme, demo);
-    let theme_vs = ViewSwitcher::new(segment_labels().map(tr));
-    let view_vs = ViewSwitcher::new([tr("List"), tr("Grid")]);
+    let theme_vs = ViewSwitcher::new(segment_labels().map(|key| demo.tr(key)));
+    let view_vs = ViewSwitcher::new([demo.tr("List"), demo.tr("Grid")]);
     let tabs_bar = tab_bar(demo);
     let path = path_bar(demo);
     let items = item_view(demo);
     let visible = visible_indices(demo);
-    let nav = make_nav();
+    let nav = make_nav(demo);
     let slider = Slider::new(demo.volume);
     let popover = popover_menu(size, theme, text, &lay, demo);
     let header_rect = Rect::from_xywh(0.0, 0.0, size.width, theme.metrics.headerbar.height);
-    let header = header_bar();
+    let header = header_bar(demo);
 
     demo.files_scroll
         .set_content_height(items.content_height(lay.items, theme));
@@ -758,9 +786,9 @@ pub fn handle_events(
                             let ol = options_layout(size, theme, &lay);
                             let mut stepper =
                                 Stepper::new(demo.icon_size, ICON_MIN, ICON_MAX).step(8);
-                            let mut radios = sort_options();
+                            let mut radios = sort_options(demo);
                             radios.set_selected(demo.sort);
-                            let mut check = CheckButton::new(tr("Show hidden files"));
+                            let mut check = CheckButton::new(demo.tr("Show hidden files"));
                             check.set_checked(demo.show_hidden);
                             if stepper.click_at(ol.stepper, theme, p) {
                                 demo.icon_size = stepper.value();
@@ -780,9 +808,9 @@ pub fn handle_events(
                                 if let Some(entry) = menu.index_at(*panel, p, theme) {
                                     match kind {
                                         Popover::Language => {
-                                            let codes = libluna_i18n::languages();
+                                            let codes = demo.i18n.languages();
                                             if let Some(code) = codes.get(entry) {
-                                                libluna_i18n::set_locale(Locale::new(code));
+                                                demo.i18n.set_locale(Locale::new(code));
                                             }
                                         }
                                         Popover::Menu if entry == STYLE_ENTRY => {
@@ -945,7 +973,8 @@ pub fn handle_events(
                     let ol = options_layout(size, theme, &lay);
                     demo.options_stepper_hover = Stepper::new(demo.icon_size, ICON_MIN, ICON_MAX)
                         .side_at(ol.stepper, theme, position);
-                    demo.options_radio_hover = sort_options().index_at(ol.radios, position, theme);
+                    demo.options_radio_hover =
+                        sort_options(demo).index_at(ol.radios, position, theme);
                     demo.options_check_hover = CheckButton::new("").hit(ol.check, position);
                     continue;
                 }
@@ -1071,7 +1100,7 @@ pub fn handle_events(
                         apply_accent(settings, demo, Accent::ALL[(idx + 1) % Accent::ALL.len()]);
                     }
                     // `g` — następny język
-                    0x67 => cycle_language(),
+                    0x67 => cycle_language(demo),
                     // `b` — pokaż/ukryj pasek dolny
                     0x62 => demo.show_bottom_bar = !demo.show_bottom_bar,
                     // `s` — pokaż/ukryj pasek boczny
@@ -1183,19 +1212,19 @@ fn apply_accent(settings: &mut ThemeSettings, demo: &mut Demo, accent: Accent) {
     }
     demo.prev_accent = settings.accent();
     settings.set_accent(accent);
-    demo.toast = Toast::new(tr("Accent changed")).action(tr("Undo"));
+    demo.toast = Toast::new(demo.tr("Accent changed")).action(demo.tr("Undo"));
     demo.toast.show_animated();
 }
 
-fn cycle_language() {
-    let languages = libluna_i18n::languages();
+fn cycle_language(demo: &mut Demo) {
+    let languages = demo.i18n.languages();
     if languages.is_empty() {
         return;
     }
-    let current = libluna_i18n::locale().language().to_owned();
+    let current = demo.i18n.language_code().to_owned();
     let idx = languages.iter().position(|l| *l == current).unwrap_or(0);
     let next = languages[(idx + 1) % languages.len()].clone();
-    libluna_i18n::set_locale(Locale::new(&next));
+    demo.i18n.set_locale(Locale::new(&next));
 }
 
 /// Kieruje pojedyncze zdarzenie klawiatury do pola tekstowego.
@@ -1267,7 +1296,7 @@ fn handle_text_key<T: TextInput>(entry: &mut T, ke: &KeyEvent) -> bool {
 pub fn build_scene(
     scene: &mut libluna_render::Scene,
     theme: &Theme,
-    text: &TextEngine,
+    text: &dyn TextLayout,
     size: Size,
     demo: &Demo,
     preference: ThemePreference,
@@ -1295,7 +1324,11 @@ pub fn build_scene(
         draw_content(&mut paint, lay.area, &lay, demo, preference, accent);
     }
     if demo.show_bottom_bar {
-        draw_statusbar(&mut paint, Rect::from_xywh(0.0, h - STATUS_H, w, STATUS_H));
+        draw_statusbar(
+            demo,
+            &mut paint,
+            Rect::from_xywh(0.0, h - STATUS_H, w, STATUS_H),
+        );
     }
 
     // Popover („☰" lub wybór języka) rysowany na wierzchu.
@@ -1312,7 +1345,7 @@ pub fn build_scene(
     // Dolny panel (modalny) rysowany na samym wierzchu (także w trakcie wygaszania).
     if demo.sheet.progress() > 0.001 {
         let mut sheet = demo.sheet.clone();
-        sheet.set_title(Some(tr("About")));
+        sheet.set_title(Some(demo.tr("About")));
         sheet.paint(&mut paint, size);
         draw_sheet_content(&mut paint, demo, size);
     }
@@ -1365,7 +1398,7 @@ fn draw_sheet_content(paint: &mut PaintCtx, demo: &Demo, size: Size) {
 
     // Pole tekstowe (`Entry`) na górze panelu.
     let mut entry = demo.sheet_entry.clone();
-    entry.set_placeholder(tr("Your name"));
+    entry.set_placeholder(demo.tr("Your name"));
     entry.paint(paint, sheet_entry_rect(size, &theme));
 
     // Strony karuzeli poniżej.
@@ -1373,7 +1406,7 @@ fn draw_sheet_content(paint: &mut PaintCtx, demo: &Demo, size: Size) {
     let pager = &demo.pager;
     paint.scene.push_clip(pages);
     for i in 0..pager.count() {
-        draw_about_page(paint, pager.page_rect(pages, i), i);
+        draw_about_page(paint, pager.page_rect(pages, i), demo, i);
     }
     paint.scene.pop_clip();
 
@@ -1381,12 +1414,15 @@ fn draw_sheet_content(paint: &mut PaintCtx, demo: &Demo, size: Size) {
 }
 
 /// Pojedyncza strona karuzeli w panelu „O aplikacji”.
-fn draw_about_page(paint: &mut PaintCtx, rect: Rect, index: usize) {
+fn draw_about_page(paint: &mut PaintCtx, rect: Rect, demo: &Demo, index: usize) {
     let theme = *paint.theme;
     let (heading, body) = match index {
-        0 => (tr("About"), "libLuna 0.0.1".to_owned()),
-        1 => (tr("Keyboard Shortcuts"), "l · a · g · b · s · v".to_owned()),
-        _ => (tr("License"), "MPL-2.0".to_owned()),
+        0 => (demo.tr("About"), "libLuna 0.0.1".to_owned()),
+        1 => (
+            demo.tr("Keyboard Shortcuts"),
+            "l · a · g · b · s · v".to_owned(),
+        ),
+        _ => (demo.tr("License"), "MPL-2.0".to_owned()),
     };
     let cx = rect.center().x;
     let cy = rect.center().y;
@@ -1412,7 +1448,7 @@ fn draw_headerbar(paint: &mut PaintCtx, bar: Rect, lay: &Layout, demo: &Demo) {
     let theme = *paint.theme;
 
     // Tło, tytuł i kontrolki okna rysuje widget.
-    header_bar().paint(paint, bar, demo.controls_hover);
+    header_bar(demo).paint(paint, bar, demo.controls_hover);
 
     let cy = bar.center().y;
 
@@ -1441,7 +1477,7 @@ fn draw_headerbar(paint: &mut PaintCtx, bar: Rect, lay: &Layout, demo: &Demo) {
     draw_plus(paint, theme.colors.text, plus, 5.0);
 
     // Przycisk „Opcje ▾” jako widget.
-    let mut options = Button::new(tr("Options")).dropdown(true);
+    let mut options = Button::new(demo.tr("Options")).dropdown(true);
     options.set_hovered(demo.options_hover);
     options.paint(paint, lay.options_button);
 
@@ -1461,7 +1497,7 @@ fn draw_sidebar(paint: &mut PaintCtx, lay: &Layout, demo: &Demo) {
         paint.theme.colors.border,
     );
 
-    let mut nav = make_nav();
+    let mut nav = make_nav(demo);
     nav.set_selected(demo.nav_selected);
     nav.set_hovered(demo.nav_hover);
     nav.paint(paint, sb);
@@ -1507,28 +1543,28 @@ fn draw_content(
     // --- Karta 1: Wygląd (3 wiersze) ---
     // Karty pochodzą z silnika układu (`lay`).
     let card = lay.card;
-    Card::new(tr("Appearance")).paint(paint, card);
+    Card::new(demo.tr("Appearance")).paint(paint, card);
 
-    draw_row_label(paint, card, lay.theme_switcher, &tr("Theme"));
-    theme_switcher(preference, demo.theme_hover).paint(paint, lay.theme_switcher);
+    draw_row_label(paint, card, lay.theme_switcher, &demo.tr("Theme"));
+    theme_switcher(demo, preference, demo.theme_hover).paint(paint, lay.theme_switcher);
 
-    draw_row_label(paint, card, lay.accents[0], &tr("Accent color"));
+    draw_row_label(paint, card, lay.accents[0], &demo.tr("Accent color"));
     draw_accent_dots(paint, &lay.accents, accent);
 
-    draw_row_label(paint, card, lay.language, &tr("Language"));
-    let codes = libluna_i18n::languages();
-    language_dropdown(&codes).paint(paint, lay.language);
+    draw_row_label(paint, card, lay.language, &demo.tr("Language"));
+    let codes = demo.i18n.languages();
+    language_dropdown(demo, &codes).paint(paint, lay.language);
 
     // --- Karta 2: Ustawienia ---
     let card2 = lay.card2;
-    Card::new(tr("Settings")).paint(paint, card2);
+    Card::new(demo.tr("Settings")).paint(paint, card2);
 
-    draw_row_label(paint, card2, lay.option_a, &tr("Option A"));
+    draw_row_label(paint, card2, lay.option_a, &demo.tr("Option A"));
     let mut sw = Switch::new(demo.option_a);
     sw.set_hovered(demo.switch_hover);
     sw.paint(paint, lay.option_a);
 
-    draw_row_label(paint, card2, lay.volume_track, &tr("Volume level"));
+    draw_row_label(paint, card2, lay.volume_track, &demo.tr("Volume level"));
     Slider::new(demo.volume).paint(paint, lay.volume_track);
     paint.label_right(
         lay.volume_track.x() - 12.0,
@@ -1539,18 +1575,18 @@ fn draw_content(
         theme.colors.text,
     );
 
-    draw_row_label(paint, card2, lay.view_switcher, &tr("View"));
-    view_switcher(demo.view_mode, demo.view_hover).paint(paint, lay.view_switcher);
+    draw_row_label(paint, card2, lay.view_switcher, &demo.tr("View"));
+    view_switcher(demo, demo.view_mode, demo.view_hover).paint(paint, lay.view_switcher);
 
-    draw_row_label(paint, card2, lay.bottom_bar, &tr("Bottom bar"));
+    draw_row_label(paint, card2, lay.bottom_bar, &demo.tr("Bottom bar"));
     Switch::new(demo.show_bottom_bar).paint(paint, lay.bottom_bar);
 
-    draw_row_label(paint, card2, lay.sidebar_toggle, &tr("Sidebar"));
+    draw_row_label(paint, card2, lay.sidebar_toggle, &demo.tr("Sidebar"));
     Switch::new(demo.sidebar_visible).paint(paint, lay.sidebar_toggle);
 
     // --- Karta 3: Zakładki ---
     let card3 = lay.card3;
-    Card::new(tr("Tabs")).paint(paint, card3);
+    Card::new(demo.tr("Tabs")).paint(paint, card3);
 
     // Wiersz 0: pasek zakładek (widget TabBar).
     tab_bar(demo).paint(paint, lay.tabs);
@@ -1559,12 +1595,16 @@ fn draw_content(
     paint.label_left(
         card3.x() + md,
         lay.tabs_value.center().y,
-        &tr("Active tab"),
+        &demo.tr("Active tab"),
         body,
         weight::NORMAL,
         theme.colors.text,
     );
-    let cur_title = demo.tabs.selected_title().map(tr).unwrap_or_default();
+    let cur_title = demo
+        .tabs
+        .selected_title()
+        .map(|key| demo.tr(key))
+        .unwrap_or_default();
     let pill = Rect::from_xywh(
         lay.tabs_value.right() - md - 150.0,
         lay.tabs_value.y() + 2.0,
@@ -1573,7 +1613,11 @@ fn draw_content(
     );
     if demo.tab_stack.previous_index().is_some() {
         let (out, inc) = demo.tab_stack.frames(pill);
-        let prev_title = demo.tab_prev_title.as_deref().map(tr).unwrap_or_default();
+        let prev_title = demo
+            .tab_prev_title
+            .as_deref()
+            .map(|key| demo.tr(key))
+            .unwrap_or_default();
         paint.scene.push_clip(lay.tabs_value);
         draw_tab_page(paint, out.rect, &prev_title, out.alpha);
         draw_tab_page(paint, inc.rect, &cur_title, inc.alpha);
@@ -1584,11 +1628,11 @@ fn draw_content(
 
     // --- Karta 4: Pliki (PathBar + SearchEntry + ItemView) ---
     let card4 = lay.card4;
-    Card::new(tr("Files")).paint(paint, card4);
+    Card::new(demo.tr("Files")).paint(paint, card4);
     path_bar(demo).paint(paint, lay.path);
 
     let mut search = demo.search.clone();
-    search.set_placeholder(tr("Search"));
+    search.set_placeholder(demo.tr("Search"));
     search.paint(paint, lay.search);
 
     item_view(demo).paint(paint, lay.items);
@@ -1633,7 +1677,7 @@ fn draw_accent_dots(paint: &mut PaintCtx, dots: &[Rect; 9], accent: Accent) {
     }
 }
 
-fn draw_statusbar(paint: &mut PaintCtx, bar: Rect) {
+fn draw_statusbar(demo: &Demo, paint: &mut PaintCtx, bar: Rect) {
     let theme = *paint.theme;
     let body = theme.typography.body.size;
     paint.scene.fill_rect(bar, theme.colors.headerbar_bg);
@@ -1644,12 +1688,12 @@ fn draw_statusbar(paint: &mut PaintCtx, bar: Rect) {
     paint.label_left(
         bar.x() + PAD,
         bar.center().y,
-        &tr("Status: Ready"),
+        &demo.tr("Status: Ready"),
         body,
         weight::NORMAL,
         theme.colors.dim_text,
     );
-    let version = format!("{} 1.0.0", tr("Version"));
+    let version = format!("{} 1.0.0", demo.tr("Version"));
     paint.label_right(
         bar.right() - PAD,
         bar.center().y,
@@ -1721,8 +1765,8 @@ pub struct OptionsLayout {
     pub sep2_y: f64,
 }
 
-fn sort_options() -> RadioGroup {
-    RadioGroup::new([tr("Name"), tr("Date modified"), tr("Size")])
+fn sort_options(demo: &Demo) -> RadioGroup {
+    RadioGroup::new([demo.tr("Name"), demo.tr("Date modified"), demo.tr("Size")])
 }
 
 /// Liczy rozkład popovera opcji (pod przyciskiem „Opcje ▾”).
@@ -1800,7 +1844,7 @@ fn draw_options(paint: &mut PaintCtx, size: Size, lay: &Layout, demo: &Demo) {
     paint.label_left(
         ol.panel.x() + md,
         ol.icon_label_cy,
-        &tr("Icon size"),
+        &demo.tr("Icon size"),
         body,
         weight::NORMAL,
         theme.colors.text,
@@ -1822,12 +1866,12 @@ fn draw_options(paint: &mut PaintCtx, size: Size, lay: &Layout, demo: &Demo) {
     paint.label_left(
         ol.panel.x() + md,
         ol.sort_label_cy,
-        &tr("Sort by"),
+        &demo.tr("Sort by"),
         body,
         weight::NORMAL,
         theme.colors.text,
     );
-    let mut radios = sort_options();
+    let mut radios = sort_options(demo);
     radios.set_selected(demo.sort);
     radios.set_hovered(demo.options_radio_hover);
     radios.paint(paint, ol.radios);
@@ -1842,7 +1886,7 @@ fn draw_options(paint: &mut PaintCtx, size: Size, lay: &Layout, demo: &Demo) {
         theme.colors.border,
     );
 
-    let mut check = CheckButton::new(tr("Show hidden files"));
+    let mut check = CheckButton::new(demo.tr("Show hidden files"));
     check.set_checked(demo.show_hidden);
     check.set_hovered(demo.options_check_hover);
     check.paint(paint, ol.check);

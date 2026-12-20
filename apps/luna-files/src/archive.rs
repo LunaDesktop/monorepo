@@ -13,7 +13,7 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use libluna_i18n::tr;
+use libluna_i18n::LunaI18n;
 
 /// Format archiwum rozpoznawany po nazwie.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -113,18 +113,28 @@ impl Plan {
 
 /// Buduje polecenie pakowania `items` do `dest` (format z rozszerzenia `dest`).
 pub fn compress_plan(items: &[PathBuf], dest: &Path) -> io::Result<Plan> {
+    let i18n = crate::i18n::new("en");
+    compress_plan_with_i18n(items, dest, &i18n)
+}
+
+/// Buduje polecenie pakowania z komunikatami w instancji i18n aplikacji.
+pub fn compress_plan_with_i18n(
+    items: &[PathBuf],
+    dest: &Path,
+    i18n: &LunaI18n,
+) -> io::Result<Plan> {
     let Some(format) = format_of(dest) else {
-        return Err(invalid(tr("Unsupported archive format")));
+        return Err(invalid(i18n.tr("Unsupported archive format")));
     };
     if items.is_empty() {
-        return Err(invalid(tr("Nothing selected")));
+        return Err(invalid(i18n.tr("Nothing selected")));
     }
     let parent = items[0]
         .parent()
-        .ok_or_else(|| invalid(tr("Invalid path")))?
+        .ok_or_else(|| invalid(i18n.tr("Invalid path")))?
         .to_path_buf();
     if items.iter().any(|p| p.parent() != Some(parent.as_path())) {
-        return Err(invalid(tr("Selected items must share one folder")));
+        return Err(invalid(i18n.tr("Selected items must share one folder")));
     }
     // `zip`/`tar`/`7z` zapisują ścieżki względne — podajemy same nazwy, a katalog
     // roboczy ustawiamy na wspólny rodzic. Dzięki temu archiwum nie zawiera
@@ -134,21 +144,21 @@ pub fn compress_plan(items: &[PathBuf], dest: &Path) -> io::Result<Plan> {
         .filter_map(|p| p.file_name().map(|n| n.to_os_string()))
         .collect();
     if names.len() != items.len() {
-        return Err(invalid(tr("Invalid path")));
+        return Err(invalid(i18n.tr("Invalid path")));
     }
     let dest_name = if dest.parent() == Some(parent.as_path()) {
         dest.file_name()
             .map(|n| n.to_os_string())
-            .ok_or_else(|| invalid(tr("Invalid path")))?
+            .ok_or_else(|| invalid(i18n.tr("Invalid path")))?
     } else {
         dest.as_os_str().to_os_string()
     };
 
     let mut plan = match format {
-        Format::Zip => zip_plan(dest_name, &names)?,
+        Format::Zip => zip_plan(dest_name, &names, i18n)?,
         Format::SevenZ => {
             if !on_path("7z") {
-                return Err(missing_tool("7z"));
+                return Err(missing_tool("7z", i18n));
             }
             let mut args = vec![
                 OsString::from("a"),
@@ -184,12 +194,12 @@ pub fn compress_plan(items: &[PathBuf], dest: &Path) -> io::Result<Plan> {
                 args.extend(names);
                 Plan::new("bsdtar", args)
             } else {
-                return Err(missing_tool("tar / bsdtar"));
+                return Err(missing_tool("tar / bsdtar", i18n));
             }
         }
         // RAR tworzymy tylko przez własnościowe `rar`; nasze archiwa tworzymy
         // w formatach otwartych — RAR obsługujemy wyłącznie do wypakowania.
-        Format::Rar => return Err(invalid(tr("Unsupported archive format"))),
+        Format::Rar => return Err(invalid(i18n.tr("Unsupported archive format"))),
     };
     plan.cwd = Some(parent);
     Ok(plan)
@@ -200,7 +210,7 @@ pub fn compress_plan(items: &[PathBuf], dest: &Path) -> io::Result<Plan> {
 /// Kolejność: `zip` (natywne, `-y` zachowuje symlinki) → `bsdtar` (libarchive
 /// pisze ZIP, a `-a` wybiera format z rozszerzenia) → `7z` (p7zip). Dzięki temu
 /// brak pakietu `zip` w systemie nie blokuje tworzenia archiwów.
-fn zip_plan(dest: OsString, names: &[OsString]) -> io::Result<Plan> {
+fn zip_plan(dest: OsString, names: &[OsString], i18n: &LunaI18n) -> io::Result<Plan> {
     if on_path("zip") {
         let mut args = vec![
             OsString::from("-r"),
@@ -233,20 +243,26 @@ fn zip_plan(dest: OsString, names: &[OsString]) -> io::Result<Plan> {
         args.extend_from_slice(names);
         return Ok(Plan::new("7z", args));
     }
-    Err(missing_tool("zip / bsdtar / 7z"))
+    Err(missing_tool("zip / bsdtar / 7z", i18n))
 }
 
-fn missing_tool(tools: &str) -> io::Error {
+fn missing_tool(tools: &str, i18n: &LunaI18n) -> io::Error {
     io::Error::new(
         io::ErrorKind::NotFound,
-        format!("{}: {tools}", tr("Archive tool not found")),
+        format!("{}: {tools}", i18n.tr("Archive tool not found")),
     )
 }
 
 /// Buduje polecenie wypakowania `archive` do katalogu `dest`.
 pub fn extract_plan(archive: &Path, dest: &Path) -> io::Result<Plan> {
+    let i18n = crate::i18n::new("en");
+    extract_plan_with_i18n(archive, dest, &i18n)
+}
+
+/// Buduje polecenie wypakowania z komunikatami w instancji i18n aplikacji.
+pub fn extract_plan_with_i18n(archive: &Path, dest: &Path, i18n: &LunaI18n) -> io::Result<Plan> {
     let Some(format) = format_of(archive) else {
-        return Err(invalid(tr("Unsupported archive format")));
+        return Err(invalid(i18n.tr("Unsupported archive format")));
     };
     let mut plan = if on_path("bsdtar") {
         // libarchive: ZIP, TAR (gz/xz/bz2), 7z, RAR — jedna ścieżka dla wszystkiego.
@@ -308,16 +324,38 @@ pub fn extract_plan(archive: &Path, dest: &Path) -> io::Result<Plan> {
 
 /// Pakuje `items` do `dest`. Blokuje wątek operacji; `cancel` zatrzymuje proces.
 pub fn compress(items: &[PathBuf], dest: &Path, cancel: &AtomicBool) -> io::Result<()> {
-    let plan = compress_plan(items, dest)?;
-    run(&plan, cancel)
+    let i18n = crate::i18n::new("en");
+    compress_with_i18n(items, dest, cancel, &i18n)
+}
+
+/// Pakuje `items` do `dest` z komunikatami w instancji i18n aplikacji.
+pub fn compress_with_i18n(
+    items: &[PathBuf],
+    dest: &Path,
+    cancel: &AtomicBool,
+    i18n: &LunaI18n,
+) -> io::Result<()> {
+    let plan = compress_plan_with_i18n(items, dest, i18n)?;
+    run(&plan, cancel, i18n)
 }
 
 /// Wypakowuje `archive` do `dest` (katalog tworzony, jeśli nie istnieje).
 pub fn extract(archive: &Path, dest: &Path, cancel: &AtomicBool) -> io::Result<()> {
-    validate_archive(archive)?;
+    let i18n = crate::i18n::new("en");
+    extract_with_i18n(archive, dest, cancel, &i18n)
+}
+
+/// Wypakowuje `archive` do `dest` z komunikatami w instancji i18n aplikacji.
+pub fn extract_with_i18n(
+    archive: &Path,
+    dest: &Path,
+    cancel: &AtomicBool,
+    i18n: &LunaI18n,
+) -> io::Result<()> {
+    validate_archive_with_i18n(archive, i18n)?;
     std::fs::create_dir_all(dest)?;
-    let plan = extract_plan(archive, dest)?;
-    run(&plan, cancel)
+    let plan = extract_plan_with_i18n(archive, dest, i18n)?;
+    run(&plan, cancel, i18n)
 }
 
 /// Sprawdza wpisy archiwum przed rozpakowaniem.
@@ -325,11 +363,11 @@ pub fn extract(archive: &Path, dest: &Path, cancel: &AtomicBool) -> io::Result<(
 /// Wymaga `bsdtar` (libarchive), bo lista verbose daje typ wpisu, nazwę i cel
 /// dowiązania. Odrzucamy ścieżki absolutne, `..`, urządzenia/FIFO, dowiązania
 /// poza drzewem oraz wpisy zagnieżdżone pod dowiązaniem (klasyczny escape).
-fn validate_archive(archive: &Path) -> io::Result<()> {
+fn validate_archive_with_i18n(archive: &Path, i18n: &LunaI18n) -> io::Result<()> {
     if !on_path("bsdtar") {
-        return Err(invalid(tr(
-            "Safe archive extraction requires bsdtar (libarchive)",
-        )));
+        return Err(invalid(
+            i18n.tr("Safe archive extraction requires bsdtar (libarchive)"),
+        ));
     }
     let output = Command::new("bsdtar")
         .arg("-tvf")
@@ -337,35 +375,37 @@ fn validate_archive(archive: &Path) -> io::Result<()> {
         .stdin(Stdio::null())
         .output()?;
     if !output.status.success() {
-        return Err(io::Error::other(tr("Cannot list archive entries")));
+        return Err(io::Error::other(
+            i18n.tr("Cannot list archive entries").to_owned(),
+        ));
     }
     let listing = String::from_utf8_lossy(&output.stdout);
     let mut symlinks: Vec<String> = Vec::new();
     for line in listing.lines() {
         let Some((kind, rest)) = split_verbose_entry(line) else {
-            return Err(invalid(tr("Unrecognized archive entry")));
+            return Err(invalid(i18n.tr("Unrecognized archive entry")));
         };
         let (name, link) = match rest.rsplit_once(" -> ") {
             Some((name, target)) => (name.trim(), Some(target.trim())),
             None => (rest.trim(), None),
         };
         if !safe_entry_name(name) {
-            return Err(invalid(tr("Archive entry escapes the destination")));
+            return Err(invalid(i18n.tr("Archive entry escapes the destination")));
         }
         let normalized = name.replace('\\', "/");
         if symlinks
             .iter()
             .any(|prefix| normalized == *prefix || normalized.starts_with(&format!("{prefix}/")))
         {
-            return Err(invalid(tr("Archive entry is nested under a symlink")));
+            return Err(invalid(i18n.tr("Archive entry is nested under a symlink")));
         }
         match kind {
             'l' | 'h' => {
                 let Some(target) = link else {
-                    return Err(invalid(tr("Archive link has no target")));
+                    return Err(invalid(i18n.tr("Archive link has no target")));
                 };
                 if !safe_entry_name(target) {
-                    return Err(invalid(tr("Archive link escapes the destination")));
+                    return Err(invalid(i18n.tr("Archive link escapes the destination")));
                 }
                 let resolved = if kind == 'h' {
                     normalize_relative(Path::new(target))
@@ -376,14 +416,14 @@ fn validate_archive(archive: &Path) -> io::Result<()> {
                     normalize_relative(&parent.join(target))
                 };
                 if resolved.is_none() {
-                    return Err(invalid(tr("Archive link escapes the destination")));
+                    return Err(invalid(i18n.tr("Archive link escapes the destination")));
                 }
                 if kind == 'l' {
                     symlinks.push(normalized);
                 }
             }
             'b' | 'c' | 'p' | 's' => {
-                return Err(invalid(tr("Archive contains a special file")));
+                return Err(invalid(i18n.tr("Archive contains a special file")));
             }
             _ => {}
         }
@@ -455,7 +495,7 @@ pub fn unique_path(dir: &Path, base: &str, extension: &str) -> PathBuf {
     unreachable!()
 }
 
-fn run(plan: &Plan, cancel: &AtomicBool) -> io::Result<()> {
+fn run(plan: &Plan, cancel: &AtomicBool, i18n: &LunaI18n) -> io::Result<()> {
     let mut cmd = Command::new(&plan.program);
     cmd.args(&plan.args)
         .stdin(Stdio::null())
@@ -467,14 +507,17 @@ fn run(plan: &Plan, cancel: &AtomicBool) -> io::Result<()> {
     let mut child = cmd.spawn().map_err(|e| {
         io::Error::new(
             e.kind(),
-            format!("{}: {}", tr("Archive tool not found"), plan.program),
+            format!("{}: {}", i18n.tr("Archive tool not found"), plan.program),
         )
     })?;
     loop {
         if cancel.load(Ordering::SeqCst) {
             let _ = child.kill();
             let _ = child.wait();
-            return Err(io::Error::new(io::ErrorKind::Interrupted, tr("Cancelled")));
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                i18n.tr("Cancelled").to_owned(),
+            ));
         }
         match child.try_wait()? {
             Some(status) => {
