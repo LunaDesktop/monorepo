@@ -1,4 +1,5 @@
 use std::collections::BTreeSet;
+use std::rc::Rc;
 
 use egui::{Color32, RichText};
 
@@ -21,14 +22,20 @@ struct PackageRow {
 }
 
 pub fn show(app: &mut LunaIsoApp, ui: &mut egui::Ui) {
-    ui.heading("Pakiety");
-    ui.label("Wybierz pakiety, które znajdą się w obrazie. Pakiety krytyczne są zablokowane; odznaczenie zależności pokazuje ostrzeżenie.");
+    let i18n = Rc::clone(&app.i18n);
+    let tr = |key: &str| crate::i18n::tr(&i18n, key);
+    let tr_args = |key: &str, args: &[(&str, &str)]| crate::i18n::tr_args(&i18n, key, args);
+
+    ui.heading(tr("Packages"));
+    ui.label(tr(
+        "Choose packages to include in the image. Critical packages are locked; unchecking a dependency shows a warning.",
+    ));
     ui.add_space(6.0);
 
     if app.catalog.is_none() {
         ui.horizontal(|ui| {
             ui.spinner();
-            ui.label("Ładowanie katalogu pakietów...");
+            ui.label(tr("Loading package catalog..."));
         });
         return;
     }
@@ -37,49 +44,51 @@ pub fn show(app: &mut LunaIsoApp, ui: &mut egui::Ui) {
     ui.horizontal_wrapped(|ui| {
         ui.add(
             egui::TextEdit::singleline(&mut app.package_filter.search)
-                .hint_text("Szukaj pakietu lub opisu...")
+                .hint_text(tr("Search package or description..."))
                 .desired_width(240.0),
         );
+        let all_categories = tr("All categories");
+        let selected_category = app
+            .package_filter
+            .category
+            .map(|c| tr(category_key(c)))
+            .unwrap_or_else(|| all_categories.clone());
         egui::ComboBox::from_id_salt("pkg_category")
-            .selected_text(
-                app.package_filter
-                    .category
-                    .map(|c| c.label())
-                    .unwrap_or("Wszystkie kategorie"),
-            )
+            .selected_text(selected_category)
             .show_ui(ui, |ui| {
                 ui.selectable_value(
                     &mut app.package_filter.category,
                     None,
-                    "Wszystkie kategorie",
+                    all_categories.clone(),
                 );
                 for category in PackageCategory::all() {
-                    ui.selectable_value(
-                        &mut app.package_filter.category,
-                        Some(*category),
-                        category.label(),
-                    );
+                    let label = tr(category_key(*category));
+                    ui.selectable_value(&mut app.package_filter.category, Some(*category), label);
                 }
             });
+        let show_label = tr(app.package_filter.show.key());
         egui::ComboBox::from_id_salt("pkg_show")
-            .selected_text(app.package_filter.show.label())
+            .selected_text(show_label)
             .show_ui(ui, |ui| {
                 for option in PackageShowFilter::all() {
-                    ui.selectable_value(&mut app.package_filter.show, *option, option.label());
+                    let label = tr(option.key());
+                    ui.selectable_value(&mut app.package_filter.show, *option, label);
                 }
             });
+        let sort_label = tr(app.package_filter.sort.key());
         egui::ComboBox::from_id_salt("pkg_sort")
-            .selected_text(app.package_filter.sort.label())
+            .selected_text(sort_label)
             .show_ui(ui, |ui| {
                 for option in PackageSort::all() {
-                    ui.selectable_value(&mut app.package_filter.sort, *option, option.label());
+                    let label = tr(option.key());
+                    ui.selectable_value(&mut app.package_filter.sort, *option, label);
                 }
             });
         ui.checkbox(
             &mut app.profile.packages.auto_resolve,
-            "Automatycznie rozwiązuj zależności",
+            tr("Resolve dependencies automatically"),
         );
-        if ui.button("Przywróć domyślny wybór").clicked() {
+        if ui.button(tr("Restore default selection")).clicked() {
             let ctx = ui.ctx().clone();
             app.reset_default_selection(Some(&ctx));
         }
@@ -167,10 +176,12 @@ pub fn show(app: &mut LunaIsoApp, ui: &mut egui::Ui) {
     };
 
     ui.add_space(4.0);
-    ui.label(format!(
-        "Wyświetlono {} pakietów · zaznaczono {} · krytyczne są zablokowane",
-        rows.len(),
-        app.selected_packages.len()
+    ui.label(tr_args(
+        "Showing {shown} packages · {selected} selected · critical packages are locked",
+        &[
+            ("shown", &rows.len().to_string()),
+            ("selected", &app.selected_packages.len().to_string()),
+        ],
     ));
 
     // Ostrzeżenie o odznaczeniu pakietu wymaganego przez inne.
@@ -183,30 +194,51 @@ pub fn show(app: &mut LunaIsoApp, ui: &mut egui::Ui) {
             .inner_margin(egui::Margin::same(10.0))
             .show(ui, |ui| {
                 ui.label(
-                    RichText::new(format!(
-                        "Uwaga: odznaczenie {} może uszkodzić system!",
-                        impact.package
+                    RichText::new(tr_args(
+                        "Warning: unchecking {package} may damage the system!",
+                        &[("package", &impact.package)],
                     ))
                     .strong(),
                 );
-                ui.label(&impact.message);
+                let message = if impact.dependents.is_empty() {
+                    tr_args(
+                        "Unchecking {package} does not break dependencies of selected packages.",
+                        &[("package", &impact.package)],
+                    )
+                } else {
+                    let dependents = impact.dependents.join(", ");
+                    let services = if impact.affected_services.is_empty() {
+                        tr("no data")
+                    } else {
+                        impact.affected_services.join(", ")
+                    };
+                    tr_args(
+                        "Unchecking {package} will break/remove dependencies: {dependents} (services: {services}).",
+                        &[
+                            ("package", &impact.package),
+                            ("dependents", &dependents),
+                            ("services", &services),
+                        ],
+                    )
+                };
+                ui.label(message);
                 if !impact.dependents.is_empty() {
-                    ui.label(format!(
-                        "Zależne zaznaczone pakiety: {}",
-                        impact.dependents.join(", ")
+                    ui.label(tr_args(
+                        "Dependent selected packages: {list}",
+                        &[("list", &impact.dependents.join(", "))],
                     ));
                 }
                 if !impact.affected_services.is_empty() {
-                    ui.label(format!(
-                        "Usługi/funkcje, które przestaną działać: {}",
-                        impact.affected_services.join(", ")
+                    ui.label(tr_args(
+                        "Services/features that will stop working: {list}",
+                        &[("list", &impact.affected_services.join(", "))],
                     ));
                 }
                 ui.horizontal(|ui| {
-                    if ui.button("Odznacz mimo to").clicked() {
+                    if ui.button(tr("Uncheck anyway")).clicked() {
                         app.confirm_removal();
                     }
-                    if ui.button("Anuluj").clicked() {
+                    if ui.button(tr("Cancel")).clicked() {
                         app.cancel_removal();
                     }
                 });
@@ -226,16 +258,16 @@ pub fn show(app: &mut LunaIsoApp, ui: &mut egui::Ui) {
                 .spacing([10.0, 4.0])
                 .show(ui, |ui| {
                     for header in [
-                        "Wybór",
-                        "Nazwa pakietu",
-                        "Wersja",
-                        "Kategoria",
-                        "Rozmiar",
-                        "Zależności",
+                        "Select",
+                        "Package name",
+                        "Version",
+                        "Category",
+                        "Size",
+                        "Dependencies",
                         "Status",
-                        "Ważność",
+                        "Importance",
                     ] {
-                        ui.label(RichText::new(header).strong());
+                        ui.label(RichText::new(tr(header)).strong());
                     }
                     ui.end_row();
                     for row in &rows {
@@ -257,7 +289,7 @@ pub fn show(app: &mut LunaIsoApp, ui: &mut egui::Ui) {
                             detail_click = Some(row.name.clone());
                         }
                         ui.label(&row.version);
-                        ui.label(row.category.label());
+                        ui.label(tr(category_key(row.category)));
                         ui.label(crate::utils::format_size(row.size));
                         ui.label(if row.deps.is_empty() {
                             "—".into()
@@ -266,20 +298,28 @@ pub fn show(app: &mut LunaIsoApp, ui: &mut egui::Ui) {
                         });
                         ui.horizontal(|ui| {
                             if row.installed {
-                                widgets::badge(ui, "instalowany", Color32::from_rgb(100, 170, 240));
+                                widgets::badge(
+                                    ui,
+                                    &tr("installed"),
+                                    Color32::from_rgb(100, 170, 240),
+                                );
                             }
                             if row.available {
                                 widgets::badge(ui, "repo", Color32::from_rgb(140, 200, 130));
                             }
                             if row.orphan {
-                                widgets::badge(ui, "osierocony", Color32::from_rgb(230, 170, 80));
+                                widgets::badge(ui, &tr("orphan"), Color32::from_rgb(230, 170, 80));
                             }
                             if !row.installed && !row.available {
-                                widgets::badge(ui, "niedostępny", Color32::from_rgb(180, 180, 180));
+                                widgets::badge(
+                                    ui,
+                                    &tr("unavailable"),
+                                    Color32::from_rgb(180, 180, 180),
+                                );
                             }
                         });
                         if row.critical {
-                            widgets::badge(ui, "KRYTYCZNY", Color32::from_rgb(240, 100, 100));
+                            widgets::badge(ui, &tr("CRITICAL"), Color32::from_rgb(240, 100, 100));
                         } else {
                             ui.label("—");
                         }
@@ -301,27 +341,34 @@ pub fn show(app: &mut LunaIsoApp, ui: &mut egui::Ui) {
         if let Some(catalog) = &app.catalog {
             if let Some(analyzed) = catalog.find(&name) {
                 ui.add_space(10.0);
-                widgets::section_title(ui, &format!("Szczegóły: {}", analyzed.record.name));
+                widgets::section_title(
+                    ui,
+                    &tr_args("Details: {name}", &[("name", &analyzed.record.name)]),
+                );
                 widgets::card(ui, |ui| {
                     egui::Grid::new("pkg_detail_grid")
                         .num_columns(2)
                         .spacing([18.0, 4.0])
                         .show(ui, |ui| {
-                            widgets::key_value(ui, "Wersja", &analyzed.record.version_full());
-                            widgets::key_value(ui, "Kategoria", analyzed.category.label());
+                            widgets::key_value(ui, &tr("Version"), &analyzed.record.version_full());
                             widgets::key_value(
                                 ui,
-                                "Rozmiar",
+                                &tr("Category"),
+                                &tr(category_key(analyzed.category)),
+                            );
+                            widgets::key_value(
+                                ui,
+                                &tr("Size"),
                                 &crate::utils::format_size(analyzed.record.size_bytes),
                             );
                             widgets::key_value(
                                 ui,
-                                "Repozytorium",
+                                &tr("Repository"),
                                 analyzed.record.repository.as_deref().unwrap_or("—"),
                             );
                             widgets::key_value(
                                 ui,
-                                "Plik paczki",
+                                &tr("Package file"),
                                 analyzed.record.filename.as_deref().unwrap_or("—"),
                             );
                             widgets::key_value(
@@ -329,40 +376,39 @@ pub fn show(app: &mut LunaIsoApp, ui: &mut egui::Ui) {
                                 "SHA-256",
                                 analyzed.record.sha256.as_deref().unwrap_or("—"),
                             );
-                            widgets::key_value(
-                                ui,
-                                "Zainstalowany",
-                                analyzed.record.installed_at.as_deref().unwrap_or(
-                                    if analyzed.record.installed {
-                                        "tak"
+                            let installed_value =
+                                analyzed.record.installed_at.clone().unwrap_or_else(|| {
+                                    tr(if analyzed.record.installed {
+                                        "yes"
                                     } else {
-                                        "nie"
-                                    },
-                                ),
-                            );
+                                        "no"
+                                    })
+                                });
+                            widgets::key_value(ui, &tr("Installed status"), &installed_value);
                             widgets::key_value(
                                 ui,
-                                "Zależności",
+                                &tr("Dependencies"),
                                 &if analyzed.record.dependencies.is_empty() {
-                                    "brak".into()
+                                    tr("none")
                                 } else {
                                     analyzed.record.dependencies.join(", ")
                                 },
                             );
                             widgets::key_value(
                                 ui,
-                                "Wymagany przez",
+                                &tr("Required by"),
                                 &if analyzed.required_by.is_empty() {
-                                    "brak".into()
+                                    tr("none")
                                 } else {
                                     analyzed.required_by.join(", ")
                                 },
                             );
-                            widgets::key_value(
-                                ui,
-                                "Dlaczego ważny",
-                                analyzed.critical_reason.as_deref().unwrap_or("—"),
-                            );
+                            let why = analyzed
+                                .critical_reason
+                                .as_deref()
+                                .map(|reason| crate::i18n::tr_critical_reason(&i18n, reason))
+                                .unwrap_or_else(|| "—".to_owned());
+                            widgets::key_value(ui, &tr("Why it matters"), &why);
                         });
                     if !analyzed.record.description.is_empty() {
                         ui.add_space(4.0);
@@ -371,5 +417,21 @@ pub fn show(app: &mut LunaIsoApp, ui: &mut egui::Ui) {
                 });
             }
         }
+    }
+}
+
+fn category_key(category: PackageCategory) -> &'static str {
+    match category {
+        PackageCategory::SystemCritical => "System critical",
+        PackageCategory::SystemImportant => "System important",
+        PackageCategory::DesktopEnvironment => "Desktop environment",
+        PackageCategory::Network => "Network",
+        PackageCategory::Audio => "Audio",
+        PackageCategory::Graphics => "Graphics",
+        PackageCategory::Development => "Development",
+        PackageCategory::Multimedia => "Multimedia",
+        PackageCategory::UserApplication => "User application",
+        PackageCategory::Optional => "Optional",
+        PackageCategory::Unknown => "Unknown",
     }
 }

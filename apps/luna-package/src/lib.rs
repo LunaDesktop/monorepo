@@ -7,6 +7,7 @@ pub mod cli;
 pub mod error;
 pub mod extract;
 pub mod format;
+pub mod i18n;
 pub mod metadata;
 pub mod registry;
 pub mod run;

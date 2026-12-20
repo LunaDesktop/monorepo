@@ -9,9 +9,9 @@
 //! w tle, więc kolejne wywołania (np. z Flatpaków) nie płacą kosztu startu.
 
 mod access;
-mod i18n;
 mod appchooser;
 mod dbus;
+mod i18n;
 mod picker;
 mod print_dialog;
 mod settings;
@@ -20,8 +20,6 @@ mod uri;
 use std::cell::RefCell;
 use std::error::Error;
 use std::rc::Rc;
-
-use libluna_i18n::LunaI18n;
 
 fn main() -> Result<(), Box<dyn Error>> {
     let i18n = Rc::new(RefCell::new(crate::i18n::from_config()));

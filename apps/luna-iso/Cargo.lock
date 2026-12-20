@@ -1289,6 +1289,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "libluna-i18n"
+version = "0.1.0"
+
+[[package]]
 name = "libredox"
 version = "0.1.25"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1340,6 +1344,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
+name = "luna-i18n"
+version = "0.0.9"
+dependencies = [
+ "libluna-i18n",
+]
+
+[[package]]
 name = "luna-iso"
 version = "0.1.0"
 dependencies = [
@@ -1347,6 +1358,7 @@ dependencies = [
  "eframe",
  "egui",
  "libc",
+ "luna-i18n",
  "serde",
  "serde_json",
  "serde_yaml",

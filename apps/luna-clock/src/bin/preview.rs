@@ -10,7 +10,6 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use libluna_core::{Size, Theme};
-use libluna_i18n::LunaI18n;
 use libluna_render::{Scene, SoftwareRenderer, TextEngine};
 use luna_clock::app::{App, DateChoice, Tab, TimerState};
 use luna_clock::prefs::Prefs;

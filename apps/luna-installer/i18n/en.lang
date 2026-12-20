@@ -182,3 +182,4 @@ Choose a disk to install {system} on = Choose a disk to install {system} on
 Installing {system} on {disk}… = Installing {system} on {disk}…
 Running from the {system} live image = Running from the {system} live image
 Enabled — boot loader is not signed; disable Secure Boot or enroll keys after installation = Enabled — boot loader is not signed; disable Secure Boot or enroll keys after installation
+Only the selected root/swap partitions are formatted; the EFI partition is reused. = Only the selected root/swap partitions are formatted; the EFI partition is reused.

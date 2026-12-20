@@ -48,7 +48,7 @@ build: |
 
   # Tłumaczenia kompozytora (doładowywane w runtime z /usr/share/luna/i18n).
   install -d "${PKGDIR}/usr/share/luna/i18n"
-  install -m644 libluna/crates/libluna-i18n/i18n/*.lang "${PKGDIR}/usr/share/luna/i18n/"
+  install -m644 luna-i18n/i18n/*.lang "${PKGDIR}/usr/share/luna/i18n/"
 
   install -Dm644 LICENSE "${PKGDIR}/usr/share/licenses/${pkgname}/LICENSE"
   install -Dm644 README.md "${PKGDIR}/usr/share/doc/${pkgname}/README.md"

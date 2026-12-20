@@ -78,3 +78,5 @@ Refusing to format a system device = Formatieren eines Systemgeräts abgelehnt
 The device is still mounted = Das Gerät ist noch eingehängt
 Formatting tool not found: {tool} = Formatierungswerkzeug nicht gefunden: {tool}
 Administrator authorization is unavailable (pkexec missing) = Administratorautorisierung nicht verfügbar (pkexec fehlt)
+Virtual disks = Virtuelle Laufwerke
+Zoom = Vergrößerung

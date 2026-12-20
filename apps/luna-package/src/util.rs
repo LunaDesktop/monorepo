@@ -5,7 +5,7 @@ use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use crate::error::{Error, Result};
+use crate::error::Result;
 
 /// `true`, jeśli program jest w `PATH`.
 pub fn on_path(program: &str) -> bool {
@@ -33,10 +33,10 @@ pub fn temp_dir(prefix: &str) -> Result<PathBuf> {
         match fs::create_dir(&dir) {
             Ok(()) => return Ok(dir),
             Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
-            Err(err) => return Err(Error::new(format!("katalog tymczasowy: {err}"))),
+            Err(err) => return Err(crate::err!("temp directory: {err}", err = err)),
         }
     }
-    Err(Error::new("nie można utworzyć katalogu tymczasowego"))
+    Err(crate::err!("could not create temporary directory"))
 }
 
 /// Ścieżka binaru `luna-package` (CLI) — launchery muszą wołać CLI, nie GUI.

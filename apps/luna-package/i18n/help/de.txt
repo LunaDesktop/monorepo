@@ -1,0 +1,72 @@
+### usage
+luna-package — Pakete als deb, rpm, Arch, AppImage, .pag sowie EXE/MSI (Wine) ausführen
+
+Verwendung:
+  luna-package <Befehl> [Optionen]
+
+Befehle:
+  install <Datei>...     Paket ins Register entpacken und Starter anlegen
+  run <Datei>            Paket ohne Installation ausführen (in einer Sandbox)
+  run --installed <ID>   Paket aus dem Register ausführen
+  list                   installierte Pakete anzeigen
+  info <ID|Name>         Details eines installierten Pakets
+  remove <ID|Name>       Paket und seinen Starter aus dem Register entfernen
+  extract <Datei>        Paket nur in ein Verzeichnis entpacken
+  help                   diese Hilfe
+
+Allgemeine Optionen:
+  -h, --help             Hilfe (auch für einen bestimmten Befehl)
+  -V, --version          Version
+
+Beispiele:
+  luna-package run program.AppImage
+  luna-package install hello_1.0_amd64.deb
+  luna-package run --installed hello -- --version
+  luna-package extract foo.rpm -o ./foo-root
+
+Pakete werden in ein privates Verzeichnis entpackt und in einer bubblewrap-Sandbox
+ausgeführt; das Host-System bleibt unverändert.
+### install
+Verwendung: luna-package install <Datei>... [Optionen]
+
+Entpackt ein Paket nach ~/.local/share/luna-package/<ID>/root und erstellt
+einen Starter in ~/.local/bin. Nichts wird systemweit installiert.
+
+Optionen:
+  -n, --name NAME        eigenen Paketnamen vergeben (Starter und ID)
+  --exec PFAD            Programm im Paket wählen (für AppImage mit mehreren Programmen)
+  --no-menu              keinen Eintrag im Anwendungsmenü anlegen (standardmäßig wird einer angelegt)
+  -f, --force            vorhandene Installation mit derselben ID überschreiben
+  -h, --help             diese Hilfe
+### run
+Verwendung: luna-package run <Datei> [Optionen] [-- <Programmargumente>]
+            luna-package run --installed <ID> [Optionen] [-- <Programmargumente>]
+
+Führt ein Paket ohne Installation aus. Das Paket wird in den Cache entpackt
+(~/.cache/luna-package) und in einer bwrap-Sandbox gestartet. AppImage wird direkt
+ausgeführt; mit `--exec` wird das gewählte Programm darin entpackt und gestartet.
+EXE/MSI-Dateien werden über Wine mit einem privaten Prefix ausgeführt.
+
+Optionen:
+  --installed ID         Paket aus dem Register statt aus einer Datei starten
+  --exec PFAD            Programm im Paket wählen (z. B. /usr/bin/foo)
+  --no-sandbox           ohne bwrap starten (das Paket sieht das Host-System)
+  --share-home           das echte Home-Verzeichnis teilen
+  --no-network           Netzwerkzugriff in der Sandbox abschalten
+  --extract-and-run      AppImage: Entpacken erzwingen (APPIMAGE_EXTRACT_AND_RUN)
+  -h, --help             diese Hilfe
+### remove
+Verwendung: luna-package remove <ID|Name>...
+
+Entfernt ein Paket samt Starter in ~/.local/bin aus dem Register.
+### info
+Verwendung: luna-package info <ID|Name>
+### extract
+Verwendung: luna-package extract <Datei> [-o VERZEICHNIS]
+
+Entpackt den Paketinhalt in ein Verzeichnis (standardmäßig <Name>-root neben der Datei).
+Erstellt keinen Starter und führt nichts aus.
+
+Optionen:
+  -o, --output VERZEICHNIS  Zielverzeichnis
+  -h, --help                diese Hilfe

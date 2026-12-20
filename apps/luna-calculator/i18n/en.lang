@@ -1,0 +1,20 @@
+# luna-calculator — katalog tłumaczeń pakietu.
+Standard = Standard
+Scientific = Scientific
+Type an expression = Type an expression
+Invalid expression = Invalid expression
+Division by zero = Division by zero
+Unknown function = Unknown function
+Missing parenthesis = Missing parenthesis
+Unexpected character = Unexpected character
+Expression is too complex = Expression is too complex
+Factorial needs a non-negative integer = Factorial needs a non-negative integer
+Result is not a number = Result is not a number
+Calculator Settings = Calculator Settings
+Angle unit = Angle unit
+Start mode = Start mode
+About Calculator = About Calculator
+Clear history = Clear history
+No calculations yet = No calculations yet
+Standard and scientific calculator for the Luna desktop. = Standard and scientific calculator for the Luna desktop.
+All calculations run locally. No history is saved and no network requests are made. = All calculations run locally. No history is saved and no network requests are made.

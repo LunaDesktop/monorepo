@@ -17,7 +17,7 @@ use libluna_core::{
 };
 use libluna_i18n::LunaI18n;
 use libluna_platform::{Frame, WakeHandle};
-use libluna_render::{TextLayout, wallpaper, ImageData, Scene};
+use libluna_render::{wallpaper, ImageData, Scene, TextLayout};
 use libluna_widgets::display::ellipsize;
 use libluna_widgets::{
     icon, paint_icon_themed, Avatar, Button, ButtonVariant, ContentFit, Entry, IconName, Menu,

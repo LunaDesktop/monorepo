@@ -24,7 +24,6 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use libluna_core::ThemeSettings;
-use libluna_i18n::LunaI18n;
 use libluna_platform::{run, AppConfig, Frame};
 
 /// Uruchamia okno powitania (binarka `luna-welcome`).

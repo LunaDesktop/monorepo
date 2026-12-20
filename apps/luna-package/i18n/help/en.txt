@@ -1,0 +1,72 @@
+### usage
+luna-package — run deb, rpm, Arch, AppImage, .pag and EXE/MSI (Wine) packages
+
+Usage:
+  luna-package <command> [options]
+
+Commands:
+  install <file>...     unpack a package into the registry and create a launcher
+  run <file>            run a package without installing (in a sandbox)
+  run --installed <ID>  run a package from the registry
+  list                  list installed packages
+  info <ID|name>        details of an installed package
+  remove <ID|name>      remove a package from the registry and its launcher
+  extract <file>        only unpack a package into a directory
+  help                  this help
+
+General options:
+  -h, --help            help (also for a specific command)
+  -V, --version         version
+
+Examples:
+  luna-package run program.AppImage
+  luna-package install hello_1.0_amd64.deb
+  luna-package run --installed hello -- --version
+  luna-package extract foo.rpm -o ./foo-root
+
+Packages are unpacked into a private directory and run in a bubblewrap
+sandbox; the host system remains untouched.
+### install
+Usage: luna-package install <file>... [options]
+
+Unpacks a package into ~/.local/share/luna-package/<ID>/root and creates
+a launcher in ~/.local/bin. Nothing is installed system-wide.
+
+Options:
+  -n, --name NAME       give the package a custom name (launcher and ID)
+  --exec PATH           choose a program inside the package (for multi-program AppImage)
+  --no-menu             do not add an application menu entry (added by default)
+  -f, --force           overwrite an existing installation with the same ID
+  -h, --help            this help
+### run
+Usage: luna-package run <file> [options] [-- <program arguments>]
+        luna-package run --installed <ID> [options] [-- <program arguments>]
+
+Runs a package without installing it. The package is unpacked into the cache
+(~/.cache/luna-package) and run in a bwrap sandbox. AppImage is run directly;
+with `--exec` the selected program inside it is unpacked and run. EXE/MSI files
+are run through Wine with a private prefix.
+
+Options:
+  --installed ID        run a package from the registry instead of a file
+  --exec PATH           choose a program inside the package (e.g. /usr/bin/foo)
+  --no-sandbox          run without bwrap (the package sees the host system)
+  --share-home          share the real home directory
+  --no-network          cut off network access in the sandbox
+  --extract-and-run     AppImage: force extraction (APPIMAGE_EXTRACT_AND_RUN)
+  -h, --help            this help
+### remove
+Usage: luna-package remove <ID|name>...
+
+Removes a package from the registry together with its launcher in ~/.local/bin.
+### info
+Usage: luna-package info <ID|name>
+### extract
+Usage: luna-package extract <file> [-o DIRECTORY]
+
+Unpacks the package contents into a directory (default: <name>-root next to the file).
+Does not create a launcher and does not run anything.
+
+Options:
+  -o, --output DIRECTORY  destination directory
+  -h, --help              this help

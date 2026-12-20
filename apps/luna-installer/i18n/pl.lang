@@ -182,3 +182,4 @@ Choose a disk to install {system} on = Wybierz dysk, na którym zainstalujesz {s
 Installing {system} on {disk}… = Instalowanie {system} na {disk}…
 Running from the {system} live image = Uruchomiono z obrazu live {system}
 Enabled — boot loader is not signed; disable Secure Boot or enroll keys after installation = Włączony — program rozruchowy nie jest podpisany; wyłącz Secure Boot lub dodaj klucze po instalacji
+Only the selected root/swap partitions are formatted; the EFI partition is reused. = Formatowane są tylko wybrane partycje główna/wymiany; partycja EFI zostanie użyta ponownie.

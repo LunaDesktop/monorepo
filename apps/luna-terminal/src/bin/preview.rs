@@ -7,7 +7,6 @@ use std::error::Error;
 use std::time::{Duration, Instant};
 
 use libluna_core::{Color, Size, Theme};
-use libluna_i18n::LunaI18n;
 use libluna_render::{Scene, SoftwareRenderer, TextEngine};
 use luna_terminal::app::EggState;
 use luna_terminal::prefs::Prefs;

@@ -9,8 +9,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use libluna_core::{Size, Theme};
-use libluna_i18n::LunaI18n;
-use libluna_render::{TextLayout, Scene, SoftwareRenderer, TextEngine};
+use libluna_render::{Scene, SoftwareRenderer, TextEngine, TextLayout};
 use luna_calculator::app::{App, Mode};
 use luna_calculator::eval::AngleMode;
 use luna_calculator::prefs::Prefs;
@@ -26,7 +25,7 @@ const WIDE: Size = Size {
 };
 
 fn main() -> Result<(), Box<dyn Error>> {
-    let i18n = Rc::new(RefCell::new(LunaI18n::new("pl")));
+    let i18n = Rc::new(RefCell::new(luna_calculator::i18n::new("pl")));
     let text = TextEngine::system();
     let dark = Theme::dark();
     let light = Theme::light();

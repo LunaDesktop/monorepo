@@ -9,136 +9,82 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
+use libluna_i18n::LunaI18n;
+
 use crate::bail;
-use crate::error::{Error, Result};
+use crate::error::Result;
 use crate::format::Format;
 use crate::{extract, metadata, registry, run, util};
 
-const USAGE: &str = "\
-luna-package — uruchamiaj paczki deb, rpm, Arch, AppImage, .pag oraz EXE/MSI (Wine)
+const HELP_EN: &str = include_str!("../i18n/help/en.txt");
+const HELP_PL: &str = include_str!("../i18n/help/pl.txt");
+const HELP_DE: &str = include_str!("../i18n/help/de.txt");
 
-Użycie:
-  luna-package <komenda> [opcje]
+fn help_text(i18n: &LunaI18n, topic: &str) -> &'static str {
+    let all = match i18n.language_code() {
+        "pl" => HELP_PL,
+        "de" => HELP_DE,
+        _ => HELP_EN,
+    };
+    let marker = format!("### {topic}\n");
+    let Some(start) = all.find(&marker).map(|index| index + marker.len()) else {
+        return "";
+    };
+    let rest = &all[start..];
+    let end = rest.find("\n### ").unwrap_or(rest.len());
+    rest[..end].trim_end_matches('\n')
+}
 
-Komendy:
-  install <plik>...     rozpakuj paczkę do rejestru i utwórz launcher
-  run <plik>            uruchom paczkę bez instalowania (w sandboxie)
-  run --installed <ID>  uruchom paczkę z rejestru
-  list                  pokaż zainstalowane paczki
-  info <ID|nazwa>       szczegóły zainstalowanej paczki
-  remove <ID|nazwa>     usuń paczkę z rejestru i jej launcher
-  extract <plik>        tylko rozpakuj paczkę do katalogu
-  help                  ta pomoc
+fn t(i18n: &LunaI18n, key: &str) -> String {
+    i18n.tr(key).to_owned()
+}
 
-Opcje ogólne:
-  -h, --help            pomoc (także dla konkretnej komendy)
-  -V, --version         wersja
-
-Przykłady:
-  luna-package run program.AppImage
-  luna-package install hello_1.0_amd64.deb
-  luna-package run --installed hello -- --wersja
-  luna-package extract foo.rpm -o ./foo-root
-
-Paczki są rozpakowywane do prywatnego katalogu i uruchamiane w sandboxie
-bubblewrap; system gospodarza pozostaje nietknięty.
-";
-
-const INSTALL_USAGE: &str = "\
-Użycie: luna-package install <plik>... [opcje]
-
-Rozpakowuje paczkę do ~/.local/share/luna-package/<ID>/root i tworzy
-launcher w ~/.local/bin. Nie instaluje niczego systemowo.
-
-Opcje:
-  -n, --name NAZWA      nadaj paczce własną nazwę (launcher i ID)
-  --exec ŚCIEŻKA        wskaż program w paczce (dla AppImage z kilkoma programami)
-  --no-menu             nie dodawaj wpisu do menu aplikacji (domyślnie dodawany)
-  -f, --force           nadpisz istniejącą instalację o tym samym ID
-  -h, --help            ta pomoc
-";
-
-const RUN_USAGE: &str = "\
-Użycie: luna-package run <plik> [opcje] [-- <argumenty programu>]
-        luna-package run --installed <ID> [opcje] [-- <argumenty programu>]
-
-Uruchamia paczkę bez instalowania. Paczka jest rozpakowywana do cache
-(~/.cache/luna-package) i uruchamiana w sandboxie bwrap. AppImage jest
-uruchamiany bezpośrednio; z `--exec` zostaje rozpakowany i uruchomiony
-wskazany program z jego wnętrza. Pliki EXE/MSI są uruchamiane przez Wine
-z prywatnym prefiksem.
-
-Opcje:
-  --installed ID        uruchom paczkę z rejestru zamiast pliku
-  --exec ŚCIEŻKA        wskaż program w paczce (np. /usr/bin/foo)
-  --no-sandbox          uruchom bez bwrap (paczka widzi system gospodarza)
-  --share-home          udostępnij prawdziwy katalog domowy
-  --no-network          odetnij sieć w sandboxie
-  --extract-and-run     AppImage: wymuś rozpakowanie (APPIMAGE_EXTRACT_AND_RUN)
-  -h, --help            ta pomoc
-";
-
-const REMOVE_USAGE: &str = "\
-Użycie: luna-package remove <ID|nazwa>...
-
-Usuwa paczkę z rejestru razem z jej launcherm w ~/.local/bin.
-";
-
-const INFO_USAGE: &str = "\
-Użycie: luna-package info <ID|nazwa>
-";
-
-const EXTRACT_USAGE: &str = "\
-Użycie: luna-package extract <plik> [-o KATALOG]
-
-Rozpakowuje zawartość paczki do katalogu (domyślnie <nazwa>-root obok pliku).
-Nie tworzy launchera i nie uruchamia niczego.
-
-Opcje:
-  -o, --output KATALOG  katalog docelowy
-  -h, --help            ta pomoc
-";
+fn targs(i18n: &LunaI18n, key: &str, args: &[(&str, &str)]) -> String {
+    i18n.tr_args(key, args)
+}
 
 /// Punkt wejścia CLI (wołany przez `main` i testy).
 pub fn run() {
+    let i18n = crate::i18n::from_config();
     let args: Vec<String> = std::env::args().skip(1).collect();
-    match dispatch(&args) {
+    match dispatch(&args, &i18n) {
         Ok(code) => std::process::exit(code),
         Err(err) => {
-            eprintln!("luna-package: {err}");
+            eprintln!("luna-package: {}", err.localized(&i18n));
             std::process::exit(1);
         }
     }
 }
 
-fn dispatch(args: &[String]) -> Result<i32> {
+fn dispatch(args: &[String], i18n: &LunaI18n) -> Result<i32> {
     let Some(command) = args.first() else {
-        print!("{USAGE}");
+        println!("{}", help_text(i18n, "usage"));
         return Ok(0);
     };
     let rest = &args[1..];
     match command.as_str() {
         "-h" | "--help" | "help" => {
-            print!("{USAGE}");
+            println!("{}", help_text(i18n, "usage"));
             Ok(0)
         }
         "-V" | "--version" | "version" => {
             println!("luna-package {}", env!("CARGO_PKG_VERSION"));
             Ok(0)
         }
-        "install" => cmd_install(rest),
-        "run" => cmd_run(rest),
-        "list" | "ls" => cmd_list(rest),
-        "remove" | "rm" | "uninstall" => cmd_remove(rest),
-        "info" | "show" => cmd_info(rest),
-        "extract" | "unpack" => cmd_extract(rest),
-        other => Err(Error::new(format!(
-            "nieznana komenda `{other}` (użyj `luna-package --help`)"
-        ))),
+        "install" => cmd_install(rest, i18n),
+        "run" => cmd_run(rest, i18n),
+        "list" | "ls" => cmd_list(rest, i18n),
+        "remove" | "rm" | "uninstall" => cmd_remove(rest, i18n),
+        "info" | "show" => cmd_info(rest, i18n),
+        "extract" | "unpack" => cmd_extract(rest, i18n),
+        other => Err(crate::err!(
+            "unknown command `{other}` (use `luna-package --help`)",
+            other = other
+        )),
     }
 }
 
-fn cmd_install(args: &[String]) -> Result<i32> {
+fn cmd_install(args: &[String], i18n: &LunaI18n) -> Result<i32> {
     let mut name: Option<String> = None;
     let mut force = false;
     let mut no_menu = false;
@@ -152,7 +98,7 @@ fn cmd_install(args: &[String]) -> Result<i32> {
                 name = Some(
                     args.get(i)
                         .cloned()
-                        .ok_or_else(|| Error::new("`--name` wymaga nazwy"))?,
+                        .ok_or_else(|| crate::err!("`--name` requires a name"))?,
                 );
             }
             "-f" | "--force" => force = true,
@@ -162,15 +108,15 @@ fn cmd_install(args: &[String]) -> Result<i32> {
                 exec = Some(
                     args.get(i)
                         .cloned()
-                        .ok_or_else(|| Error::new("`--exec` wymaga ścieżki programu"))?,
+                        .ok_or_else(|| crate::err!("`--exec` requires a program path"))?,
                 );
             }
             "-h" | "--help" => {
-                print!("{INSTALL_USAGE}");
+                println!("{}", help_text(i18n, "install"));
                 return Ok(0);
             }
             flag if flag.starts_with('-') => {
-                return Err(Error::new(format!("nieznana opcja `{flag}`")));
+                return Err(crate::err!("unknown option `{flag}`", flag = flag));
             }
             file => files.push(PathBuf::from(file)),
         }
@@ -178,24 +124,24 @@ fn cmd_install(args: &[String]) -> Result<i32> {
     }
 
     if files.is_empty() {
-        bail!("podaj przynajmniej jeden plik paczki");
+        bail!("provide at least one package file");
     }
     if files.len() > 1 && name.is_some() {
-        bail!("`--name` można podać tylko dla jednej paczki naraz");
+        bail!("`--name` can only be given for one package at a time");
     }
     if files.len() > 1 && exec.is_some() {
-        bail!("`--exec` można podać tylko dla jednej paczki naraz");
+        bail!("`--exec` can only be given for one package at a time");
     }
 
     for file in &files {
         if !file.is_file() {
-            bail!("nie ma pliku {}", file.display());
+            bail!("file not found: {path}", path = file.display());
         }
         let format = Format::detect(file);
         if !format.is_supported() {
             bail!(
-                "nie rozpoznano formatu paczki: {} (obsługiwane: deb, rpm, Arch, AppImage, pag, exe, msi)",
-                file.display()
+                "unrecognized package format: {path} (supported: deb, rpm, Arch, AppImage, pag, exe, msi)",
+                path = file.display()
             );
         }
         let meta = metadata::read(file, format);
@@ -209,27 +155,53 @@ fn cmd_install(args: &[String]) -> Result<i32> {
             !no_menu,
         )?;
         println!(
-            "Zainstalowano {} ({}) — ID: {}",
-            installed.info.name, installed.info.format, installed.id
+            "{}",
+            targs(
+                i18n,
+                "Installed {name} ({format}) — ID: {id}",
+                &[
+                    ("name", &installed.info.name),
+                    ("format", &installed.info.format),
+                    ("id", &installed.id),
+                ]
+            )
         );
-        println!("  program:  {}", installed.info.executable);
-        println!("  launcher: {}", installed.info.wrapper);
-        println!("  root:     {}", installed.root.display());
+        println!(
+            "  {:<9} {}",
+            format!("{}:", t(i18n, "Program")),
+            installed.info.executable
+        );
+        println!(
+            "  {:<9} {}",
+            format!("{}:", t(i18n, "Launcher")),
+            installed.info.wrapper
+        );
+        println!(
+            "  {:<9} {}",
+            format!("{}:", t(i18n, "Root")),
+            installed.root.display()
+        );
     }
 
-    if !path_contains(&user_bin_dir()) {
+    let bin_dir = user_bin_dir();
+    if !path_contains(&bin_dir) {
         eprintln!(
-            "uwaga: {} nie jest w PATH — launchery mogą nie działać bez wpisu w PATH",
-            user_bin_dir().display()
+            "{}",
+            targs(
+                i18n,
+                "warning: {dir} is not in PATH — launchers may not work without a PATH entry",
+                &[("dir", &bin_dir.display().to_string())]
+            )
         );
     }
     Ok(0)
 }
 
-fn cmd_run(args: &[String]) -> Result<i32> {
+fn cmd_run(args: &[String], i18n: &LunaI18n) -> Result<i32> {
     let mut installed: Option<String> = None;
     let mut file: Option<PathBuf> = None;
     let mut opts = run::RunOptions::default();
+    opts.language = Some(i18n.language_code().to_owned());
     let mut program_args: Vec<String> = Vec::new();
     let mut after_separator = false;
 
@@ -248,7 +220,7 @@ fn cmd_run(args: &[String]) -> Result<i32> {
                 installed = Some(
                     args.get(i)
                         .cloned()
-                        .ok_or_else(|| Error::new("`--installed` wymaga ID paczki"))?,
+                        .ok_or_else(|| crate::err!("`--installed` requires a package ID"))?,
                 );
             }
             "--exec" => {
@@ -256,7 +228,7 @@ fn cmd_run(args: &[String]) -> Result<i32> {
                 opts.exec = Some(
                     args.get(i)
                         .cloned()
-                        .ok_or_else(|| Error::new("`--exec` wymaga ścieżki programu"))?,
+                        .ok_or_else(|| crate::err!("`--exec` requires a program path"))?,
                 );
             }
             "--no-sandbox" => opts.no_sandbox = true,
@@ -264,11 +236,11 @@ fn cmd_run(args: &[String]) -> Result<i32> {
             "--no-network" => opts.no_network = true,
             "--extract-and-run" => opts.extract_and_run = true,
             "-h" | "--help" => {
-                print!("{RUN_USAGE}");
+                println!("{}", help_text(i18n, "run"));
                 return Ok(0);
             }
             other if other.starts_with('-') => {
-                return Err(Error::new(format!("nieznana opcja `{other}`")));
+                return Err(crate::err!("unknown option `{flag}`", flag = other));
             }
             other => {
                 if installed.is_some() {
@@ -285,27 +257,27 @@ fn cmd_run(args: &[String]) -> Result<i32> {
 
     if let Some(query) = installed {
         if file.is_some() {
-            bail!("nie łącz `--installed` z plikiem paczki");
+            bail!("do not combine `--installed` with a package file");
         }
         let package = registry::find(&query)?;
         return package.run(&program_args, &opts);
     }
 
     let Some(file) = file else {
-        bail!("podaj plik paczki albo `--installed <ID>`");
+        bail!("provide a package file or `--installed <ID>`");
     };
     if !file.is_file() {
-        bail!("nie ma pliku {}", file.display());
+        bail!("file not found: {path}", path = file.display());
     }
     let format = Format::detect(&file);
     if !format.is_supported() {
-        bail!("nie rozpoznano formatu paczki: {}", file.display());
+        bail!("unrecognized package format: {path}", path = file.display());
     }
 
     // Windows PE/MSI: uruchamiamy przez Wine z prywatnym prefixem.
     if matches!(format, Format::Exe | Format::Msi) {
         if opts.exec.is_some() {
-            bail!("`--exec` nie dotyczy plików EXE/MSI");
+            bail!("`--exec` does not apply to EXE/MSI files");
         }
         let prefix = run::wine_prefix_for(&file)?;
         return run::run_wine(&file, &prefix, format, &program_args);
@@ -338,24 +310,37 @@ fn cmd_run(args: &[String]) -> Result<i32> {
     run::run_in_context(&context, &program_args)
 }
 
-fn cmd_list(args: &[String]) -> Result<i32> {
+fn cmd_list(args: &[String], i18n: &LunaI18n) -> Result<i32> {
     if let Some(arg) = args.first() {
         match arg.as_str() {
             "-h" | "--help" => {
-                println!("Użycie: luna-package list");
+                println!("{}", t(i18n, "Use: luna-package list"));
                 return Ok(0);
             }
-            flag => return Err(Error::new(format!("nieznana opcja `{flag}`"))),
+            flag => return Err(crate::err!("unknown option `{flag}`", flag = flag)),
         }
     }
 
     let packages = registry::list()?;
     if packages.is_empty() {
-        println!("Brak zainstalowanych paczek (użyj `luna-package install <plik>`).");
+        println!(
+            "{}",
+            t(
+                i18n,
+                "No installed packages (use `luna-package install <file>`)."
+            )
+        );
         return Ok(0);
     }
 
-    let header = ["ID", "NAZWA", "WERSJA", "FORMAT", "PROGRAM"];
+    let header_cells = [
+        "ID".to_owned(),
+        t(i18n, "Name").to_uppercase(),
+        t(i18n, "Version").to_uppercase(),
+        t(i18n, "Format").to_uppercase(),
+        t(i18n, "Program").to_uppercase(),
+    ];
+    let header: Vec<&str> = header_cells.iter().map(String::as_str).collect();
     let rows: Vec<Vec<String>> = packages
         .iter()
         .map(|package| {
@@ -372,77 +357,87 @@ fn cmd_list(args: &[String]) -> Result<i32> {
     Ok(0)
 }
 
-fn cmd_info(args: &[String]) -> Result<i32> {
+fn print_field(label: String, value: impl std::fmt::Display) {
+    println!("{:<9}{}", format!("{label}:"), value);
+}
+
+fn cmd_info(args: &[String], i18n: &LunaI18n) -> Result<i32> {
     let mut query: Option<&str> = None;
     for arg in args {
         match arg.as_str() {
             "-h" | "--help" => {
-                print!("{INFO_USAGE}");
+                println!("{}", help_text(i18n, "info"));
                 return Ok(0);
             }
             flag if flag.starts_with('-') => {
-                return Err(Error::new(format!("nieznana opcja `{flag}`")));
+                return Err(crate::err!("unknown option `{flag}`", flag = flag));
             }
             other => {
                 if query.is_some() {
-                    bail!("podaj tylko jedno ID albo nazwę");
+                    bail!("provide only one ID or name");
                 }
                 query = Some(other);
             }
         }
     }
     let Some(query) = query else {
-        bail!("podaj ID albo nazwę paczki");
+        bail!("provide a package ID or name");
     };
 
     let package = registry::find(query)?;
-    println!("ID:        {}", package.id);
-    println!("Nazwa:     {}", package.info.name);
-    println!("Wersja:    {}", dash_if_empty(&package.info.version));
-    println!("Format:    {}", package.info.format);
-    println!("Źródło:    {}", dash_if_empty(&package.info.source));
-    println!("Program:   {}", package.info.executable);
-    println!("Launcher:  {}", dash_if_empty(&package.info.wrapper));
-    println!("Root:      {}", package.root.display());
+    print_field("ID".to_owned(), &package.id);
+    print_field(t(i18n, "Name"), &package.info.name);
+    print_field(t(i18n, "Version"), dash_if_empty(&package.info.version));
+    print_field(t(i18n, "Format"), &package.info.format);
+    print_field(t(i18n, "Source"), dash_if_empty(&package.info.source));
+    print_field(t(i18n, "Program"), &package.info.executable);
+    print_field(t(i18n, "Launcher"), dash_if_empty(&package.info.wrapper));
+    print_field(t(i18n, "Root"), package.root.display());
     if !package.info.wine_prefix.is_empty() {
-        println!("Wine:      {}", package.info.wine_prefix);
+        print_field(t(i18n, "Wine"), &package.info.wine_prefix);
     }
     if !package.info.menu.is_empty() {
-        println!("Menu:      {}", package.info.menu);
+        print_field(t(i18n, "Menu"), &package.info.menu);
     }
     Ok(0)
 }
 
-fn cmd_remove(args: &[String]) -> Result<i32> {
+fn cmd_remove(args: &[String], i18n: &LunaI18n) -> Result<i32> {
     let mut queries: Vec<&str> = Vec::new();
     for arg in args {
         match arg.as_str() {
             "-h" | "--help" => {
-                print!("{REMOVE_USAGE}");
+                println!("{}", help_text(i18n, "remove"));
                 return Ok(0);
             }
             flag if flag.starts_with('-') => {
-                return Err(Error::new(format!("nieznana opcja `{flag}`")));
+                return Err(crate::err!("unknown option `{flag}`", flag = flag));
             }
             other => queries.push(other),
         }
     }
     if queries.is_empty() {
-        bail!("podaj ID albo nazwę paczki");
+        bail!("provide a package ID or name");
     }
     for query in queries {
         let package = registry::remove(query)?;
         println!(
-            "Usunięto {} ({}) — {}",
-            package.info.name,
-            package.id,
-            package.dir.display()
+            "{}",
+            targs(
+                i18n,
+                "Removed {name} ({id}) — {dir}",
+                &[
+                    ("name", &package.info.name),
+                    ("id", &package.id),
+                    ("dir", &package.dir.display().to_string()),
+                ]
+            )
         );
     }
     Ok(0)
 }
 
-fn cmd_extract(args: &[String]) -> Result<i32> {
+fn cmd_extract(args: &[String], i18n: &LunaI18n) -> Result<i32> {
     let mut output: Option<PathBuf> = None;
     let mut file: Option<PathBuf> = None;
     let mut i = 0;
@@ -450,22 +445,21 @@ fn cmd_extract(args: &[String]) -> Result<i32> {
         match args[i].as_str() {
             "-o" | "--output" => {
                 i += 1;
-                output = Some(PathBuf::from(
-                    args.get(i)
-                        .cloned()
-                        .ok_or_else(|| Error::new("`--output` wymaga katalogu"))?,
-                ));
+                output =
+                    Some(PathBuf::from(args.get(i).cloned().ok_or_else(|| {
+                        crate::err!("`--output` requires a directory")
+                    })?));
             }
             "-h" | "--help" => {
-                print!("{EXTRACT_USAGE}");
+                println!("{}", help_text(i18n, "extract"));
                 return Ok(0);
             }
             flag if flag.starts_with('-') => {
-                return Err(Error::new(format!("nieznana opcja `{flag}`")));
+                return Err(crate::err!("unknown option `{flag}`", flag = flag));
             }
             other => {
                 if file.is_some() {
-                    bail!("podaj tylko jeden plik paczki");
+                    bail!("provide only one package file");
                 }
                 file = Some(PathBuf::from(other));
             }
@@ -474,14 +468,14 @@ fn cmd_extract(args: &[String]) -> Result<i32> {
     }
 
     let Some(file) = file else {
-        bail!("podaj plik paczki");
+        bail!("provide a package file");
     };
     if !file.is_file() {
-        bail!("nie ma pliku {}", file.display());
+        bail!("file not found: {path}", path = file.display());
     }
     let format = Format::detect(&file);
     if !format.is_supported() {
-        bail!("nie rozpoznano formatu paczki: {}", file.display());
+        bail!("unrecognized package format: {path}", path = file.display());
     }
 
     let destination = output.unwrap_or_else(|| {
@@ -493,10 +487,16 @@ fn cmd_extract(args: &[String]) -> Result<i32> {
     fs::create_dir_all(&destination)?;
     extract::extract_to(&file, format, &destination)?;
     println!(
-        "Rozpakowano {} ({}) do {}",
-        file.display(),
-        format.name(),
-        destination.display()
+        "{}",
+        targs(
+            i18n,
+            "Extracted {file} ({format}) to {dest}",
+            &[
+                ("file", &file.display().to_string()),
+                ("format", format.name()),
+                ("dest", &destination.display().to_string()),
+            ]
+        )
     );
     Ok(0)
 }
@@ -522,8 +522,8 @@ fn prepare_run_root(source: &Path, format: Format, base: &Path, root: &Path) -> 
 
 /// Rozmiar i czas modyfikacji pliku — tanie „czy paczka się zmieniła?”.
 fn source_stamp(source: &Path) -> Result<String> {
-    let meta =
-        fs::metadata(source).map_err(|err| Error::new(format!("{}: {err}", source.display())))?;
+    let meta = fs::metadata(source)
+        .map_err(|err| crate::err!("{path}: {err}", path = source.display(), err = err))?;
     let modified = meta
         .modified()
         .ok()

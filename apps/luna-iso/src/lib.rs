@@ -9,6 +9,7 @@ pub mod app;
 pub mod bootloader;
 pub mod build;
 pub mod core;
+pub mod i18n;
 pub mod iso;
 pub mod live;
 pub mod logging;

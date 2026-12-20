@@ -23,7 +23,7 @@ pub fn play_timer_alarm() {
     let _ = thread::Builder::new()
         .name("luna-sound".into())
         .spawn(move || {
-            let _ = play_timer_alarm_blocking(wav);
+            let _ = play_wav(wav);
         });
 }
 
@@ -34,7 +34,11 @@ fn chime_wav_cached() -> &'static [u8] {
 
 /// Synchroniczna wersja [`play_timer_alarm`] — zwraca błąd, gdy żaden
 /// odtwarzacz nie jest dostępny (przydatne w testach i narzędziach).
-pub fn play_timer_alarm_blocking(wav: &[u8]) -> Result<(), String> {
+pub fn play_timer_alarm_blocking() -> Result<(), String> {
+    play_wav(chime_wav_cached())
+}
+
+fn play_wav(wav: &[u8]) -> Result<(), String> {
     let path = alarm_file_path()?;
     write_chime(&path, wav)?;
     play_file(&path)

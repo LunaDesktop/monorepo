@@ -10,6 +10,9 @@ description = "Uniwersalny ekstraktor i launcher pakietów (deb, rpm, Arch, AppI
 [workspace]
 resolver = "2"
 
+[dependencies]
+libluna-i18n = { package = "luna-i18n", path = "../../luna-i18n", version = "0.0.9" }
+
 [lib]
 name = "luna_package"
 path = "src/lib.rs"

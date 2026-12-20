@@ -475,7 +475,8 @@ XDG_CONFIG_HOME="$PWD/examples" cargo run --manifest-path apps/luna-demo/Cargo.t
   `lerp`, `Animation`) — matematyka ruchu i animowany skalar, bez stanu w widgetach.
 - `libluna-i18n`: czysty silnik tłumaczeń (`Language`, pełny `Locale`, `Catalog`,
   `Translations`, instancja `I18n`) — bez stanu globalnego i bez zależności od systemu;
-  aplikacja tworzy własny stos tłumaczeń.
+  aplikacja tworzy własny stos tłumaczeń. Każdy pakiet Luny osadza własny katalog
+  `i18n/{en,pl,de}.lang`, a `luna-i18n` dostarcza tylko wspólne pojęcia interfejsu.
 - `luna-i18n`: polityka Luny i `LunaI18n` (katalogi systemowe i wbudowane `pl`/`en`/`de`,
   `locale.conf`, propagacja sesji) + opcjonalny shim globalny (`tr`/`tr_args`/`set_locale`,
   makro `t!`) za cechą `legacy-global`, domyślnie wyłączoną. Aplikacje współdzielą własną

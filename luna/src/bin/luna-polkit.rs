@@ -7,7 +7,6 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use libluna_i18n::LunaI18n;
 use luna::polkit::{register_agent, show_dialog, verify_agent_request, AuthRequest, PolkitAgent};
 
 fn main() -> Result<(), Box<dyn Error>> {

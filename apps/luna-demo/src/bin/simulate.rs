@@ -12,8 +12,7 @@ use libluna_core::{
     Accent, ButtonState, Event, KeyEvent, Modifiers, Point, PointerButton, PointerEvent, Size,
     ThemePreference, ThemeSettings,
 };
-use libluna_i18n::LunaI18n;
-use libluna_render::{TextLayout, Scene, SoftwareRenderer, TextEngine};
+use libluna_render::{Scene, SoftwareRenderer, TextEngine, TextLayout};
 use libluna_widgets::ViewSwitcher;
 use luna_demo::ui::{self, make_nav, Demo, Popover};
 use tiny_skia::{FilterQuality, IntSize, Pixmap, PixmapPaint, Transform};
@@ -30,7 +29,12 @@ fn press(p: Point) -> Event {
     })
 }
 
-fn render_pixels(settings: &ThemeSettings, demo: &Demo, text: &dyn TextLayout, size: Size) -> Vec<u8> {
+fn render_pixels(
+    settings: &ThemeSettings,
+    demo: &Demo,
+    text: &dyn TextLayout,
+    size: Size,
+) -> Vec<u8> {
     // Headless: domknij trwające animacje, by klatka pokazywała stan ustalony.
     let mut demo = demo.clone();
     demo.tab_stack.advance(1.0, 1.0);

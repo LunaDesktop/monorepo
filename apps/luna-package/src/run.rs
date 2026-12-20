@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use crate::bail;
-use crate::error::{Error, Result};
+use crate::error::Result;
 use crate::format::Format;
 use crate::util::{current_uid, home_dir, is_executable, on_path, which};
 
@@ -33,6 +33,8 @@ pub struct RunOptions {
     pub no_network: bool,
     /// AppImage: wymuś rozpakowanie (`APPIMAGE_EXTRACT_AND_RUN=1`).
     pub extract_and_run: bool,
+    /// Kod języka interfejsu do komunikatów ostrzegawczych biblioteki.
+    pub language: Option<String>,
 }
 
 pub struct RunContext<'a> {
@@ -63,7 +65,7 @@ pub fn run_appimage(source: &Path, args: &[String], opts: &RunOptions) -> Result
     }
     let status = command
         .status()
-        .map_err(|err| Error::new(format!("nie można uruchomić AppImage: {err}")))?;
+        .map_err(|err| crate::err!("could not run AppImage: {err}", err = err))?;
     Ok(status.code().unwrap_or(1))
 }
 
@@ -76,7 +78,7 @@ fn fuse_available() -> bool {
 /// Uruchamia program z rozpakniętej paczki.
 pub fn run_in_context(context: &RunContext<'_>, args: &[String]) -> Result<i32> {
     if current_uid() == 0 && std::env::var_os("LUNA_PACKAGE_ALLOW_ROOT").is_none() {
-        bail!("nie uruchamiam paczek jako root (ustaw LUNA_PACKAGE_ALLOW_ROOT=1, jeśli wiesz, co robisz)");
+        bail!("refusing to run packages as root (set LUNA_PACKAGE_ALLOW_ROOT to 1 if you know what you are doing)");
     }
 
     fs::create_dir_all(context.home)?;
@@ -84,9 +86,8 @@ pub fn run_in_context(context: &RunContext<'_>, args: &[String]) -> Result<i32> 
 
     if context.opts.no_sandbox || !on_path("bwrap") {
         if !context.opts.no_sandbox {
-            eprintln!(
-                "luna-package: brak `bwrap` — uruchamiam bez sandboxa (ryzyko: paczka widzi system gospodarza)"
-            );
+            let language = context.opts.language.as_deref().unwrap_or("en");
+            eprintln!("{}", crate::i18n::no_sandbox_warning(language));
         }
         return run_direct(context, args);
     }
@@ -98,7 +99,7 @@ pub fn run_in_context(context: &RunContext<'_>, args: &[String]) -> Result<i32> 
 
     let status = command
         .status()
-        .map_err(|err| Error::new(format!("nie można uruchomić bwrap: {err}")))?;
+        .map_err(|err| crate::err!("could not run bwrap: {err}", err = err))?;
     Ok(status.code().unwrap_or(1))
 }
 
@@ -145,9 +146,13 @@ fn run_direct(context: &RunContext<'_>, args: &[String]) -> Result<i32> {
         command.env("XDG_DATA_DIRS", joined);
     }
 
-    let status = command
-        .status()
-        .map_err(|err| Error::new(format!("nie można uruchomić {}: {err}", program.display())))?;
+    let status = command.status().map_err(|err| {
+        crate::err!(
+            "could not run {program}: {err}",
+            program = program.display(),
+            err = err
+        )
+    })?;
     Ok(status.code().unwrap_or(1))
 }
 
@@ -534,7 +539,7 @@ pub fn find_executable(root: &Path, hint: Option<&str>, package_name: &str) -> R
                 return Ok(format!("/{dir}/{hint}"));
             }
         }
-        bail!("nie znaleziono programu `{hint}` w paczce");
+        bail!("program `{hint}` not found in package", hint = hint);
     }
 
     let direct = [
@@ -557,7 +562,7 @@ pub fn find_executable(root: &Path, hint: Option<&str>, package_name: &str) -> R
     collect_opt_executables(root, &root.join("opt"), &mut found, 0);
 
     match found.len() {
-        0 => bail!("nie znaleziono programu wykonywalnego — wskaż go przez --exec"),
+        0 => bail!("no executable found — specify one with --exec"),
         1 => Ok(found.remove(0)),
         _ => {
             let list = found
@@ -566,7 +571,10 @@ pub fn find_executable(root: &Path, hint: Option<&str>, package_name: &str) -> R
                 .map(String::as_str)
                 .collect::<Vec<_>>()
                 .join(", ");
-            bail!("w paczce jest kilka programów ({list}); wybierz jeden przez --exec")
+            bail!(
+                "package contains several programs ({list}); choose one with --exec",
+                list = list
+            )
         }
     }
 }
@@ -752,7 +760,7 @@ pub fn ephemeral_state(source: &Path) -> Result<(PathBuf, PathBuf)> {
 
 /// Domyślny współdzielony HOME (gdy `--share-home`).
 pub fn host_home() -> Result<PathBuf> {
-    home_dir().ok_or_else(|| Error::new("brak $HOME"))
+    home_dir().ok_or_else(|| crate::err!("no $HOME"))
 }
 
 /// Prefiks Wine dla paczki uruchamianej ad hoc (cache).
@@ -817,16 +825,16 @@ fn pe_is_32bit(path: &Path) -> Option<bool> {
 /// To **nie jest** sandbox `bwrap` — Wine potrzebuje szerokiego dostępu do hosta.
 pub fn run_wine(source: &Path, prefix: &Path, format: Format, args: &[String]) -> Result<i32> {
     if current_uid() == 0 && std::env::var_os("LUNA_PACKAGE_ALLOW_ROOT").is_none() {
-        bail!("nie uruchamiam paczek jako root (ustaw LUNA_PACKAGE_ALLOW_ROOT=1, jeśli wiesz, co robisz)");
+        bail!("refusing to run packages as root (set LUNA_PACKAGE_ALLOW_ROOT to 1 if you know what you are doing)");
     }
     if !source.is_file() {
-        bail!("nie ma pliku {}", source.display());
+        bail!("file not found: {path}", path = source.display());
     }
     fs::create_dir_all(prefix)?;
 
     let Some(backend) = find_wine() else {
         bail!(
-            "brak Wine — zainstaluj `wine` albo Flatpak: flatpak install flathub org.winehq.Wine"
+            "Wine not found — install `wine` or Flatpak: flatpak install flathub org.winehq.Wine"
         );
     };
 
@@ -870,7 +878,7 @@ pub fn run_wine(source: &Path, prefix: &Path, format: Format, args: &[String]) -
 
     let status = command
         .status()
-        .map_err(|err| Error::new(format!("nie można uruchomić Wine: {err}")))?;
+        .map_err(|err| crate::err!("could not run Wine: {err}", err = err))?;
     Ok(status.code().unwrap_or(1))
 }
 

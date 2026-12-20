@@ -211,7 +211,11 @@ pub struct App {
 
 impl App {
     pub fn new(command: Option<(String, Vec<String>)>, prefs: Prefs) -> Self {
-        Self::with_i18n(command, prefs, Rc::new(RefCell::new(crate::i18n::new("en"))))
+        Self::with_i18n(
+            command,
+            prefs,
+            Rc::new(RefCell::new(crate::i18n::new("en"))),
+        )
     }
 
     pub fn with_i18n(

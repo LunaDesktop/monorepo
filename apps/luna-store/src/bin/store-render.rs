@@ -11,7 +11,6 @@ use std::error::Error;
 use std::rc::Rc;
 
 use libluna_core::{Accent, Size, ThemePreference};
-use libluna_i18n::LunaI18n;
 use libluna_render::{Scene, SoftwareRenderer, TextEngine};
 use libluna_widgets::ViewMode;
 use luna_store::app::{App, Page};

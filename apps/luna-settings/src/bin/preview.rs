@@ -12,7 +12,6 @@ use std::sync::Arc;
 use libluna_core::{
     Color, DisplaySettings, OutputMode, Size, Theme, ThemePreference, ThemeSettings,
 };
-use libluna_i18n::LunaI18n;
 use libluna_render::{ImageData, Scene, SoftwareRenderer, TextEngine};
 use luna::equalizer::AudioStatus;
 use luna::network::{

@@ -17,9 +17,12 @@ mkdir -p "$out/libluna"
 
 # `git archive HEAD` widzi tylko zacommitowane pliki — bez Cargo.lock build --locked padnie.
 missing=""
-for lock in libluna/Cargo.lock luna/Cargo.lock selene/Cargo.lock luna-greeter/Cargo.lock \
+for lock in libluna/Cargo.lock luna/Cargo.lock luna-i18n/Cargo.lock luna-region/Cargo.lock \
+            selene/Cargo.lock luna-greeter/Cargo.lock \
             apps/luna-demo/Cargo.lock apps/luna-files/Cargo.lock apps/luna-media/Cargo.lock \
-            apps/luna-settings/Cargo.lock apps/luna-terminal/Cargo.lock \
+            apps/luna-settings/Cargo.lock apps/luna-terminal/Cargo.lock apps/luna-clock/Cargo.lock \
+            apps/luna-calculator/Cargo.lock apps/luna-editor/Cargo.lock apps/luna-installer/Cargo.lock \
+            apps/luna-store/Cargo.lock apps/luna-welcome/Cargo.lock apps/luna-iso/Cargo.lock \
             apps/luna-eq/Cargo.lock apps/xdg-desktop-portal-luna/Cargo.lock \
             apps/luna-package/Cargo.lock apps/luna-package-gui/Cargo.lock; do
     git -C "$root" ls-files --error-unmatch "$lock" >/dev/null 2>&1 || missing="$missing $lock"
@@ -28,6 +31,21 @@ if [ -n "$missing" ]; then
     echo "UWAGA: nieśledzone Cargo.lock (tarball ich nie zawiera):$missing" >&2
     echo "        zacommituj je przed wydaniem — receptury budują z --locked." >&2
 fi
+
+# Niektóre aplikacje są osobnymi repozytoriami (gitlinki). `git archive` pomija
+# ich zawartość, a receptury budują je z tarballa — dokładamy więc archiwa HEAD
+# tych repozytoriów pod właściwe katalogi.
+nested=""
+for sub in $(git -C "$root" ls-files -s | awk '$1 == "160000" { print $4 }'); do
+    if ! git -C "$root/$sub" rev-parse --verify HEAD >/dev/null 2>&1; then
+        echo "UWAGA: pomijam gitlink $sub (brak HEAD repozytorium)" >&2
+        continue
+    fi
+    if [ -n "$(git -C "$root/$sub" status --porcelain)" ]; then
+        echo "UWAGA: $sub ma niezacommitowane zmiany — do tarballa trafi tylko HEAD" >&2
+    fi
+    nested="$nested $sub"
+done
 
 recipes=""
 for dir in libluna selene luna-settings luna-shell luna-greeter luna-desktop \
@@ -39,8 +57,16 @@ for dir in libluna selene luna-settings luna-shell luna-greeter luna-desktop \
 done
 
 # Tarball z bieżącego HEAD (tylko pliki zacommitowane), katalog nadrzędny: luna-${ver}/
-git -C "$root" archive --format=tar.gz --prefix="luna-${ver}/" \
-    -o "$out/libluna/$tarball" HEAD
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+mkdir -p "$tmp/luna-${ver}"
+git -C "$root" archive --format=tar HEAD | tar -xf - -C "$tmp/luna-${ver}"
+for sub in $nested; do
+    mkdir -p "$tmp/luna-${ver}/$sub"
+    git -C "$root/$sub" archive --format=tar HEAD \
+        | tar -xf - -C "$tmp/luna-${ver}/$sub"
+done
+tar -czf "$out/libluna/$tarball" -C "$tmp" "luna-${ver}"
 for dir in $recipes; do
     if [ "$dir" != "libluna" ]; then
         cp -f "$out/libluna/$tarball" "$out/$dir/$tarball"

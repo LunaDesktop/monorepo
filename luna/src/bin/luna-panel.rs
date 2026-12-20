@@ -19,7 +19,6 @@ use std::rc::Rc;
 
 use libluna_core::clock_state::{ClockActivity, StopwatchActivity, TimerActivity};
 use libluna_core::{Color, IconTheme, PanelPosition, Rect, Size, Theme};
-use libluna_i18n::LunaI18n;
 use libluna_render::{gpu::GpuRenderer, Renderer, Scene, SoftwareRenderer, TextEngine};
 use libluna_widgets::{Hover, IconName, PaintCtx};
 use luna::calendar::CalendarEvent;

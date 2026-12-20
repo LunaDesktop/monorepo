@@ -261,7 +261,7 @@ pub fn paint(app: &mut App, scene: &mut Scene, size: Size, theme: &Theme, text: 
     );
 
     let header = HeaderBar::new()
-        .title("Paczki")
+        .title(app.tr("Packages"))
         .title_align(TitleAlign::Start)
         .controls(ControlsSide::Right);
     header.paint(&mut ctx, chrome.header, app.controls_hover);
@@ -269,24 +269,24 @@ pub fn paint(app: &mut App, scene: &mut Scene, size: Size, theme: &Theme, text: 
     paint_button(
         &mut ctx,
         chrome.browse,
-        "Dodaj paczkę…",
+        &app.tr("Add package…"),
         ButtonVariant::Suggested,
         hovered(app, chrome.browse),
     );
     paint_button(
         &mut ctx,
         chrome.add,
-        "Dodaj",
+        &app.tr("Add"),
         ButtonVariant::Default,
         hovered(app, chrome.add),
     );
     app.entry.paint(&mut ctx, chrome.entry);
 
     if let Some(line) = &app.detect_line {
-        let color = if line.starts_with("Nie ") {
-            theme.colors.error
-        } else {
+        let color = if app.detect_ok {
             theme.colors.success
+        } else {
+            theme.colors.error
         };
         let shown = ellipsize(
             line,
@@ -303,9 +303,9 @@ pub fn paint(app: &mut App, scene: &mut Scene, size: Size, theme: &Theme, text: 
             color,
         );
     } else {
-        let hint = "Przeciągnij plik tutaj albo wskaż ścieżkę — format wykrywany automatycznie";
+        let hint = app.tr("Drag a file here or point to a path — format detected automatically");
         let shown = ellipsize(
-            hint,
+            &hint,
             chrome.detect.width(),
             theme.typography.caption.size,
             text,
@@ -343,10 +343,10 @@ pub fn paint(app: &mut App, scene: &mut Scene, size: Size, theme: &Theme, text: 
         paint_picker(&mut ctx, picker, size, theme, text);
     }
     if let Some(info) = &app.info {
-        paint_info(&mut ctx, info, size, theme, text, app.pointer);
+        paint_info(&mut ctx, info, size, theme, text, app);
     }
     if let Some(pending) = &app.pending_install {
-        paint_install(&mut ctx, pending, size, theme, text, app.pointer);
+        paint_install(&mut ctx, pending, size, theme, text, app);
     }
 }
 
@@ -365,7 +365,7 @@ fn paint_packages(
         ctx.label_center(
             body.center().x,
             body.center().y - 12.0,
-            "Brak paczek",
+            &app.tr("No packages"),
             theme.typography.heading.size,
             weight::BOLD,
             theme.colors.text,
@@ -373,7 +373,7 @@ fn paint_packages(
         ctx.label_center(
             body.center().x,
             body.center().y + 14.0,
-            "Przeciągnij plik tutaj albo kliknij „Dodaj paczkę…”",
+            &app.tr("Drag a file here or click “Add package…”"),
             theme.typography.body.size,
             weight::NORMAL,
             theme.colors.dim_text,
@@ -441,21 +441,21 @@ fn paint_packages(
         paint_button(
             ctx,
             row.run,
-            "Uruchom",
+            &app.tr("Run"),
             ButtonVariant::Suggested,
             hovered(app, row.run),
         );
         paint_button(
             ctx,
             row.info,
-            "Info",
+            &app.tr("Info"),
             ButtonVariant::Default,
             hovered(app, row.info),
         );
         paint_button(
             ctx,
             row.remove,
-            "Usuń",
+            &app.tr("Remove"),
             ButtonVariant::Destructive,
             hovered(app, row.remove),
         );
@@ -484,7 +484,7 @@ fn paint_picker(
     ctx.label_left(
         lay.card.x() + 18.0,
         lay.title.center().y,
-        "Wybierz paczkę",
+        &picker.tr("Select package"),
         theme.typography.heading.size,
         weight::BOLD,
         theme.colors.text,
@@ -511,19 +511,19 @@ fn paint_picker(
     paint_button(
         ctx,
         lay.up,
-        "W górę",
+        &picker.tr("Up"),
         ButtonVariant::Default,
         picker.pointer_hover(lay.up),
     );
     let all_label = if picker.show_all {
-        "Wszystkie pliki: tak"
+        picker.tr("All files: yes")
     } else {
-        "Wszystkie pliki: nie"
+        picker.tr("All files: no")
     };
     paint_button(
         ctx,
         lay.all,
-        all_label,
+        &all_label,
         if picker.show_all {
             ButtonVariant::Suggested
         } else {
@@ -539,10 +539,8 @@ fn paint_picker(
 
     ctx.scene.push_clip(lay.list);
     if picker.entries.is_empty() {
-        let message = picker
-            .error
-            .clone()
-            .unwrap_or_else(|| "Brak pasujących plików".to_owned());
+        let no_files = picker.tr("No matching files");
+        let message = picker.error.clone().unwrap_or(no_files);
         ctx.label_center(
             lay.list.center().x,
             lay.list.center().y,
@@ -634,7 +632,7 @@ fn paint_picker(
             theme.typography.caption.size,
             text,
         );
-        let color = if preview.starts_with("Wykryto") {
+        let color = if picker.preview_ok {
             theme.colors.success
         } else {
             theme.colors.dim_text
@@ -652,14 +650,14 @@ fn paint_picker(
     paint_button(
         ctx,
         lay.cancel,
-        "Anuluj",
+        &picker.tr("Cancel"),
         ButtonVariant::Default,
         picker.pointer_hover(lay.cancel),
     );
     paint_button(
         ctx,
         lay.add,
-        "Dodaj",
+        &picker.tr("Add"),
         ButtonVariant::Suggested,
         picker.pointer_hover(lay.add),
     );
@@ -671,7 +669,7 @@ fn paint_info(
     size: Size,
     theme: &Theme,
     text: &dyn TextLayout,
-    pointer: Option<Point>,
+    app: &App,
 ) {
     ctx.scene.fill_rect(
         Rect::from_xywh(0.0, 0.0, size.width, size.height),
@@ -686,26 +684,26 @@ fn paint_info(
     ctx.label_left(
         card.x() + 20.0,
         card.y() + 26.0,
-        "Szczegóły paczki",
+        &app.tr("Package details"),
         theme.typography.heading.size,
         weight::BOLD,
         theme.colors.text,
     );
 
     let mut lines = vec![
-        ("ID", package.id.clone()),
-        ("Nazwa", package.info.name.clone()),
-        ("Wersja", dash(&package.info.version)),
-        ("Format", package.info.format.clone()),
-        ("Program", package.info.executable.clone()),
-        ("Launcher", dash(&package.info.wrapper)),
-        ("Root", package.root.display().to_string()),
+        ("ID".to_owned(), package.id.clone()),
+        (app.tr("Name"), package.info.name.clone()),
+        (app.tr("Version"), dash(&package.info.version)),
+        (app.tr("Format"), package.info.format.clone()),
+        (app.tr("Program"), package.info.executable.clone()),
+        (app.tr("Launcher"), dash(&package.info.wrapper)),
+        (app.tr("Root"), package.root.display().to_string()),
     ];
     if !package.info.wine_prefix.is_empty() {
-        lines.push(("Wine", package.info.wine_prefix.clone()));
+        lines.push(("Wine".to_owned(), package.info.wine_prefix.clone()));
     }
     if !package.info.menu.is_empty() {
-        lines.push(("Menu", package.info.menu.clone()));
+        lines.push((app.tr("Menu"), package.info.menu.clone()));
     }
     let mut y = card.y() + 58.0;
     let label_w = 86.0;
@@ -714,7 +712,7 @@ fn paint_info(
         ctx.label_left(
             card.x() + 20.0,
             y,
-            label,
+            &label,
             theme.typography.caption.size,
             weight::BOLD,
             theme.colors.dim_text,
@@ -734,9 +732,9 @@ fn paint_info(
     paint_button(
         ctx,
         close,
-        "Zamknij",
+        &app.tr("Close dialog"),
         ButtonVariant::Default,
-        hovered_point(pointer, close),
+        hovered_point(app.pointer, close),
     );
 }
 
@@ -750,7 +748,7 @@ fn paint_install(
     size: Size,
     theme: &Theme,
     text: &dyn TextLayout,
-    pointer: Option<Point>,
+    app: &App,
 ) {
     ctx.scene.fill_rect(
         Rect::from_xywh(0.0, 0.0, size.width, size.height),
@@ -767,7 +765,7 @@ fn paint_install(
     ctx.label_left(
         lay.card.x() + pad,
         lay.card.y() + 26.0,
-        "Instalator paczki",
+        &app.tr("Package installer"),
         theme.typography.heading.size,
         weight::BOLD,
         theme.colors.text,
@@ -790,15 +788,16 @@ fn paint_install(
     );
 
     let mut y = lay.card.y() + 92.0;
-    for (label, value) in [
-        ("Format", pending.format.name().to_owned()),
-        ("Wersja", dash(&pending.version)),
-        ("Plik", pending.path.display().to_string()),
-    ] {
+    let labels = [
+        (app.tr("Format"), pending.format.name().to_owned()),
+        (app.tr("Version"), dash(&pending.version)),
+        (app.tr("File"), pending.path.display().to_string()),
+    ];
+    for (label, value) in labels {
         ctx.label_left(
             lay.card.x() + pad,
             y,
-            label,
+            &label,
             theme.typography.caption.size,
             weight::BOLD,
             theme.colors.dim_text,
@@ -862,7 +861,7 @@ fn paint_install(
     ctx.label_left(
         lay.menu.x() + 26.0,
         lay.menu.center().y,
-        "Dodaj do menu aplikacji",
+        &app.tr("Add to application menu"),
         theme.typography.body.size,
         weight::NORMAL,
         theme.colors.text,
@@ -871,23 +870,23 @@ fn paint_install(
     paint_button(
         ctx,
         lay.install_run,
-        "Zainstaluj i uruchom",
+        &app.tr("Install and run"),
         ButtonVariant::Suggested,
-        hovered_point(pointer, lay.install_run),
+        hovered_point(app.pointer, lay.install_run),
     );
     paint_button(
         ctx,
         lay.install_only,
-        "Tylko zainstaluj",
+        &app.tr("Install only"),
         ButtonVariant::Default,
-        hovered_point(pointer, lay.install_only),
+        hovered_point(app.pointer, lay.install_only),
     );
     paint_button(
         ctx,
         lay.cancel,
-        "Anuluj",
+        &app.tr("Cancel"),
         ButtonVariant::Default,
-        hovered_point(pointer, lay.cancel),
+        hovered_point(app.pointer, lay.cancel),
     );
 }
 

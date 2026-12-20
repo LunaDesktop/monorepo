@@ -26,8 +26,6 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::time::{Duration, Instant};
 
-use libluna_i18n::LunaI18n;
-
 use luna::security::enforce::Enforcer;
 use luna::security::{
     self, Activity, AppMap, Capability, PipewireStream, Policy, Prompt, Snapshot, Status,

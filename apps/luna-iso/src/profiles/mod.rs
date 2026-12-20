@@ -64,6 +64,13 @@ impl BuildMode {
             Self::Snapshot => "Snapshot (z bieżącego systemu)",
         }
     }
+
+    pub fn key(&self) -> &'static str {
+        match self {
+            Self::Rebuild => "Rebuild (from repositories)",
+            Self::Snapshot => "Snapshot (from current system)",
+        }
+    }
 }
 
 fn default_true() -> bool {
@@ -147,6 +154,15 @@ impl LiveVariant {
             Self::LiveWithInstaller => "Live ISO z instalatorem",
             Self::MinimalInstaller => "Minimalne ISO instalacyjne",
             Self::Rescue => "ISO ratunkowe",
+        }
+    }
+
+    pub fn key(&self) -> &'static str {
+        match self {
+            Self::LiveNoInstaller => "Live ISO without installer",
+            Self::LiveWithInstaller => "Live ISO with installer",
+            Self::MinimalInstaller => "Minimal installation ISO",
+            Self::Rescue => "Rescue ISO",
         }
     }
 
@@ -571,20 +587,18 @@ impl Profile {
     pub fn validate(&self) -> Vec<ProfileIssue> {
         let mut issues = Vec::new();
         macro_rules! block {
-            ($field:expr, $message:expr $(,)?) => {
+            ($field:expr, $key:expr $(, $name:ident = $value:expr)* $(,)?) => {
                 issues.push(ProfileIssue {
                     field: $field.to_owned(),
-                    message: $message,
+                    message: $key.to_owned(),
                     blocking: true,
+                    args: vec![$( (stringify!($name).to_owned(), ($value).to_string()) ),*],
                 })
             };
         }
 
         if self.identity.name.trim().is_empty() {
-            block!(
-                "identity.name",
-                "nazwa dystrybucji nie może być pusta".into()
-            );
+            block!("identity.name", "Distribution name cannot be empty");
         }
         if self.identity.id.trim().is_empty()
             || !self
@@ -595,20 +609,32 @@ impl Profile {
         {
             block!(
                 "identity.id",
-                "ID dystrybucji może zawierać tylko małe litery, cyfry, '-' i '_'".into()
+                "Distribution ID may contain only lowercase letters, digits, '-' and '_'"
             );
         }
         if self.identity.version.trim().is_empty() {
-            block!("identity.version", "wersja nie może być pusta".into());
+            block!("identity.version", "Version cannot be empty");
         }
-        if let Err(e) = validate_simple_name(&self.live.live_user, "użytkownik live") {
-            block!("live.live_user", e.to_string());
+        if validate_simple_name(&self.live.live_user, "live user").is_err() {
+            block!(
+                "live.live_user",
+                "Invalid live user: {value}",
+                value = self.live.live_user
+            );
         }
-        if let Err(e) = validate_simple_name(&self.live.hostname, "hostname") {
-            block!("live.hostname", e.to_string());
+        if validate_simple_name(&self.live.hostname, "hostname").is_err() {
+            block!(
+                "live.hostname",
+                "Invalid hostname: {value}",
+                value = self.live.hostname
+            );
         }
-        if let Err(e) = validate_simple_name(&self.live.locale.replace('.', "_"), "locale") {
-            block!("live.locale", e.to_string());
+        if validate_simple_name(&self.live.locale.replace('.', "_"), "locale").is_err() {
+            block!(
+                "live.locale",
+                "Invalid locale: {value}",
+                value = self.live.locale
+            );
         }
         let timezone = &self.live.timezone;
         if timezone.is_empty()
@@ -619,37 +645,34 @@ impl Profile {
         {
             block!(
                 "live.timezone",
-                "nieprawidłowa strefa czasowa (dozwolone: litery, cyfry, '/', '_', '+', '-')"
-                    .into()
+                "Invalid time zone (allowed: letters, digits, '/', '_', '+', '-')"
             );
         }
-        if let Err(e) = validate_simple_name(&self.live.keyboard_layout, "układ klawiatury") {
-            block!("live.keyboard_layout", e.to_string());
+        if validate_simple_name(&self.live.keyboard_layout, "keyboard layout").is_err() {
+            block!(
+                "live.keyboard_layout",
+                "Invalid keyboard layout: {value}",
+                value = self.live.keyboard_layout
+            );
         }
         if self.iso.filename.trim().is_empty()
             || self.iso.filename.contains('/')
             || self.iso.filename.contains("..")
         {
-            block!(
-                "iso.filename",
-                "nazwa pliku ISO musi być prostą nazwą pliku".into()
-            );
+            block!("iso.filename", "ISO file name must be a simple file name");
         }
-        if let Err(e) = validate_iso_label(&self.iso.volume_label) {
-            block!("iso.volume_label", e.to_string());
+        if validate_iso_label(&self.iso.volume_label).is_err() {
+            block!("iso.volume_label", "ISO volume label cannot be empty");
         }
         if self.iso.block_size_kb == 0 || self.iso.block_size_kb > 16 * 1024 {
             block!(
                 "iso.block_size_kb",
-                "rozmiar bloku squashfs musi być 1..16384 KiB".into()
+                "SquashFS block size must be 1..16384 KiB"
             );
         }
         if let Some(work) = &self.build.work_dir {
             if !work.is_absolute() {
-                block!(
-                    "build.work_dir",
-                    "katalog roboczy musi być absolutny".into()
-                );
+                block!("build.work_dir", "Work directory must be absolute");
             }
         }
         if !self.bootloader.uefi
@@ -659,33 +682,30 @@ impl Profile {
         {
             block!(
                 "bootloader",
-                "wybierz co najmniej jeden tryb startu: UEFI lub Legacy BIOS".into()
+                "Choose at least one boot mode: UEFI or Legacy BIOS"
             );
         }
         for extra in &self.extra_files {
-            if let Err(e) = validate_relative_path(Path::new(&extra.destination)) {
+            if validate_relative_path(Path::new(&extra.destination)).is_err() {
                 block!(
                     "extra_files.destination",
-                    format!("{}: {e}", extra.destination)
+                    "Invalid destination path: {path}",
+                    path = extra.destination
                 );
             }
             if !extra.source.is_absolute() {
                 block!(
                     "extra_files.source",
-                    format!(
-                        "źródło {} musi być ścieżką absolutną",
-                        extra.source.display()
-                    )
+                    "Source {path} must be an absolute path",
+                    path = extra.source.display()
                 );
             }
         }
         if self.base.mode == BuildMode::Snapshot && !self.base.source_root.is_dir() {
             block!(
                 "base.source_root",
-                format!(
-                    "katalog źródłowy snapshotu nie istnieje: {}",
-                    self.base.source_root.display()
-                )
+                "Snapshot source directory does not exist: {path}",
+                path = self.base.source_root.display()
             );
         }
         issues
@@ -699,8 +719,33 @@ impl Profile {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ProfileIssue {
     pub field: String,
+    /// Klucz katalogu tłumaczeń (albo gotowy tekst awaryjny).
     pub message: String,
     pub blocking: bool,
+    #[serde(skip)]
+    pub args: Vec<(String, String)>,
+}
+
+impl ProfileIssue {
+    pub fn localized(&self, i18n: &libluna_i18n::LunaI18n) -> String {
+        if self.args.is_empty() {
+            return i18n.tr(&self.message).to_owned();
+        }
+        let refs: Vec<(&str, &str)> = self
+            .args
+            .iter()
+            .map(|(name, value)| (name.as_str(), value.as_str()))
+            .collect();
+        i18n.tr_args(&self.message, &refs)
+    }
+
+    pub fn fallback(&self) -> String {
+        let mut out = self.message.clone();
+        for (name, value) in &self.args {
+            out = out.replace(&format!("{{{name}}}"), value);
+        }
+        out
+    }
 }
 
 pub fn save_profile(path: &Path, profile: &Profile) -> Result<()> {

@@ -15,11 +15,13 @@ pub fn all_sources() -> Vec<(&'static str, &'static str)> {
 }
 
 /// Runtime with this package's catalog and bundled common strings.
+#[allow(dead_code)] // używane w testach modułów; produkcja startuje z `from_config`
 pub fn new(language: impl Into<libluna_i18n::Language>) -> libluna_i18n::LunaI18n {
     libluna_i18n::LunaI18n::new_with(language, &all_sources())
 }
 
 /// Runtime from the environment with this package's catalog.
+#[allow(dead_code)]
 pub fn from_env() -> libluna_i18n::LunaI18n {
     libluna_i18n::LunaI18n::from_env_with(&all_sources())
 }

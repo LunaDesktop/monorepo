@@ -3,9 +3,11 @@
 //! Luna's multilingual runtime — no gettext and no external dependencies.
 //!
 //! The engine (`libluna-i18n`) is instance-based and does not own any global state.
-//! This crate adds Luna desktop policy on top of it: `locale.conf`, bundled Luna
-//! catalogs, system catalog directories and the instance API ([`LunaI18n`]) that
-//! applications should own. The legacy global helpers (`tr`, `tr_args`, `set_locale`,
+//! This crate adds Luna desktop policy on top of it: `locale.conf`, bundled common
+//! interface strings, system catalog directories and the instance API ([`LunaI18n`])
+//! that applications should own. Package-specific strings live in each package's
+//! own `i18n/<lang>.lang` and are composed with [`LunaI18n::from_config_with`].
+//! The legacy global helpers (`tr`, `tr_args`, `set_locale`,
 //! `refresh_from_config`, `t!`) are available only with the opt-in `legacy-global`
 //! feature; they are disabled by default.
 //!
@@ -345,7 +347,8 @@ fn locale_available(name: &str) -> bool {
 
 /// Luna's translation runtime wrapping an application-owned [`I18n`] instance.
 ///
-/// This is the recommended API for Luna applications: it loads bundled Luna catalogs,
+/// This is the recommended API for Luna applications: it loads bundled common
+/// catalogs (and optional package catalogs via [`LunaI18n::from_config_with`]),
 /// reads/writes `locale.conf` and reports when the configured language changed.
 /// Each runtime is independent — no global state is involved.
 #[derive(Debug, Clone)]

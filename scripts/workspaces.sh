@@ -56,7 +56,7 @@ case "$CARGO_TARGET_DIR" in
 esac
 export CARGO_TARGET_DIR
 
-workspaces="libluna luna-i18n luna-region luna selene luna-greeter apps/luna-demo apps/luna-files apps/luna-media apps/luna-clock apps/luna-calculator apps/calculator apps/luna-settings apps/luna-store apps/luna-welcome apps/luna-installer apps/luna-iso apps/luna-editor apps/luna-terminal apps/luna-eq apps/luna-tasks apps/email apps/clipboard apps/xdg-desktop-portal-luna apps/luna-package apps/luna-package-gui"
+workspaces="libluna luna-i18n luna-region luna selene luna-greeter apps/luna-demo apps/luna-files apps/luna-media apps/luna-clock apps/luna-calculator apps/luna-settings apps/luna-store apps/luna-welcome apps/luna-installer apps/luna-iso apps/luna-editor apps/luna-terminal apps/luna-eq apps/luna-tasks apps/email apps/clipboard apps/xdg-desktop-portal-luna apps/luna-package apps/luna-package-gui"
 
 for w in $workspaces; do
     if [ "$cmd" = "test-doc" ] && ! cargo metadata --no-deps --format-version 1 \

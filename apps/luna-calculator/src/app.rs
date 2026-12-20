@@ -277,7 +277,7 @@ impl Default for App {
 
 impl App {
     pub fn new() -> Self {
-        Self::with_i18n(Rc::new(RefCell::new(LunaI18n::new("en"))))
+        Self::with_i18n(Rc::new(RefCell::new(crate::i18n::new("en"))))
     }
 
     pub fn with_i18n(i18n: Rc<RefCell<LunaI18n>>) -> Self {
@@ -317,7 +317,7 @@ impl App {
     }
 
     pub fn with_prefs(prefs: Prefs) -> Self {
-        Self::with_prefs_and_i18n(prefs, Rc::new(RefCell::new(LunaI18n::new("en"))))
+        Self::with_prefs_and_i18n(prefs, Rc::new(RefCell::new(crate::i18n::new("en"))))
     }
 
     pub fn with_prefs_and_i18n(prefs: Prefs, i18n: Rc<RefCell<LunaI18n>>) -> Self {
@@ -715,7 +715,7 @@ fn needs_multiplication(expression: &str, text: &str) -> bool {
 
 /// Uruchamia aplikację.
 pub fn run() -> Result<(), Box<dyn Error>> {
-    let i18n = Rc::new(RefCell::new(LunaI18n::from_config()));
+    let i18n = Rc::new(RefCell::new(crate::i18n::from_config()));
     let title = i18n.borrow().tr("Calculator").to_owned();
     let poll_i18n = Rc::clone(&i18n);
 

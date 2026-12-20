@@ -11,7 +11,6 @@ use std::error::Error;
 use std::rc::Rc;
 
 use libluna_core::ThemeSettings;
-use libluna_i18n::LunaI18n;
 use libluna_platform::{run, AppConfig, Frame, LayerConfig};
 use luna_greeter::app::GreeterApp;
 use luna_greeter::{greetd, sessions, users};

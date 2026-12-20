@@ -1,3 +1,5 @@
+use std::rc::Rc;
+
 use egui::{Color32, RichText};
 
 use crate::app::LunaIsoApp;
@@ -6,8 +8,14 @@ use crate::profiles::{BuildMode, LiveVariant, SquashfsCompression};
 use crate::ui::widgets;
 
 pub fn show(app: &mut LunaIsoApp, ui: &mut egui::Ui) {
-    ui.heading("Live + Build");
-    ui.label("Konfiguracja Live ISO, bootloadera GRUB, wyjścia i uruchomienie budowy.");
+    let i18n = Rc::clone(&app.i18n);
+    let tr = |key: &str| crate::i18n::tr(&i18n, key);
+    let tr_args = |key: &str, args: &[(&str, &str)]| crate::i18n::tr_args(&i18n, key, args);
+
+    ui.heading(tr("Live + Build"));
+    ui.label(tr(
+        "Live ISO, GRUB bootloader and output configuration, and starting the build.",
+    ));
     ui.add_space(8.0);
 
     let kernels: Vec<String> = app
@@ -17,7 +25,7 @@ pub fn show(app: &mut LunaIsoApp, ui: &mut egui::Ui) {
         .unwrap_or_default();
 
     // --- Podsumowanie ---
-    widgets::section_title(ui, "Projekt");
+    widgets::section_title(ui, &tr("Project"));
     widgets::card(ui, |ui| {
         egui::Grid::new("build_summary")
             .num_columns(2)
@@ -25,25 +33,28 @@ pub fn show(app: &mut LunaIsoApp, ui: &mut egui::Ui) {
             .show(ui, |ui| {
                 widgets::key_value(
                     ui,
-                    "Profil",
+                    &tr("Profile"),
                     &format!("{} ({})", app.profile.identity.name, app.profile_name),
                 );
-                widgets::key_value(ui, "Tryb budowy", app.profile.base.mode.label());
+                widgets::key_value(ui, &tr("Build mode"), &tr(app.profile.base.mode.key()));
                 widgets::key_value(
                     ui,
-                    "Pakiety",
-                    &format!("{} wybranych", app.selected_count()),
+                    &tr("Packages"),
+                    &tr_args(
+                        "{count} selected",
+                        &[("count", &app.selected_count().to_string())],
+                    ),
                 );
                 widgets::key_value(
                     ui,
-                    "Szacowany ISO",
+                    &tr("Estimated ISO"),
                     &crate::utils::format_size(app.estimated_iso_bytes()),
                 );
-                widgets::key_value(ui, "Wariant Live", app.profile.live.variant.label());
-                widgets::key_value(ui, "Bootloader", "GRUB (BIOS + UEFI)");
+                widgets::key_value(ui, &tr("Live variant"), &tr(app.profile.live.variant.key()));
+                widgets::key_value(ui, &tr("Bootloader"), "GRUB (BIOS + UEFI)");
                 widgets::key_value(
                     ui,
-                    "Wynik",
+                    &tr("Output"),
                     &app.profile
                         .iso
                         .output_dir
@@ -56,17 +67,18 @@ pub fn show(app: &mut LunaIsoApp, ui: &mut egui::Ui) {
 
     // --- Tryb i źródło ---
     ui.add_space(6.0);
-    widgets::section_title(ui, "System bazowy");
+    widgets::section_title(ui, &tr("Base system"));
     widgets::card(ui, |ui| {
         ui.horizontal_wrapped(|ui| {
             for mode in [BuildMode::Rebuild, BuildMode::Snapshot] {
-                ui.selectable_value(&mut app.profile.base.mode, mode, mode.label());
+                let label = tr(mode.key());
+                ui.selectable_value(&mut app.profile.base.mode, mode, label);
             }
         });
         let mut source_root = app.profile.base.source_root.display().to_string();
         if ui
             .horizontal(|ui| {
-                ui.label("Źródło Snapshot:");
+                ui.label(tr("Snapshot source:"));
                 ui.add(egui::TextEdit::singleline(&mut source_root).desired_width(260.0))
                     .changed()
             })
@@ -76,25 +88,28 @@ pub fn show(app: &mut LunaIsoApp, ui: &mut egui::Ui) {
         }
         widgets::hint(
             ui,
-            "Rebuild = czysty rootfs z pakietów repozytorium. Snapshot = kopia bieżącego systemu z wykluczeniami (/proc, /sys, /dev, /run, /home, sekrety, montowania).",
+            &tr(
+                "Rebuild means a clean rootfs from repository packages; Snapshot copies the current system with exclusions (/proc, /sys, /dev, /run, /home, secrets, mounts).",
+            ),
         );
     });
 
     // --- Live ---
     ui.add_space(6.0);
-    widgets::section_title(ui, "Live ISO");
+    widgets::section_title(ui, &tr("Live ISO"));
     widgets::card(ui, |ui| {
         ui.checkbox(
             &mut app.profile.live.enabled,
-            RichText::new("Włącz tryb Live").strong(),
+            RichText::new(tr("Enable Live mode")).strong(),
         );
         ui.horizontal_wrapped(|ui| {
             for variant in LiveVariant::all() {
-                ui.selectable_value(&mut app.profile.live.variant, *variant, variant.label());
+                let label = tr(variant.key());
+                ui.selectable_value(&mut app.profile.live.variant, *variant, label);
             }
         });
         if !app.profile.live.enabled {
-            widgets::hint(ui, "Tryb Live wyłączony — ISO nie zostanie zbudowane.");
+            widgets::hint(ui, &tr("Live mode disabled — the ISO will not be built."));
             return;
         }
         ui.add_space(4.0);
@@ -102,20 +117,21 @@ pub fn show(app: &mut LunaIsoApp, ui: &mut egui::Ui) {
             .num_columns(2)
             .spacing([18.0, 8.0])
             .show(ui, |ui| {
-                ui.label("Jądro");
+                ui.label(tr("Kernel"));
+                let auto_kernel = tr("Auto (newest in /boot)");
                 egui::ComboBox::from_id_salt("live_kernel")
                     .selected_text(
                         app.profile
                             .live
                             .kernel
                             .clone()
-                            .unwrap_or_else(|| "Auto (najnowsze w /boot)".into()),
+                            .unwrap_or_else(|| auto_kernel.clone()),
                     )
                     .show_ui(ui, |ui| {
                         ui.selectable_value(
                             &mut app.profile.live.kernel,
                             None,
-                            "Auto (najnowsze w /boot)",
+                            auto_kernel.clone(),
                         );
                         for version in &kernels {
                             ui.selectable_value(
@@ -142,7 +158,7 @@ pub fn show(app: &mut LunaIsoApp, ui: &mut egui::Ui) {
                     };
                 }
                 ui.end_row();
-                ui.label("Przebuduj initramfs (dracut)");
+                ui.label(tr("Rebuild initramfs (dracut)"));
                 ui.checkbox(
                     &mut app.profile.live.rebuild_initramfs,
                     "dmsquash-live + overlayfs",
@@ -157,79 +173,79 @@ pub fn show(app: &mut LunaIsoApp, ui: &mut egui::Ui) {
                 ui.label("Persistence");
                 ui.checkbox(
                     &mut app.profile.live.persistence,
-                    "overlay z etykiety persistence",
+                    tr("overlay from the persistence label"),
                 );
                 ui.end_row();
-                ui.label("Wykrywanie sprzętu");
+                ui.label(tr("Hardware detection"));
                 ui.checkbox(
                     &mut app.profile.live.hardware_detect,
-                    "Automatyczne wykrywanie sprzętu",
+                    tr("Automatic hardware detection"),
                 );
                 ui.end_row();
-                ui.label("Usługi");
+                ui.label(tr("Services"));
                 ui.checkbox(
                     &mut app.profile.live.autostart_services,
-                    "Automatyczne uruchamianie usług",
+                    tr("Automatic service startup"),
                 );
                 ui.end_row();
-                ui.label("Użytkownik Live");
+                ui.label(tr("Live user"));
                 ui.text_edit_singleline(&mut app.profile.live.live_user);
                 ui.end_row();
-                ui.label("Imię i nazwisko");
+                ui.label(tr("Full name"));
                 ui.text_edit_singleline(&mut app.profile.live.live_user_full_name);
                 ui.end_row();
-                ui.label("Hasło Live");
+                ui.label(tr("Live password"));
                 ui.add(
                     egui::TextEdit::singleline(&mut app.profile.live.live_password)
                         .password(true)
-                        .hint_text("puste = konto zablokowane (autologin)"),
+                        .hint_text(tr("empty password means account locked (autologin)")),
                 );
                 ui.end_row();
-                ui.label("Autologin");
-                ui.checkbox(&mut app.profile.live.autologin, "Automatyczne logowanie");
+                ui.label(tr("Autologin"));
+                ui.checkbox(&mut app.profile.live.autologin, tr("Automatic login"));
                 ui.end_row();
-                ui.label("Rozdzielczość");
+                ui.label(tr("Resolution"));
                 ui.text_edit_singleline(&mut app.profile.live.resolution);
                 ui.end_row();
-                ui.label("Hostname");
+                ui.label(tr("Hostname"));
                 ui.text_edit_singleline(&mut app.profile.live.hostname);
                 ui.end_row();
-                ui.label("Strefa czasowa");
+                ui.label(tr("Time zone"));
                 ui.add(
                     egui::TextEdit::singleline(&mut app.profile.live.timezone)
-                        .hint_text("np. Europe/Warsaw"),
+                        .hint_text(tr("e.g. Europe/Warsaw")),
                 );
                 ui.end_row();
                 ui.label("Locale");
                 ui.add(
                     egui::TextEdit::singleline(&mut app.profile.live.locale)
-                        .hint_text("np. pl_PL.UTF-8"),
+                        .hint_text(tr("e.g. pl_PL.UTF-8")),
                 );
                 ui.end_row();
-                ui.label("Klawiatura");
+                ui.label(tr("Keyboard"));
                 ui.horizontal(|ui| {
                     ui.add(
                         egui::TextEdit::singleline(&mut app.profile.live.keyboard_layout)
                             .desired_width(80.0)
                             .hint_text("pl"),
                     );
-                    ui.label("wariant");
+                    ui.label(tr("variant"));
                     ui.add(
                         egui::TextEdit::singleline(&mut app.profile.live.keyboard_variant)
                             .desired_width(80.0),
                     );
                 });
                 ui.end_row();
-                ui.label("Logo (ścieżka)");
+                ui.label(tr("Logo (path)"));
                 ui.text_edit_singleline(&mut app.profile.live.logo);
                 ui.end_row();
-                ui.label("Tapeta (ścieżka)");
+                ui.label(tr("Wallpaper (path)"));
                 ui.text_edit_singleline(&mut app.profile.live.wallpaper);
                 ui.end_row();
-                ui.label("Dodatkowe parametry jądra");
+                ui.label(tr("Extra kernel parameters"));
                 ui.add(
                     egui::TextEdit::singleline(&mut app.profile.live.extra_kernel_cmdline)
-                        .hint_text("np. quiet splash"),
+                        .hint_text(tr("e.g. quiet splash")),
                 );
                 ui.end_row();
             });
@@ -237,11 +253,12 @@ pub fn show(app: &mut LunaIsoApp, ui: &mut egui::Ui) {
 
     // --- Bootloader ---
     ui.add_space(6.0);
-    widgets::section_title(ui, "Bootloader (GRUB)");
+    widgets::section_title(ui, &tr("Bootloader (GRUB)"));
     widgets::card(ui, |ui| {
         let (available, detail) = bootloader::bootloader_availability();
         ui.horizontal(|ui| {
-            widgets::status_badge(ui, available, "dostępny", "niedostępny");
+            let (ok, fail) = (tr("available"), tr("unavailable"));
+            widgets::status_badge(ui, available, &ok, &fail);
             ui.label(RichText::new(detail).size(12.0));
         });
         egui::Grid::new("boot_grid")
@@ -249,43 +266,43 @@ pub fn show(app: &mut LunaIsoApp, ui: &mut egui::Ui) {
             .spacing([18.0, 8.0])
             .show(ui, |ui| {
                 ui.label("UEFI");
-                ui.checkbox(&mut app.profile.bootloader.uefi, "Obsługa UEFI");
+                ui.checkbox(&mut app.profile.bootloader.uefi, tr("UEFI support"));
                 ui.end_row();
                 ui.label("Legacy BIOS");
                 ui.checkbox(
                     &mut app.profile.bootloader.legacy_bios,
-                    "Obsługa Legacy BIOS",
+                    tr("Legacy BIOS support"),
                 );
                 ui.end_row();
-                ui.label("Timeout menu");
+                ui.label(tr("Menu timeout"));
                 ui.add(
                     egui::DragValue::new(&mut app.profile.bootloader.timeout_secs)
                         .range(0..=120)
                         .suffix(" s"),
                 );
                 ui.end_row();
-                ui.label("Domyślny wpis");
+                ui.label(tr("Default entry"));
                 ui.add(
                     egui::TextEdit::singleline(&mut app.profile.bootloader.default_entry)
                         .hint_text("Live / safe graphics"),
                 );
                 ui.end_row();
-                ui.label("Parametry jądra");
+                ui.label(tr("Kernel parameters"));
                 ui.add(
                     egui::TextEdit::singleline(&mut app.profile.bootloader.kernel_cmdline)
-                        .hint_text("np. quiet loglevel=3"),
+                        .hint_text(tr("Example kernel parameters")),
                 );
                 ui.end_row();
-                ui.label("Wpis safe graphics");
+                ui.label(tr("Safe graphics entry"));
                 ui.checkbox(
                     &mut app.profile.bootloader.safe_graphics_entry,
-                    "Dodaj wpis z nomodeset",
+                    tr("Add entry with nomodeset"),
                 );
                 ui.end_row();
             });
         let label = app.profile.iso.volume_label.clone();
         let cfg = bootloader::generate_grub_cfg(&app.profile, &label);
-        egui::CollapsingHeader::new("Podgląd grub.cfg").show(ui, |ui| {
+        egui::CollapsingHeader::new(tr("Preview grub.cfg")).show(ui, |ui| {
             egui::Frame::none()
                 .fill(ui.visuals().code_bg_color)
                 .rounding(egui::Rounding::same(6.0))
@@ -298,17 +315,17 @@ pub fn show(app: &mut LunaIsoApp, ui: &mut egui::Ui) {
 
     // --- Wyjście ISO ---
     ui.add_space(6.0);
-    widgets::section_title(ui, "Obraz ISO");
+    widgets::section_title(ui, &tr("ISO image"));
     widgets::card(ui, |ui| {
         egui::Grid::new("build_output_grid")
             .num_columns(2)
             .spacing([18.0, 8.0])
             .show(ui, |ui| {
-                ui.label("Nazwa pliku ISO");
+                ui.label(tr("ISO file name"));
                 ui.text_edit_singleline(&mut app.profile.iso.filename);
                 ui.end_row();
                 let mut output_dir = app.profile.iso.output_dir.display().to_string();
-                ui.label("Katalog zapisu");
+                ui.label(tr("Output directory"));
                 if ui
                     .add(egui::TextEdit::singleline(&mut output_dir).desired_width(380.0))
                     .changed()
@@ -316,13 +333,13 @@ pub fn show(app: &mut LunaIsoApp, ui: &mut egui::Ui) {
                     app.profile.iso.output_dir = std::path::PathBuf::from(output_dir.trim());
                 }
                 ui.end_row();
-                ui.label("Etykieta woluminu");
+                ui.label(tr("Volume label"));
                 ui.text_edit_singleline(&mut app.profile.iso.volume_label);
                 ui.end_row();
-                ui.label("Architektura");
+                ui.label(tr("Architecture"));
                 ui.text_edit_singleline(&mut app.profile.iso.architecture);
                 ui.end_row();
-                ui.label("Kompresja SquashFS");
+                ui.label(tr("SquashFS compression"));
                 ui.horizontal(|ui| {
                     egui::ComboBox::from_id_salt("iso_compression")
                         .selected_text(app.profile.iso.compression.label())
@@ -335,11 +352,11 @@ pub fn show(app: &mut LunaIsoApp, ui: &mut egui::Ui) {
                                 );
                             }
                         });
-                    ui.label("poziom");
+                    ui.label(tr("level"));
                     ui.add(
                         egui::DragValue::new(&mut app.profile.iso.compression_level).range(0..=22),
                     );
-                    ui.label("blok");
+                    ui.label(tr("block"));
                     ui.add(
                         egui::DragValue::new(&mut app.profile.iso.block_size_kb)
                             .range(1..=16384)
@@ -347,7 +364,7 @@ pub fn show(app: &mut LunaIsoApp, ui: &mut egui::Ui) {
                     );
                 });
                 ui.end_row();
-                ui.label("Katalog roboczy");
+                ui.label(tr("Work directory"));
                 let mut work = app
                     .profile
                     .build
@@ -358,7 +375,7 @@ pub fn show(app: &mut LunaIsoApp, ui: &mut egui::Ui) {
                 if ui
                     .add(
                         egui::TextEdit::singleline(&mut work)
-                            .hint_text("/var/tmp (domyślnie)")
+                            .hint_text(tr("/var/tmp (default)"))
                             .desired_width(300.0),
                     )
                     .changed()
@@ -372,17 +389,20 @@ pub fn show(app: &mut LunaIsoApp, ui: &mut egui::Ui) {
                 ui.end_row();
             });
         ui.horizontal_wrapped(|ui| {
-            ui.checkbox(&mut app.profile.build.dry_run, "Dry Run (nic nie wykonuj)");
+            ui.checkbox(
+                &mut app.profile.build.dry_run,
+                tr("Dry run (do not execute)"),
+            );
             ui.checkbox(
                 &mut app.profile.build.keep_work_dir,
-                "Zachowaj katalog roboczy",
+                tr("Keep work directory"),
             );
             ui.checkbox(
                 &mut app.profile.build.verify_signatures,
-                "Weryfikuj podpisy GPG",
+                tr("Verify GPG signatures"),
             );
-            ui.checkbox(&mut app.profile.build.verbose_logging, "Szczegółowy log");
-            ui.checkbox(&mut app.profile.iso.write_checksum, "Zapisz SHA-256");
+            ui.checkbox(&mut app.profile.build.verbose_logging, tr("Verbose log"));
+            ui.checkbox(&mut app.profile.iso.write_checksum, tr("Write SHA-256"));
         });
     });
 
@@ -398,13 +418,14 @@ pub fn show(app: &mut LunaIsoApp, ui: &mut egui::Ui) {
                 } else {
                     Color32::from_rgb(240, 180, 70)
                 };
+                let message = issue.localized(&i18n.borrow());
                 ui.colored_label(
                     color,
                     format!(
                         "{} {}: {}",
                         if issue.blocking { "✗" } else { "⚠" },
                         issue.field,
-                        issue.message
+                        message
                     ),
                 );
             }
@@ -421,14 +442,14 @@ pub fn show(app: &mut LunaIsoApp, ui: &mut egui::Ui) {
         if ui
             .add_enabled(
                 can_start,
-                egui::Button::new(RichText::new("▶ Rozpocznij budowę").strong()),
+                egui::Button::new(RichText::new(tr("▶ Start build")).strong()),
             )
             .clicked()
         {
             let ctx = ui.ctx().clone();
             app.start_build(&ctx);
         }
-        if app.build_running && ui.button("■ Anuluj budowę").clicked() {
+        if app.build_running && ui.button(tr("■ Cancel build")).clicked() {
             let ctx = ui.ctx().clone();
             app.cancel_build(&ctx);
         }
@@ -449,7 +470,7 @@ pub fn show(app: &mut LunaIsoApp, ui: &mut egui::Ui) {
 
     if !app.build_validation.is_empty() {
         ui.add_space(6.0);
-        widgets::section_title(ui, "Walidacja rootfs");
+        widgets::section_title(ui, &tr("Rootfs validation"));
         widgets::card(ui, |ui| {
             for (name, ok, detail) in &app.build_validation {
                 ui.horizontal_wrapped(|ui| {
@@ -468,9 +489,10 @@ pub fn show(app: &mut LunaIsoApp, ui: &mut egui::Ui) {
 
     if let Some(record) = &app.last_record {
         ui.add_space(6.0);
-        widgets::section_title(ui, "Wynik budowy");
+        widgets::section_title(ui, &tr("Build result"));
         widgets::card(ui, |ui| {
-            widgets::status_badge(ui, record.success, "SUKCES", "BŁĄD");
+            let (ok, fail) = (tr("SUCCESS"), tr("ERROR"));
+            widgets::status_badge(ui, record.success, &ok, &fail);
             ui.label(&record.message);
             if let Some(path) = &record.output_path {
                 ui.label(RichText::new(format!("ISO: {path}")).monospace());
@@ -483,20 +505,21 @@ pub fn show(app: &mut LunaIsoApp, ui: &mut egui::Ui) {
                 );
             }
             if record.size_bytes > 0 {
-                ui.label(format!(
-                    "Rozmiar: {} · czas: {:.1} s",
-                    crate::utils::format_size(record.size_bytes),
-                    record.duration_secs
+                let size = crate::utils::format_size(record.size_bytes);
+                let duration = format!("{:.1}", record.duration_secs);
+                ui.label(tr_args(
+                    "Size: {size} · time: {time} s",
+                    &[("size", &size), ("time", &duration)],
                 ));
             }
         });
     }
 
     ui.add_space(6.0);
-    widgets::section_title(ui, "Log budowania");
+    widgets::section_title(ui, &tr("Build log"));
     widgets::card(ui, |ui| {
         if app.build_log.is_empty() {
-            widgets::hint(ui, "Log pojawi się po rozpoczęciu budowy.");
+            widgets::hint(ui, &tr("The log will appear when the build starts."));
         } else {
             egui::ScrollArea::vertical()
                 .max_height(320.0)

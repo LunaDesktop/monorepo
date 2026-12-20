@@ -11,7 +11,7 @@ use libluna_core::holidays::{self, Holiday};
 use libluna_core::style::weight;
 use libluna_core::{Color, IconTheme, Point, Rect, Size, Theme, ThemePreference};
 use libluna_i18n::LunaI18n;
-use libluna_render::{TextLayout, ImageData, TextEngine};
+use libluna_render::{ImageData, TextEngine, TextLayout};
 use libluna_widgets::{
     paint_icon, paint_icon_themed, paint_named_icon, Hover, IconName, PaintCtx, Surface,
 };
@@ -1233,7 +1233,12 @@ pub fn indicator_rect(bar: Rect, theme: &Theme, kind: IndicatorKind) -> Rect {
 }
 
 /// Prostokąty pigułek przełączników (spójne z `paint_panel`), w kolejności `state.toggles`.
-pub fn toggle_rects(bar: Rect, theme: &Theme, text: &dyn TextLayout, state: &PanelState) -> Vec<Rect> {
+pub fn toggle_rects(
+    bar: Rect,
+    theme: &Theme,
+    text: &dyn TextLayout,
+    state: &PanelState,
+) -> Vec<Rect> {
     let t = theme;
     let cy = bar.center().y;
     let cap = t.typography.caption.size;
@@ -1500,7 +1505,12 @@ fn panel_icon(ctx: &mut PaintCtx, name: IconName, rect: Rect, color: libluna_cor
 }
 
 /// Prostokąt przycisku otwierającego Quick Panel (na lewo od kropek i przełączników).
-pub fn quick_button_rect(bar: Rect, theme: &Theme, text: &dyn TextLayout, state: &PanelState) -> Rect {
+pub fn quick_button_rect(
+    bar: Rect,
+    theme: &Theme,
+    text: &dyn TextLayout,
+    state: &PanelState,
+) -> Rect {
     let left = workspace_rects(bar, theme, text, state)
         .first()
         .map(|r| r.x())
@@ -1559,7 +1569,12 @@ fn tray_hidden_from(total: usize, labels: bool) -> usize {
 /// lewa granica jest wyliczana z `clock_rect`/`security_chip_rect`, a gdy ikony
 /// się nie mieszczą, nadmiar trafia do przycisku overflow (zamiast nachodzić
 /// na środek paska).
-pub fn tray_layout(bar: Rect, theme: &Theme, text: &dyn TextLayout, state: &PanelState) -> TrayLayout {
+pub fn tray_layout(
+    bar: Rect,
+    theme: &Theme,
+    text: &dyn TextLayout,
+    state: &PanelState,
+) -> TrayLayout {
     let t = theme;
     // Prawa granica: na lewo od kropek przestrzeni (tray nie może ich zasłaniać).
     let right = workspace_rects(bar, t, text, state)
@@ -3195,7 +3210,12 @@ pub enum WifiAction {
     SelectNetwork(String),
 }
 
-pub fn wifi_popup_rect(bar: Rect, theme: &Theme, _text: &dyn TextLayout, _state: &PanelState) -> Rect {
+pub fn wifi_popup_rect(
+    bar: Rect,
+    theme: &Theme,
+    _text: &dyn TextLayout,
+    _state: &PanelState,
+) -> Rect {
     let w = 290.0;
     let h = 270.0;
     let pad = 6.0;
@@ -5628,7 +5648,13 @@ pub(crate) fn ellipsize(
 ///
 /// Używane w polu wyszukiwania: przy długiej frazie widać jej końcówkę z „…”
 /// na początku, a nie początek ucięty pod przyciskiem „×”.
-fn ellipsize_left(text: &str, max_w: f64, size: f64, weight: u16, engine: &dyn TextLayout) -> String {
+fn ellipsize_left(
+    text: &str,
+    max_w: f64,
+    size: f64,
+    weight: u16,
+    engine: &dyn TextLayout,
+) -> String {
     if max_w <= 0.0 || engine.measure(text, size, weight).width <= max_w {
         return text.to_owned();
     }

@@ -10,7 +10,6 @@ use std::error::Error;
 use std::rc::Rc;
 
 use libluna_core::{ButtonState, Event, KeyEvent, PointerButton, Rect, WindowEvent};
-use libluna_i18n::LunaI18n;
 use libluna_platform::{run as run_app, AppConfig, Frame};
 use libluna_widgets::{clipboard_command, TextClipboardCommand, WindowControl};
 

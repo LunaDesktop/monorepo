@@ -1,0 +1,73 @@
+### usage
+luna-package — uruchamiaj paczki deb, rpm, Arch, AppImage, .pag oraz EXE/MSI (Wine)
+
+Użycie:
+  luna-package <komenda> [opcje]
+
+Komendy:
+  install <plik>...     rozpakuj paczkę do rejestru i utwórz launcher
+  run <plik>            uruchom paczkę bez instalowania (w sandboxie)
+  run --installed <ID>  uruchom paczkę z rejestru
+  list                  pokaż zainstalowane paczki
+  info <ID|nazwa>       szczegóły zainstalowanej paczki
+  remove <ID|nazwa>     usuń paczkę z rejestru i jej launcher
+  extract <plik>        tylko rozpakuj paczkę do katalogu
+  help                  ta pomoc
+
+Opcje ogólne:
+  -h, --help            pomoc (także dla konkretnej komendy)
+  -V, --version         wersja
+
+Przykłady:
+  luna-package run program.AppImage
+  luna-package install hello_1.0_amd64.deb
+  luna-package run --installed hello -- --wersja
+  luna-package extract foo.rpm -o ./foo-root
+
+Paczki są rozpakowywane do prywatnego katalogu i uruchamiane w sandboxie
+bubblewrap; system gospodarza pozostaje nietknięty.
+### install
+Użycie: luna-package install <plik>... [opcje]
+
+Rozpakowuje paczkę do ~/.local/share/luna-package/<ID>/root i tworzy
+launcher w ~/.local/bin. Nie instaluje niczego systemowo.
+
+Opcje:
+  -n, --name NAZWA      nadaj paczce własną nazwę (launcher i ID)
+  --exec ŚCIEŻKA        wskaż program w paczce (dla AppImage z kilkoma programami)
+  --no-menu             nie dodawaj wpisu do menu aplikacji (domyślnie dodawany)
+  -f, --force           nadpisz istniejącą instalację o tym samym ID
+  -h, --help            ta pomoc
+### run
+Użycie: luna-package run <plik> [opcje] [-- <argumenty programu>]
+        luna-package run --installed <ID> [opcje] [-- <argumenty programu>]
+
+Uruchamia paczkę bez instalowania. Paczka jest rozpakowywana do cache
+(~/.cache/luna-package) i uruchamiana w sandboxie bwrap. AppImage jest
+uruchamiany bezpośrednio; z `--exec` zostaje rozpakowany i uruchomiony
+wskazany program z jego wnętrza. Pliki EXE/MSI są uruchamiane przez Wine
+z prywatnym prefiksem.
+
+Opcje:
+  --installed ID        uruchom paczkę z rejestru zamiast pliku
+  --exec ŚCIEŻKA        wskaż program w paczce (np. /usr/bin/foo)
+  --no-sandbox          uruchom bez bwrap (paczka widzi system gospodarza)
+  --share-home          udostępnij prawdziwy katalog domowy
+  --no-network          odetnij sieć w sandboxie
+  --extract-and-run     AppImage: wymuś rozpakowanie (APPIMAGE_EXTRACT_AND_RUN)
+  -h, --help            ta pomoc
+### remove
+Użycie: luna-package remove <ID|nazwa>...
+
+Usuwa paczkę z rejestru razem z jej launcherm w ~/.local/bin.
+### info
+Użycie: luna-package info <ID|nazwa>
+### extract
+Użycie: luna-package extract <plik> [-o KATALOG]
+
+Rozpakowuje zawartość paczki do katalogu (domyślnie <nazwa>-root obok pliku).
+Nie tworzy launchera i nie uruchamia niczego.
+
+Opcje:
+  -o, --output KATALOG  katalog docelowy
+  -h, --help            ta pomoc

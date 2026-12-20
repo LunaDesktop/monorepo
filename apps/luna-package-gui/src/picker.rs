@@ -1,10 +1,13 @@
 //! Wbudowany wybór pliku: lista katalogów i paczek z automatycznym wykrywaniem formatu.
 
+use std::cell::RefCell;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use libluna::core::{Point, Rect};
 use libluna::widgets::ScrollView;
+use libluna_i18n::LunaI18n;
 use luna_package::format::Format;
 use luna_package::metadata;
 use luna_package::util;
@@ -28,11 +31,13 @@ pub struct Picker {
     pub scroll: ScrollView,
     pub error: Option<String>,
     pub preview: Option<String>,
+    pub preview_ok: bool,
+    i18n: Rc<RefCell<LunaI18n>>,
     pointer: Option<Point>,
 }
 
 impl Picker {
-    pub fn new() -> Self {
+    pub fn new(i18n: Rc<RefCell<LunaI18n>>) -> Self {
         let mut picker = Self {
             dir: start_dir(),
             entries: Vec::new(),
@@ -41,23 +46,39 @@ impl Picker {
             scroll: ScrollView::new(),
             error: None,
             preview: None,
+            preview_ok: false,
+            i18n,
             pointer: None,
         };
         picker.refresh();
         picker
     }
 
+    pub fn tr(&self, key: &str) -> String {
+        self.i18n.borrow().tr(key).to_owned()
+    }
+
+    pub fn tr_args(&self, key: &str, args: &[(&str, &str)]) -> String {
+        self.i18n.borrow().tr_args(key, args)
+    }
+
     pub fn refresh(&mut self) {
         self.entries.clear();
         self.selected = None;
         self.preview = None;
+        self.preview_ok = false;
         self.error = None;
         self.scroll = ScrollView::new();
 
         let dir_entries = match fs::read_dir(&self.dir) {
             Ok(entries) => entries,
             Err(err) => {
-                self.error = Some(format!("Nie można otworzyć {}: {err}", self.dir.display()));
+                let dir = self.dir.display().to_string();
+                let err = err.to_string();
+                self.error = Some(self.tr_args(
+                    "Could not open {dir}: {err}",
+                    &[("dir", &dir), ("err", &err)],
+                ));
                 return;
             }
         };
@@ -153,21 +174,23 @@ impl Picker {
             return;
         }
         self.selected = Some(index);
-        self.preview = Some(self.describe(index));
+        let (text, ok) = self.describe(index);
+        self.preview = Some(text);
+        self.preview_ok = ok;
     }
 
-    fn describe(&self, index: usize) -> String {
+    fn describe(&self, index: usize) -> (String, bool) {
         let Some(entry) = self.entries.get(index) else {
-            return String::new();
+            return (String::new(), false);
         };
         if entry.is_dir {
-            return "katalog".to_owned();
+            return (self.tr("directory"), false);
         }
         let Some(format) = entry.format else {
-            return "nieznany format".to_owned();
+            return (self.tr("unknown format"), false);
         };
         if !format.is_supported() {
-            return "nieobsługiwany format".to_owned();
+            return (self.tr("unsupported format"), false);
         }
         let meta = metadata::read(&entry.path, format);
         let name = if meta.name.is_empty() {
@@ -180,7 +203,15 @@ impl Picker {
         } else {
             format!(" {}", meta.version)
         };
-        format!("Wykryto: {} — {}{}", format.name(), name, version)
+        let text = self.tr_args(
+            "Detected: {format} — {name}{version}",
+            &[
+                ("format", format.name()),
+                ("name", &name),
+                ("version", &version),
+            ],
+        );
+        (text, true)
     }
 }
 

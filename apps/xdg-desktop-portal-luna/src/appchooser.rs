@@ -16,7 +16,7 @@ use libluna_core::{
 };
 use libluna_i18n::LunaI18n;
 use libluna_platform::{run as run_app, AppConfig, Frame, WakeHandle};
-use libluna_render::{TextLayout, Scene};
+use libluna_render::{Scene, TextLayout};
 use libluna_widgets::display::ellipsize;
 use libluna_widgets::{
     Button, ButtonVariant, ControlsSide, HeaderBar, Item, ItemKind, ItemView, PaintCtx, Surface,

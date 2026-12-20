@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use crate::bail;
-use crate::error::{Error, Result};
+use crate::error::Result;
 use crate::format::Format;
 use crate::util::{copy_tree, safe_entry, temp_dir, which};
 
@@ -53,9 +53,13 @@ fn run_ok(program: &Path, argv: &[OsString], cwd: Option<&Path>) -> Result<std::
     if let Some(cwd) = cwd {
         command.current_dir(cwd);
     }
-    let output = command
-        .output()
-        .map_err(|err| Error::new(format!("nie można uruchomić {}: {err}", program.display())))?;
+    let output = command.output().map_err(|err| {
+        crate::err!(
+            "could not run {program}: {err}",
+            program = program.display(),
+            err = err
+        )
+    })?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         let message = stderr.trim();
@@ -64,8 +68,9 @@ fn run_ok(program: &Path, argv: &[OsString], cwd: Option<&Path>) -> Result<std::
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_else(|| program.display().to_string());
         bail!(
-            "{label} nie powiodło się: {}",
-            if message.is_empty() {
+            "{label} failed: {message}",
+            label = label,
+            message = if message.is_empty() {
                 output.status.to_string()
             } else {
                 message.to_owned()
@@ -103,7 +108,7 @@ pub fn list_entries(archive: &Path) -> Result<Vec<String>> {
             &[OsString::from("-it")],
         )?));
     }
-    bail!("brak narzędzia do odczytu archiwum (zainstaluj bsdtar / libarchive-tools)")
+    bail!("no archive reader available (install bsdtar / libarchive-tools)")
 }
 
 /// Sprawdza, czy archiwum nie próbuje pisać poza katalog docelowy.
@@ -111,8 +116,9 @@ pub fn validate_entries(archive: &Path) -> Result<()> {
     for entry in list_entries(archive)? {
         if !safe_entry(&entry) {
             bail!(
-                "archiwum zawiera niebezpieczną ścieżkę {entry} ({})",
-                archive.display()
+                "archive contains an unsafe path {entry} ({archive})",
+                entry = entry,
+                archive = archive.display()
             );
         }
     }
@@ -146,7 +152,7 @@ pub fn extract_raw(archive: &Path, dest: &Path) -> Result<()> {
                 dest,
             );
         }
-        bail!("brak `bsdtar` i `rpm2cpio` — nie można rozpakować RPM");
+        bail!("`bsdtar` and `rpm2cpio` are missing — cannot unpack RPM");
     }
 
     if let Some(bsdtar) = bsdtar() {
@@ -198,7 +204,7 @@ pub fn extract_raw(archive: &Path, dest: &Path) -> Result<()> {
         return Ok(());
     }
 
-    bail!("brak narzędzia do rozpakowania archiwum (zainstaluj bsdtar / tar)")
+    bail!("no archive unpacker available (install bsdtar / tar)")
 }
 
 /// Czyta pojedynczy plik z archiwum (bez rozpakowywania na dysk).
@@ -220,14 +226,14 @@ pub fn read_member(archive: &Path, members: &[&str]) -> Result<String> {
             ]);
             run_ok(&tar, &argv, None)
         } else {
-            bail!("brak narzędzia do odczytu archiwum (zainstaluj bsdtar / tar)")
+            bail!("no archive reader available (install bsdtar / tar)")
         };
         match result {
             Ok(output) => return Ok(String::from_utf8_lossy(&output.stdout).into_owned()),
             Err(err) => last_error = Some(err),
         }
     }
-    Err(last_error.unwrap_or_else(|| Error::new("nie znaleziono pliku w archiwum")))
+    Err(last_error.unwrap_or_else(|| crate::err!("file not found in archive")))
 }
 
 fn find_member(dir: &Path, prefix: &str) -> Result<PathBuf> {
@@ -238,7 +244,11 @@ fn find_member(dir: &Path, prefix: &str) -> Result<PathBuf> {
             return Ok(entry.path());
         }
     }
-    bail!("w archiwum brak wpisu {prefix}* ({})", dir.display())
+    bail!(
+        "archive is missing entry {prefix}* ({dir})",
+        prefix = prefix,
+        dir = dir.display()
+    )
 }
 
 /// Rozpakowuje zewnętrzne `ar` z `.deb` (człony `control.tar.*`, `data.tar.*`).
@@ -248,7 +258,7 @@ fn extract_deb_outer(archive: &Path, dest: &Path) -> Result<()> {
         return extract_raw(archive, dest);
     }
     let Some(ar) = ar() else {
-        bail!("brak `bsdtar` i `ar` — nie można rozpakować .deb")
+        bail!("`bsdtar` and `ar` are missing — cannot unpack .deb")
     };
     let listing = run_ok(
         &ar,
@@ -315,10 +325,10 @@ pub fn extract_to(source: &Path, format: Format, dest: &Path) -> Result<()> {
             extract_raw(source, dest)
         }
         Format::Exe | Format::Msi => bail!(
-            "{} to aplikacja Windows — uruchom ją przez `luna-package run` (Wine), nie przez `extract`",
-            source.display()
+            "{path} is a Windows application — run it via `luna-package run` (Wine), not `extract`",
+            path = source.display()
         ),
-        Format::Unknown => bail!("nieznany format paczki: {}", source.display()),
+        Format::Unknown => bail!("unknown package format: {path}", path = source.display()),
     }
 }
 
@@ -339,15 +349,18 @@ fn extract_appimage(source: &Path, dest: &Path) -> Result<()> {
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .status()
-        .map_err(|err| Error::new(format!("nie można uruchomić AppImage: {err}")))?;
+        .map_err(|err| crate::err!("could not run AppImage: {err}", err = err))?;
     if !status.success() {
         let _ = fs::remove_dir_all(&temp);
-        bail!("AppImage nie obsługuje --appimage-extract (kod {status})");
+        bail!(
+            "AppImage does not support --appimage-extract (code {status})",
+            status = status
+        );
     }
     let appdir = temp.join("squashfs-root");
     if !appdir.is_dir() {
         let _ = fs::remove_dir_all(&temp);
-        bail!("AppImage nie utworzył katalogu squashfs-root");
+        bail!("AppImage did not create a squashfs-root directory");
     }
     let result = copy_tree(&appdir, dest);
     let _ = fs::remove_dir_all(&temp);
@@ -366,35 +379,47 @@ fn pipeline(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|err| Error::new(format!("nie można uruchomić {}: {err}", left.display())))?;
+        .map_err(|err| {
+            crate::err!(
+                "could not run {program}: {err}",
+                program = left.display(),
+                err = err
+            )
+        })?;
     let stdout = left_child
         .stdout
         .take()
-        .ok_or_else(|| Error::new("brak potoku stdout"))?;
+        .ok_or_else(|| crate::err!("missing stdout pipe"))?;
     let right_output = Command::new(right)
         .args(right_args)
         .stdin(Stdio::from(stdout))
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .output()
-        .map_err(|err| Error::new(format!("nie można uruchomić {}: {err}", right.display())))?;
+        .map_err(|err| {
+            crate::err!(
+                "could not run {program}: {err}",
+                program = right.display(),
+                err = err
+            )
+        })?;
     let left_output = left_child
         .wait_with_output()
-        .map_err(|err| Error::new(format!("potok: {err}")))?;
+        .map_err(|err| crate::err!("pipeline: {err}", err = err))?;
     if !left_output.status.success() {
         bail!(
-            "{} zakończył się kodem {}: {}",
-            left.display(),
-            left_output.status,
-            String::from_utf8_lossy(&left_output.stderr).trim()
+            "{program} exited with code {status}: {stderr}",
+            program = left.display(),
+            status = left_output.status,
+            stderr = String::from_utf8_lossy(&left_output.stderr).trim()
         );
     }
     if !right_output.status.success() {
         bail!(
-            "{} zakończył się kodem {}: {}",
-            right.display(),
-            right_output.status,
-            String::from_utf8_lossy(&right_output.stderr).trim()
+            "{program} exited with code {status}: {stderr}",
+            program = right.display(),
+            status = right_output.status,
+            stderr = String::from_utf8_lossy(&right_output.stderr).trim()
         );
     }
     Ok(right_output.stdout)
@@ -413,11 +438,17 @@ fn pipeline_in(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|err| Error::new(format!("nie można uruchomić {}: {err}", left.display())))?;
+        .map_err(|err| {
+            crate::err!(
+                "could not run {program}: {err}",
+                program = left.display(),
+                err = err
+            )
+        })?;
     let stdout = left_child
         .stdout
         .take()
-        .ok_or_else(|| Error::new("brak potoku stdout"))?;
+        .ok_or_else(|| crate::err!("missing stdout pipe"))?;
     let right_output = Command::new(right)
         .args(right_args)
         .current_dir(cwd)
@@ -425,24 +456,30 @@ fn pipeline_in(
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .output()
-        .map_err(|err| Error::new(format!("nie można uruchomić {}: {err}", right.display())))?;
+        .map_err(|err| {
+            crate::err!(
+                "could not run {program}: {err}",
+                program = right.display(),
+                err = err
+            )
+        })?;
     let left_output = left_child
         .wait_with_output()
-        .map_err(|err| Error::new(format!("potok: {err}")))?;
+        .map_err(|err| crate::err!("pipeline: {err}", err = err))?;
     if !left_output.status.success() {
         bail!(
-            "{} zakończył się kodem {}: {}",
-            left.display(),
-            left_output.status,
-            String::from_utf8_lossy(&left_output.stderr).trim()
+            "{program} exited with code {status}: {stderr}",
+            program = left.display(),
+            status = left_output.status,
+            stderr = String::from_utf8_lossy(&left_output.stderr).trim()
         );
     }
     if !right_output.status.success() {
         bail!(
-            "{} zakończył się kodem {}: {}",
-            right.display(),
-            right_output.status,
-            String::from_utf8_lossy(&right_output.stderr).trim()
+            "{program} exited with code {status}: {stderr}",
+            program = right.display(),
+            status = right_output.status,
+            stderr = String::from_utf8_lossy(&right_output.stderr).trim()
         );
     }
     Ok(())

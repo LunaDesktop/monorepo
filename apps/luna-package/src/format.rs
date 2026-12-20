@@ -38,7 +38,7 @@ impl Format {
             Format::Exe => "exe",
             Format::Msi => "msi",
             Format::Tarball => "tar",
-            Format::Unknown => "nieznany",
+            Format::Unknown => "unknown",
         }
     }
 

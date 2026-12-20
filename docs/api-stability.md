@@ -21,7 +21,7 @@ zmieniać API — ale nie dowolnie: ten dokument mówi, co jest traktowane jako
 | Widgety bazowe | `Button`, `Entry`, `Switch`, `Slider`, `HeaderBar`, `NavList`, `ViewSwitcher`, `Menu`, `TabBar`, `ScrollView`, `ItemView`, `Toast`, `Card`, `ActionRow`, `StatusPage`, `Spinner`, `Tooltip`, `Banner`… | konstrukcja, `paint`, hit-testing |
 | Schowek | `libluna_widgets::clipboard_command`, `TextClipboardCommand`, `TextInput::{copy, cut, paste}` | rozpoznawanie Ctrl+C/X/V i operacje na polu |
 | Ikony | `IconName`, `icon::paint_icon`, `paint_icon_themed` | nazwany zestaw + tryb monochromatyczny |
-| i18n aplikacji | `luna-i18n`: `LunaI18n` (instancja aplikacji), opcjonalny shim `tr`/`set_locale`/`t!` za cechą `legacy-global`; `libluna-i18n`: `Language`, `Locale`, `Catalog`, `Translations`, `I18n` | klucz = angielski tekst; silnik bez stanu globalnego, polityka Luny w osobnym crate; aplikacja posiada własną instancję |
+| i18n aplikacji | `luna-i18n`: `LunaI18n` (instancja aplikacji), `from_config_with`/`BUNDLED_SOURCES`, opcjonalny shim `tr`/`set_locale`/`t!` za cechą `legacy-global`; `libluna-i18n`: `Language`, `Locale`, `Catalog`, `Translations`, `I18n` | klucz = angielski tekst; silnik bez stanu globalnego; wspólne stringi w `luna-i18n`, własne stringi pakietu w `<pakiet>/i18n/*.lang` i module `i18n`; aplikacja posiada własną instancję |
 | Usługi systemowe | `libluna_services::{accounts, os, printers, trusted}` + czyste typy `libluna_core::{accounts, printers}` | operacje systemowe poza fasadą UI; zależność tylko od `libluna-core`, zero UI/render/platformy/i18n |
 
 Zmiany w tych obszarach wymagają:

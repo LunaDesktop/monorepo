@@ -78,3 +78,5 @@ Refusing to format a system device = Refusing to format a system device
 The device is still mounted = The device is still mounted
 Formatting tool not found: {tool} = Formatting tool not found: {tool}
 Administrator authorization is unavailable (pkexec missing) = Administrator authorization is unavailable (pkexec missing)
+Virtual disks = Virtual disks
+Zoom = Zoom

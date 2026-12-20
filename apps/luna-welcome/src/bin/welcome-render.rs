@@ -8,7 +8,6 @@ use std::error::Error;
 use std::rc::Rc;
 
 use libluna_core::{Accent, AccessibilitySettings, Size, ThemePreference};
-use libluna_i18n::LunaI18n;
 use libluna_render::{Scene, SoftwareRenderer, TextEngine};
 use luna_welcome::live::LiveEnvironment;
 use luna_welcome::{news, ui, App, Page};

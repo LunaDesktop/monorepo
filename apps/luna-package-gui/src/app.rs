@@ -1,13 +1,16 @@
 //! Stan aplikacji i akcje na paczkach (instalacja, usuwanie, uruchamianie).
 
+use std::cell::RefCell;
 use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::rc::Rc;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
 use libluna::core::{Color, Point, Rect, Theme};
 use libluna::widgets::{Entry, ScrollView, WindowControl};
+use libluna_i18n::LunaI18n;
 use luna_package::format::Format;
 use luna_package::metadata;
 use luna_package::registry::{self, InstalledPackage};
@@ -59,6 +62,7 @@ pub struct PendingInstall {
 }
 
 pub struct App {
+    i18n: Rc<RefCell<LunaI18n>>,
     pub packages: Vec<InstalledPackage>,
     pub selected: Option<usize>,
     pub pointer: Option<Point>,
@@ -68,6 +72,7 @@ pub struct App {
     /// Ostatni tekst, dla którego policzono wykrywanie formatu.
     detect_last: String,
     pub detect_line: Option<String>,
+    pub detect_ok: bool,
     pub status: Option<(StatusKind, String)>,
     pub picker: Option<Picker>,
     pub info: Option<InstalledPackage>,
@@ -98,16 +103,27 @@ fn expand_path(text: &str) -> PathBuf {
 }
 
 impl App {
+    #[allow(dead_code)]
     pub fn new() -> Self {
+        Self::with_i18n(Rc::new(RefCell::new(crate::i18n::new("en"))))
+    }
+
+    pub fn with_i18n(i18n: Rc<RefCell<LunaI18n>>) -> Self {
+        let placeholder = i18n
+            .borrow()
+            .tr("Package path (.deb, .rpm, .AppImage, .pag…)")
+            .to_owned();
         let mut app = Self {
+            i18n,
             packages: Vec::new(),
             selected: None,
             pointer: None,
             controls_hover: None,
-            entry: Entry::new("Ścieżka do paczki (.deb, .rpm, .AppImage, .pag…)"),
+            entry: Entry::new(placeholder),
             entry_focused: false,
             detect_last: String::new(),
             detect_line: None,
+            detect_ok: false,
             status: None,
             picker: None,
             info: None,
@@ -122,6 +138,24 @@ impl App {
         };
         app.reload();
         app
+    }
+
+    pub fn tr(&self, key: &str) -> String {
+        self.i18n.borrow().tr(key).to_owned()
+    }
+
+    pub fn tr_args(&self, key: &str, args: &[(&str, &str)]) -> String {
+        self.i18n.borrow().tr_args(key, args)
+    }
+
+    fn file_not_found(&self, path: &Path) -> String {
+        let path = path.display().to_string();
+        self.tr_args("File not found: {path}", &[("path", &path)])
+    }
+
+    fn unrecognized_format(&self, path: &Path) -> String {
+        let path = path.display().to_string();
+        self.tr_args("Unrecognized format: {path}", &[("path", &path)])
     }
 
     pub fn reload(&mut self) {
@@ -144,18 +178,14 @@ impl App {
         };
         let path = expand_path(arg);
         if !path.is_file() {
-            self.set_status(
-                StatusKind::Error,
-                format!("Nie ma pliku {}", path.display()),
-            );
+            let message = self.file_not_found(&path);
+            self.set_status(StatusKind::Error, message);
             return;
         }
         let format = Format::detect(&path);
         if !format.is_supported() {
-            self.set_status(
-                StatusKind::Error,
-                format!("Nie rozpoznano formatu: {}", path.display()),
-            );
+            let message = self.unrecognized_format(&path);
+            self.set_status(StatusKind::Error, message);
             return;
         }
 
@@ -172,18 +202,14 @@ impl App {
     /// Pokazuje okno instalatora dla pliku (z opcją dodania do menu).
     pub fn prompt_install(&mut self, path: PathBuf) {
         if !path.is_file() {
-            self.set_status(
-                StatusKind::Error,
-                format!("Nie ma pliku {}", path.display()),
-            );
+            let message = self.file_not_found(&path);
+            self.set_status(StatusKind::Error, message);
             return;
         }
         let format = Format::detect(&path);
         if !format.is_supported() {
-            self.set_status(
-                StatusKind::Error,
-                format!("Nie rozpoznano formatu: {}", path.display()),
-            );
+            let message = self.unrecognized_format(&path);
+            self.set_status(StatusKind::Error, message);
             return;
         }
         let meta = metadata::read(&path, format);
@@ -258,6 +284,7 @@ impl App {
         }
         self.detect_last = text.clone();
         self.detect_line = None;
+        self.detect_ok = false;
         if text.is_empty() {
             return;
         }
@@ -271,9 +298,15 @@ impl App {
                 .file_name()
                 .map(|name| name.to_string_lossy().into_owned())
                 .unwrap_or_else(|| text.clone());
-            self.detect_line = Some(format!("Wykryto format: {} — {name}", format.name()));
+            let line = self.tr_args(
+                "Detected format: {format} — {name}",
+                &[("format", format.name()), ("name", &name)],
+            );
+            self.detect_line = Some(line);
+            self.detect_ok = true;
         } else {
-            self.detect_line = Some("Nie rozpoznano formatu paczki".to_owned());
+            self.detect_line = Some(self.tr("Package format not recognized"));
+            self.detect_ok = false;
         }
     }
 
@@ -282,15 +315,20 @@ impl App {
             self.entry_focused = false;
             self.entry.set_focused(false);
         }
-        self.picker = Some(Picker::new());
+        self.picker = Some(Picker::new(Rc::clone(&self.i18n)));
     }
 
     pub fn picker_add_selected(&mut self) {
+        if self.picker.is_none() {
+            return;
+        }
+        let message = self.tr("Select a file from the list first");
         let Some(picker) = &mut self.picker else {
             return;
         };
         if picker.selected.is_none() {
-            picker.preview = Some("Najpierw wybierz plik z listy".to_owned());
+            picker.preview = Some(message);
+            picker.preview_ok = false;
             return;
         }
         let Some(path) = picker.activate() else {
@@ -304,21 +342,21 @@ impl App {
     pub fn install_entry(&mut self) {
         let text = self.entry.text().trim().to_owned();
         if text.is_empty() {
-            self.set_status(StatusKind::Error, "Podaj ścieżkę do paczki");
+            let message = self.tr("Enter a package path");
+            self.set_status(StatusKind::Error, message);
             return;
         }
         let path = expand_path(&text);
         if !path.is_file() {
-            self.set_status(
-                StatusKind::Error,
-                format!("Nie ma pliku {}", path.display()),
-            );
+            let message = self.file_not_found(&path);
+            self.set_status(StatusKind::Error, message);
             return;
         }
         self.prompt_install(path);
         self.entry.clear();
         self.detect_last.clear();
         self.detect_line = None;
+        self.detect_ok = false;
     }
 
     /// Instaluje/aktualizuje paczki i pokazuje zbiorczy komunikat.
@@ -344,25 +382,29 @@ impl App {
 
     fn install_one(&mut self, path: &Path, add_to_menu: bool) -> Result<String, String> {
         if !path.is_file() {
-            return Err(format!("Nie ma pliku {}", path.display()));
+            return Err(self.file_not_found(path));
         }
         let format = Format::detect(path);
         if !format.is_supported() {
-            return Err(format!("Nie rozpoznano formatu: {}", path.display()));
+            return Err(self.unrecognized_format(path));
         }
         let meta = metadata::read(path, format);
         // Ten sam ID → aktualizacja (nadpisanie) zamiast duplikatu `-2`.
         let update = registry::find(&meta.id()).is_ok();
         let installed = registry::install(path, format, &meta, update, None, None, add_to_menu)
-            .map_err(|err| err.to_string())?;
-        let verb = if update {
-            "Zaktualizowano"
+            .map_err(|err| err.localized(&self.i18n.borrow()))?;
+        let key = if update {
+            "Updated {name} ({format}) — {id}"
         } else {
-            "Zainstalowano"
+            "Installed {name} ({format}) — {id}"
         };
-        Ok(format!(
-            "{verb} {} ({}) — {}",
-            installed.info.name, installed.info.format, installed.id
+        Ok(self.tr_args(
+            key,
+            &[
+                ("name", &installed.info.name),
+                ("format", &installed.info.format),
+                ("id", &installed.id),
+            ],
         ))
     }
 
@@ -373,10 +415,9 @@ impl App {
         let id = package.id.clone();
         let name = package.info.name.clone();
         let Some(cli) = util::cli_executable() else {
-            self.set_status(
-                StatusKind::Error,
-                "Nie znaleziono binarki `luna-package` (ustaw LUNA_PACKAGE_BIN)",
-            );
+            let message =
+                self.tr("Could not find the `luna-package` binary (set LUNA_PACKAGE_BIN)");
+            self.set_status(StatusKind::Error, message);
             return;
         };
 
@@ -448,12 +489,17 @@ impl App {
                     name: name.clone(),
                     rx,
                 });
-                self.set_status(StatusKind::Info, format!("Uruchamiam {name}…"));
+                let message = self.tr_args("Starting {name}…", &[("name", &name)]);
+                self.set_status(StatusKind::Info, message);
             }
-            Err(err) => self.set_status(
-                StatusKind::Error,
-                format!("Nie można uruchomić {name}: {err}"),
-            ),
+            Err(err) => {
+                let err = err.to_string();
+                let message = self.tr_args(
+                    "Could not start {name}: {err}",
+                    &[("name", &name), ("err", &err)],
+                );
+                self.set_status(StatusKind::Error, message);
+            }
         }
     }
 
@@ -469,7 +515,8 @@ impl App {
         match received {
             Ok(RunOutcome::Running) => {
                 self.run_watch = None;
-                self.set_status(StatusKind::Info, format!("Uruchomiono {name}"));
+                let message = self.tr_args("Started {name}", &[("name", &name)]);
+                self.set_status(StatusKind::Info, message);
             }
             Ok(RunOutcome::Exited {
                 success,
@@ -479,24 +526,27 @@ impl App {
             }) => {
                 self.run_watch = None;
                 if success {
-                    self.set_status(
-                        StatusKind::Info,
-                        format!(
-                            "{name}: program zakończył się (kod {}) — log: {}",
-                            code.unwrap_or(0),
-                            log_path.display()
-                        ),
+                    let code = code.unwrap_or(0).to_string();
+                    let log = log_path.display().to_string();
+                    let message = self.tr_args(
+                        "{name}: program exited (code {code}) — log: {log}",
+                        &[("name", &name), ("code", &code), ("log", &log)],
                     );
+                    self.set_status(StatusKind::Info, message);
                 } else {
+                    let no_message = self.tr("no message");
                     let line = log
                         .lines()
                         .map(str::trim)
                         .find(|line| !line.is_empty())
-                        .unwrap_or("brak komunikatu");
-                    self.set_status(
-                        StatusKind::Error,
-                        format!("{name}: {line} (log: {})", log_path.display()),
+                        .unwrap_or(&no_message)
+                        .to_owned();
+                    let log = log_path.display().to_string();
+                    let message = self.tr_args(
+                        "{name}: {line} (log: {log})",
+                        &[("name", &name), ("line", &line), ("log", &log)],
                     );
+                    self.set_status(StatusKind::Error, message);
                 }
             }
             Err(TryRecvError::Empty) => {}
@@ -517,9 +567,14 @@ impl App {
             Ok(_) => {
                 self.selected = None;
                 self.reload();
-                self.set_status(StatusKind::Success, format!("Usunięto {name}"));
+                let message = self.tr_args("Removed {name}", &[("name", &name)]);
+                self.set_status(StatusKind::Success, message);
             }
-            Err(err) => self.set_status(StatusKind::Error, format!("Nie można usunąć: {err}")),
+            Err(err) => {
+                let err = err.localized(&self.i18n.borrow());
+                let message = self.tr_args("Could not remove: {err}", &[("err", &err)]);
+                self.set_status(StatusKind::Error, message);
+            }
         }
     }
 

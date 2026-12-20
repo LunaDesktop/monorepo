@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use libluna_core::{Point, Rect, Size, Theme, ThemePreference, ThemeSettings};
 use libluna_i18n::LunaI18n;
 use libluna_platform::{run as run_app, AppConfig, Frame};
-use libluna_render::{TextLayout, ImageData};
+use libluna_render::{ImageData, TextLayout};
 use libluna_widgets::{AlertDialog, MediaControls, Menu, MenuEntry, Toast, WindowControl};
 
 use crate::decode;
@@ -320,7 +320,12 @@ pub struct App {
 
 impl App {
     pub fn new(dir: PathBuf, open: Option<PathBuf>, prefs: Prefs) -> Self {
-        Self::with_i18n(dir, open, prefs, Rc::new(RefCell::new(crate::i18n::new("en"))))
+        Self::with_i18n(
+            dir,
+            open,
+            prefs,
+            Rc::new(RefCell::new(crate::i18n::new("en"))),
+        )
     }
 
     pub fn with_i18n(

@@ -9,42 +9,33 @@ use crate::packages::model::{AnalyzedPackage, PackageCategory, PackageRecord};
 
 /// Rdzenie krytyczne systemu (nazwa, powód). Nie można ich odznaczyć.
 pub const CRITICAL_ROOT_NAMES: &[(&str, &str)] = &[
-    ("kernel", "jądro systemu jest wymagane do uruchomienia"),
-    ("systemd", "PID 1 — system nie wystartuje bez niego"),
-    (
-        "glibc",
-        "podstawowa biblioteka C używana przez każdy program",
-    ),
-    ("bash", "powłoka systemowa używana przez skrypty startowe"),
-    ("coreutils", "podstawowe narzędzia systemowe"),
-    ("util-linux", "narzędzia montowania i obsługi systemu"),
-    ("mount", "montowanie filesystemów"),
-    ("kmod", "obsługa modułów jądra"),
-    ("pag", "menedżer pakietów używany do aktualizacji i naprawy"),
-    ("pagan-initramfs", "buduje initramfs systemu i live"),
-    ("pagan-release", "tożsamość i metadane wydania PaganOS"),
-    (
-        "grub",
-        "bootloader wymagany do uruchomienia zainstalowanego systemu",
-    ),
-    ("efibootmgr", "zarządzanie wpisami startowymi UEFI"),
-    ("dracut", "generowanie initramfs"),
-    ("luna", "powłoka środowiska Luna"),
-    ("luna-desktop", "metapakiet środowiska Luna"),
-    ("luna-greeter", "ekran logowania"),
-    ("luna-branding", "branding i domyślna konfiguracja Luny"),
-    ("selene", "kompozytor Wayland środowiska Luna"),
-    ("greetd", "menedżer logowania dla Luna Greeter"),
-    ("libluna", "toolkit środowiska Luna"),
-    ("wayland", "serwer wyświetlania"),
-    ("dbus", "magistrala systemowa"),
-    ("shadow", "konta użytkowników i hasła"),
-    ("pam", "uwierzytelnianie systemowe"),
-    ("ca-certificates", "zaufane certyfikaty HTTPS"),
-    (
-        "e2fsprogs",
-        "narzędzia ext4 wymagane przy starcie/instalacji",
-    ),
+    ("kernel", "Kernel is required to boot"),
+    ("systemd", "PID 1 — the system will not start without it"),
+    ("glibc", "Core C library used by every program"),
+    ("bash", "System shell used by boot scripts"),
+    ("coreutils", "Basic system utilities"),
+    ("util-linux", "Mounting and system management tools"),
+    ("mount", "Filesystem mounting"),
+    ("kmod", "Kernel module support"),
+    ("pag", "Package manager used for updates and repair"),
+    ("pagan-initramfs", "Builds the system and live initramfs"),
+    ("pagan-release", "PaganOS release identity and metadata"),
+    ("grub", "Bootloader required to boot the installed system"),
+    ("efibootmgr", "Management of UEFI boot entries"),
+    ("dracut", "Initramfs generation"),
+    ("luna", "Luna desktop shell"),
+    ("luna-desktop", "Luna desktop metapackage"),
+    ("luna-greeter", "Login screen"),
+    ("luna-branding", "Luna branding and default configuration"),
+    ("selene", "Luna Wayland compositor"),
+    ("greetd", "Login manager for Luna Greeter"),
+    ("libluna", "Luna toolkit"),
+    ("wayland", "Display server"),
+    ("dbus", "System bus"),
+    ("shadow", "User accounts and passwords"),
+    ("pam", "System authentication"),
+    ("ca-certificates", "Trusted HTTPS certificates"),
+    ("e2fsprogs", "ext4 tools required for boot/installation"),
 ];
 
 pub fn critical_root_reason(name: &str) -> Option<&'static str> {
@@ -543,7 +534,7 @@ pub fn analyze(records: Vec<PackageRecord>) -> Vec<AnalyzedPackage> {
                         pkg.critical = true;
                         if pkg.critical_reason.is_none() {
                             pkg.critical_reason =
-                                Some(format!("wymagany przez pakiet krytyczny {root}"));
+                                Some(format!("Required by critical package {root}"));
                         }
                         if pkg.category != PackageCategory::SystemCritical
                             && pkg.category != PackageCategory::SystemImportant

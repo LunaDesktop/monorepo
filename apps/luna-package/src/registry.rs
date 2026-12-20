@@ -5,7 +5,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::bail;
-use crate::error::{Error, Result};
+use crate::error::Result;
 use crate::extract;
 use crate::format::Format;
 use crate::metadata::PackageMeta;
@@ -73,7 +73,7 @@ pub fn install(
     add_to_menu: bool,
 ) -> Result<InstalledPackage> {
     if !format.is_supported() {
-        bail!("nieobsługiwany format paczki");
+        bail!("unsupported package format");
     }
     let base = package_data_dir();
     fs::create_dir_all(&base)?;
@@ -305,7 +305,13 @@ pub fn list() -> Result<Vec<InstalledPackage>> {
     let entries = match fs::read_dir(&base) {
         Ok(entries) => entries,
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(packages),
-        Err(err) => return Err(Error::new(format!("{}: {err}", base.display()))),
+        Err(err) => {
+            return Err(crate::err!(
+                "{path}: {err}",
+                path = base.display(),
+                err = err
+            ))
+        }
     };
     for entry in entries.flatten() {
         if !entry.path().is_dir() {
@@ -347,15 +353,19 @@ pub fn find(query: &str) -> Result<InstalledPackage> {
         .collect();
     match by_name.len() {
         1 => Ok(by_name[0].clone()),
-        0 => bail!("nie znaleziono paczki `{query}` w rejestrze"),
-        _ => bail!(
-            "nazwa `{query}` jest niejednoznaczna — użyj ID ({}))",
-            by_name
+        0 => bail!("package `{query}` not found in registry", query = query),
+        _ => {
+            let ids = by_name
                 .iter()
                 .map(|package| package.id.as_str())
                 .collect::<Vec<_>>()
-                .join(", ")
-        ),
+                .join(", ");
+            bail!(
+                "name `{query}` is ambiguous — use an ID ({ids})",
+                query = query,
+                ids = ids
+            )
+        }
     }
 }
 
@@ -420,12 +430,11 @@ fn desktop_quote(value: &str) -> String {
 fn create_wrapper(id: &str, name: &str) -> Result<PathBuf> {
     let bin_dir = home_dir()
         .map(|home| home.join(".local/bin"))
-        .ok_or_else(|| Error::new("brak $HOME — nie mogę utworzyć launchera"))?;
+        .ok_or_else(|| crate::err!("no $HOME — cannot create launcher"))?;
     fs::create_dir_all(&bin_dir)?;
 
-    let current = crate::util::cli_executable().ok_or_else(|| {
-        Error::new("nie znaleziono binarki `luna-package` (ustaw LUNA_PACKAGE_BIN)")
-    })?;
+    let current = crate::util::cli_executable()
+        .ok_or_else(|| crate::err!("`luna-package` binary not found (set LUNA_PACKAGE_BIN)"))?;
     let preferred = bin_dir.join(sanitize_name(name));
     let wrapper = if !preferred.exists()
         || fs::read_to_string(&preferred)

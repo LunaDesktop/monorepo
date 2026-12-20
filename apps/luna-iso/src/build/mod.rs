@@ -59,11 +59,12 @@ fn required_tools(profile: &Profile) -> Vec<&'static str> {
 }
 
 fn preflight(profile: &Profile, runner: &Runner) -> Result<()> {
+    let i18n = crate::i18n::from_config();
     let issues = profile.validate();
     let blocking: Vec<String> = issues
         .iter()
         .filter(|i| i.blocking)
-        .map(|i| format!("{}: {}", i.field, i.message))
+        .map(|i| format!("{}: {}", i.field, i.localized(&i18n)))
         .collect();
     if !blocking.is_empty() {
         return Err(LunaError::Validation(blocking.join("; ")));
@@ -71,7 +72,7 @@ fn preflight(profile: &Profile, runner: &Runner) -> Result<()> {
     for issue in issues.iter().filter(|i| !i.blocking) {
         runner.log(
             LogLevel::Warn,
-            format!("Profil ({}): {}", issue.field, issue.message),
+            format!("Profil ({}): {}", issue.field, issue.localized(&i18n)),
         );
     }
     let mut missing = Vec::new();

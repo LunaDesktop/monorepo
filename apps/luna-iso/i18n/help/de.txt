@@ -1,0 +1,16 @@
+Luna ISO — Advanced Linux Distribution Builder & Live ISO Creator
+
+VERWENDUNG:
+  luna-iso                         startet die GUI (egui/eframe)
+  luna-iso --detect                gibt das erkannte System und die Backends als JSON aus
+  luna-iso --build-plan <Datei>    führt einen Headless-Build aus einem JSON-Plan aus
+                                   (wird von pkexec aus der GUI verwendet)
+      --dry-run                    erzwingt den Dry-Run-Modus für den Plan
+      --verbose                    ausführliches Tracing-Log
+  luna-iso --version
+  luna-iso --help
+
+SICHERHEIT:
+  Der Build-Plan ist eine JSON-Datei mit Rechten 0600; der Headless-Prozess läuft
+  nur über pkexec als root. Operationen am Host-System werden durch die Validierung
+  von Arbeitsverzeichnissen und Pfaden abgelehnt.

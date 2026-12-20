@@ -23,11 +23,11 @@ pub enum ThemeMode {
 }
 
 impl ThemeMode {
-    pub fn label(&self) -> &'static str {
+    pub fn key(&self) -> &'static str {
         match self {
-            Self::Dark => "Ciemny",
-            Self::Light => "Jasny",
-            Self::System => "Systemowy",
+            Self::Dark => "Dark",
+            Self::Light => "Light",
+            Self::System => "System",
         }
     }
 
@@ -109,23 +109,23 @@ impl Page {
         ]
     }
 
-    pub fn title(&self) -> &'static str {
+    pub fn title_key(&self) -> &'static str {
         match self {
             Self::System => "System",
-            Self::Packages => "Pakiety",
+            Self::Packages => "Packages",
             Self::Build => "Live + Build",
-            Self::Profiles => "Profile",
-            Self::Settings => "Ustawienia",
+            Self::Profiles => "Profiles",
+            Self::Settings => "Settings",
         }
     }
 
-    pub fn short(&self) -> &'static str {
+    pub fn icon(&self) -> &'static str {
         match self {
-            Self::System => "◎  System",
-            Self::Packages => "▣  Pakiety",
-            Self::Build => "⚙  Live + Build",
-            Self::Profiles => "▦  Profile",
-            Self::Settings => "✦  Ustawienia",
+            Self::System => "◎",
+            Self::Packages => "▣",
+            Self::Build => "⚙",
+            Self::Profiles => "▦",
+            Self::Settings => "✦",
         }
     }
 
@@ -174,13 +174,13 @@ pub enum PackageShowFilter {
 }
 
 impl PackageShowFilter {
-    pub fn label(&self) -> &'static str {
+    pub fn key(&self) -> &'static str {
         match self {
-            Self::All => "Wszystkie",
-            Self::Installed => "Zainstalowane",
-            Self::Selected => "Zaznaczone",
-            Self::NotInstalled => "Niezainstalowane",
-            Self::Orphans => "Osierocone",
+            Self::All => "All",
+            Self::Installed => "Installed",
+            Self::Selected => "Selected",
+            Self::NotInstalled => "Not installed",
+            Self::Orphans => "Orphans",
         }
     }
 
@@ -205,13 +205,13 @@ pub enum PackageSort {
 }
 
 impl PackageSort {
-    pub fn label(&self) -> &'static str {
+    pub fn key(&self) -> &'static str {
         match self {
-            Self::Name => "Nazwa",
-            Self::SizeDesc => "Rozmiar (malejąco)",
-            Self::SizeAsc => "Rozmiar (rosnąco)",
-            Self::Category => "Kategoria",
-            Self::Version => "Wersja",
+            Self::Name => "Name",
+            Self::SizeDesc => "Size (descending)",
+            Self::SizeAsc => "Size (ascending)",
+            Self::Category => "Category",
+            Self::Version => "Version",
         }
     }
 
@@ -249,6 +249,7 @@ impl Default for PackageFilterState {
 }
 
 pub struct LunaIsoApp {
+    pub i18n: crate::i18n::Shared,
     pub tx: Sender<AppEvent>,
     pub rx: Receiver<AppEvent>,
     pub settings: AppSettings,
@@ -293,6 +294,7 @@ impl LunaIsoApp {
         spawn_detection(tx.clone(), PathBuf::from("/"));
 
         Self {
+            i18n: crate::i18n::shared(),
             tx,
             rx,
             settings,
@@ -322,6 +324,14 @@ impl LunaIsoApp {
             history,
             toast: None,
         }
+    }
+
+    pub fn tr(&self, key: &str) -> String {
+        crate::i18n::tr(&self.i18n, key)
+    }
+
+    pub fn tr_args(&self, key: &str, args: &[(&str, &str)]) -> String {
+        crate::i18n::tr_args(&self.i18n, key, args)
     }
 
     pub fn toast(&mut self, message: impl Into<String>, ctx: Option<&egui::Context>) {
@@ -402,20 +412,27 @@ impl LunaIsoApp {
         checked: bool,
         ctx: Option<&egui::Context>,
     ) {
+        let mut blocked: Option<(String, String)> = None;
         if let Some(catalog) = &self.catalog {
             if let Some(analyzed) = catalog.find(name) {
                 if analyzed.critical && !checked {
+                    let i18n = std::rc::Rc::clone(&self.i18n);
                     let reason = analyzed
                         .critical_reason
-                        .clone()
-                        .unwrap_or_else(|| "pakiet krytyczny systemu".into());
-                    self.toast(
-                        format!("Nie można odznaczyć {}: {}", analyzed.record.name, reason),
-                        ctx,
-                    );
-                    return;
+                        .as_deref()
+                        .map(|reason| crate::i18n::tr_critical_reason(&i18n, reason))
+                        .unwrap_or_else(|| crate::i18n::tr(&i18n, "critical system package"));
+                    blocked = Some((analyzed.record.name.clone(), reason));
                 }
             }
+        }
+        if let Some((name, reason)) = blocked {
+            let message = self.tr_args(
+                "Cannot uncheck {name}: {reason}",
+                &[("name", &name), ("reason", &reason)],
+            );
+            self.toast(message, ctx);
+            return;
         }
         if checked {
             self.selected_packages.insert(name.to_owned());
@@ -456,7 +473,8 @@ impl LunaIsoApp {
             }
         }
         self.profile.packages.excluded.clear();
-        self.toast("Przywrócono domyślny wybór pakietów", ctx);
+        let message = self.tr("Default package selection restored");
+        self.toast(message, ctx);
     }
 
     pub fn start_build(&mut self, ctx: &egui::Context) {
@@ -467,7 +485,7 @@ impl LunaIsoApp {
         self.build_log.clear();
         self.build_validation.clear();
         self.build_progress = 0;
-        self.build_step = "Przygotowanie".into();
+        self.build_step = self.tr("Preparation");
         self.build_detail = String::new();
         self.last_record = None;
         let plan = BuildPlanFile {
@@ -478,17 +496,17 @@ impl LunaIsoApp {
             Ok(handle) => {
                 self.build_job = Some(handle);
                 self.build_running = true;
-                self.toast(
-                    if self.profile.build.dry_run {
-                        "Uruchomiono dry-run budowy"
-                    } else {
-                        "Uruchomiono budowę (pkexec)"
-                    },
-                    Some(ctx),
-                );
+                let message = if self.profile.build.dry_run {
+                    self.tr("Build dry-run started")
+                } else {
+                    self.tr("Build started (pkexec)")
+                };
+                self.toast(message, Some(ctx));
             }
             Err(error) => {
-                self.toast(format!("Nie można uruchomić budowy: {error}"), Some(ctx));
+                let error = error.to_string();
+                let message = self.tr_args("Could not start build: {error}", &[("error", &error)]);
+                self.toast(message, Some(ctx));
             }
         }
     }
@@ -496,21 +514,31 @@ impl LunaIsoApp {
     pub fn cancel_build(&mut self, ctx: &egui::Context) {
         if let Some(job) = &self.build_job {
             job.cancel.cancel();
-            self.toast("Wysłano żądanie anulowania budowy", Some(ctx));
+            let message = self.tr("Build cancellation requested");
+            self.toast(message, Some(ctx));
         }
     }
 
     pub fn redetect(&mut self, ctx: &egui::Context) {
         self.detection_state = LoadState::Loading;
         spawn_detection(self.tx.clone(), PathBuf::from("/"));
-        self.toast("Ponowne wykrywanie systemu...", Some(ctx));
+        let message = self.tr("Detecting system again...");
+        self.toast(message, Some(ctx));
         ctx.request_repaint();
     }
 
     pub fn save_settings(&mut self, ctx: &egui::Context) {
         match self.settings.save() {
-            Ok(()) => self.toast("Zapisano ustawienia", Some(ctx)),
-            Err(error) => self.toast(format!("Błąd zapisu ustawień: {error}"), Some(ctx)),
+            Ok(()) => {
+                let message = self.tr("Settings saved");
+                self.toast(message, Some(ctx));
+            }
+            Err(error) => {
+                let error = error.to_string();
+                let message =
+                    self.tr_args("Could not save settings: {error}", &[("error", &error)]);
+                self.toast(message, Some(ctx));
+            }
         }
     }
 
@@ -538,7 +566,8 @@ impl LunaIsoApp {
         self.profile_name = "default".into();
         self.profile_name_input = "default".into();
         self.package_filter = PackageFilterState::default();
-        self.toast("Utworzono nowy profil", Some(ctx));
+        let message = self.tr("New profile created");
+        self.toast(message, Some(ctx));
     }
 
     pub fn save_profile_named(&mut self, name: &str, yaml: bool, ctx: &egui::Context) {
@@ -549,9 +578,15 @@ impl LunaIsoApp {
                 self.refresh_profiles();
                 self.settings.profile_yaml = yaml;
                 let _ = self.settings.save();
-                self.toast(format!("Zapisano profil: {}", path.display()), Some(ctx));
+                let path = path.display().to_string();
+                let message = self.tr_args("Profile saved: {path}", &[("path", &path)]);
+                self.toast(message, Some(ctx));
             }
-            Err(error) => self.toast(format!("Błąd zapisu profilu: {error}"), Some(ctx)),
+            Err(error) => {
+                let error = error.to_string();
+                let message = self.tr_args("Could not save profile: {error}", &[("error", &error)]);
+                self.toast(message, Some(ctx));
+            }
         }
     }
 
@@ -577,9 +612,15 @@ impl LunaIsoApp {
                     .unwrap_or_else(|| "profile".into());
                 self.profile_name_input = self.profile_name.clone();
                 self.package_filter = PackageFilterState::default();
-                self.toast(format!("Wczytano profil {}", self.profile_name), Some(ctx));
+                let name = self.profile_name.clone();
+                let message = self.tr_args("Profile loaded: {name}", &[("name", &name)]);
+                self.toast(message, Some(ctx));
             }
-            Err(error) => self.toast(format!("Błąd odczytu profilu: {error}"), Some(ctx)),
+            Err(error) => {
+                let error = error.to_string();
+                let message = self.tr_args("Could not read profile: {error}", &[("error", &error)]);
+                self.toast(message, Some(ctx));
+            }
         }
     }
 
@@ -587,15 +628,21 @@ impl LunaIsoApp {
         self.sync_profile();
         let path = Path::new(destination.trim());
         if path.as_os_str().is_empty() {
-            self.toast("Podaj ścieżkę eksportu", Some(ctx));
+            let message = self.tr("Enter an export path");
+            self.toast(message, Some(ctx));
             return;
         }
         match crate::profiles::save_profile(path, &self.profile) {
-            Ok(()) => self.toast(
-                format!("Wyeksportowano profil do {}", path.display()),
-                Some(ctx),
-            ),
-            Err(error) => self.toast(format!("Błąd eksportu: {error}"), Some(ctx)),
+            Ok(()) => {
+                let path = path.display().to_string();
+                let message = self.tr_args("Profile exported to {path}", &[("path", &path)]);
+                self.toast(message, Some(ctx));
+            }
+            Err(error) => {
+                let error = error.to_string();
+                let message = self.tr_args("Export error: {error}", &[("error", &error)]);
+                self.toast(message, Some(ctx));
+            }
         }
     }
 
@@ -608,18 +655,22 @@ impl LunaIsoApp {
     ) {
         let path = Path::new(source.trim());
         if path.as_os_str().is_empty() {
-            self.toast("Podaj ścieżkę importu", Some(ctx));
+            let message = self.tr("Enter an import path");
+            self.toast(message, Some(ctx));
             return;
         }
         match self.profile_store.import(path, name, yaml) {
             Ok(saved) => {
                 self.refresh_profiles();
-                self.toast(
-                    format!("Zaimportowano profil: {}", saved.display()),
-                    Some(ctx),
-                );
+                let saved = saved.display().to_string();
+                let message = self.tr_args("Profile imported: {path}", &[("path", &saved)]);
+                self.toast(message, Some(ctx));
             }
-            Err(error) => self.toast(format!("Błąd importu: {error}"), Some(ctx)),
+            Err(error) => {
+                let error = error.to_string();
+                let message = self.tr_args("Import error: {error}", &[("error", &error)]);
+                self.toast(message, Some(ctx));
+            }
         }
     }
 
@@ -628,12 +679,16 @@ impl LunaIsoApp {
         match self.profile_store.save_named(new_name, &self.profile, yaml) {
             Ok(saved) => {
                 self.refresh_profiles();
-                self.toast(
-                    format!("Zapisano kopię profilu: {}", saved.display()),
-                    Some(ctx),
-                );
+                let saved = saved.display().to_string();
+                let message = self.tr_args("Profile copy saved: {path}", &[("path", &saved)]);
+                self.toast(message, Some(ctx));
             }
-            Err(error) => self.toast(format!("Błąd duplikowania: {error}"), Some(ctx)),
+            Err(error) => {
+                let error = error.to_string();
+                let message =
+                    self.tr_args("Could not duplicate profile: {error}", &[("error", &error)]);
+                self.toast(message, Some(ctx));
+            }
         }
     }
 
@@ -641,9 +696,15 @@ impl LunaIsoApp {
         match self.profile_store.delete(name) {
             Ok(()) => {
                 self.refresh_profiles();
-                self.toast(format!("Usunięto profil {name}"), Some(&ctx.clone()));
+                let message = self.tr_args("Profile removed: {name}", &[("name", name)]);
+                self.toast(message, Some(&ctx.clone()));
             }
-            Err(error) => self.toast(format!("Błąd usuwania profilu: {error}"), Some(ctx)),
+            Err(error) => {
+                let error = error.to_string();
+                let message =
+                    self.tr_args("Could not remove profile: {error}", &[("error", &error)]);
+                self.toast(message, Some(ctx));
+            }
         }
     }
 
@@ -694,14 +755,14 @@ impl LunaIsoApp {
                 self.system = Some(bundle.facts);
                 self.catalog = Some(bundle.catalog);
                 self.detection_state = LoadState::Ready;
-                self.toast("Wykryto system i załadowano katalog pakietów", Some(ctx));
+                let message = self.tr("System detected and package catalog loaded");
+                self.toast(message, Some(ctx));
             }
             Err(error) => {
                 self.detection_state = LoadState::Failed(error.clone());
-                self.toast(
-                    format!("Wykrywanie systemu nie powiodło się: {error}"),
-                    Some(ctx),
-                );
+                let message =
+                    self.tr_args("System detection failed: {error}", &[("error", &error)]);
+                self.toast(message, Some(ctx));
             }
         }
     }
@@ -744,17 +805,13 @@ impl LunaIsoApp {
                     self.build_progress = 100;
                     let _ = append_history(&record);
                     self.history = load_history();
-                    self.toast(
-                        if record.dry_run {
-                            "Dry-run zakończony pomyślnie".to_owned()
-                        } else {
-                            format!(
-                                "ISO gotowe: {}",
-                                record.output_path.clone().unwrap_or_default()
-                            )
-                        },
-                        Some(ctx),
-                    );
+                    let message = if record.dry_run {
+                        self.tr("Dry-run completed successfully")
+                    } else {
+                        let path = record.output_path.clone().unwrap_or_default();
+                        self.tr_args("ISO ready: {path}", &[("path", &path)])
+                    };
+                    self.toast(message, Some(ctx));
                     self.last_record = Some(record);
                 }
                 BuildEvent::Failed(message) => {
@@ -771,16 +828,16 @@ impl LunaIsoApp {
                     let _ = append_history(&record);
                     self.history = load_history();
                     self.last_record = Some(record);
-                    self.toast(format!("Budowa nie powiodła się: {message}"), Some(ctx));
+                    let toast = self.tr_args("Build failed: {message}", &[("message", &message)]);
+                    self.toast(toast, Some(ctx));
                 }
                 BuildEvent::Cancelled => {
                     terminal = true;
                     self.build_running = false;
-                    self.build_log.push(LogLine::new(
-                        LogLevel::Warn,
-                        "Budowa została przerwana przez użytkownika",
-                    ));
-                    self.toast("Budowa anulowana", Some(ctx));
+                    let line = self.tr("Build was cancelled by the user");
+                    self.build_log.push(LogLine::new(LogLevel::Warn, line));
+                    let message = self.tr("Build cancelled");
+                    self.toast(message, Some(ctx));
                 }
             }
         }
@@ -792,6 +849,7 @@ impl LunaIsoApp {
 
 impl eframe::App for LunaIsoApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.i18n.borrow_mut().poll_config();
         self.handle_app_events(ctx);
         self.handle_build_events(ctx);
         crate::ui::show(self, ctx);

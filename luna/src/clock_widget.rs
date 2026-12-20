@@ -267,7 +267,14 @@ mod tests {
         let rect = visible_rect(Size::new(1920.0, 680.0), &activity, 1_100).unwrap();
         let mut scene = Scene::new();
         let mut ctx = PaintCtx::new(&mut scene, &theme, &text);
-        paint(&mut ctx, rect, &activity, 1_100, true, &crate::i18n::new("en"));
+        paint(
+            &mut ctx,
+            rect,
+            &activity,
+            1_100,
+            true,
+            &crate::i18n::new("en"),
+        );
         assert!(scene.len() > 8, "widget powinien narysować oba wiersze");
     }
 }
