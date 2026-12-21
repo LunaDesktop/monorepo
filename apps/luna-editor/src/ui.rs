@@ -10,8 +10,8 @@ use libluna_render::{Scene, TextLayout};
 use libluna_widgets::{
     centered_modal, clipboard_command, hover_fill, paint_close_button, paint_glass_card,
     paint_icon, paint_icon_themed, paint_inner_surface, paint_modal_card, sidebar_icon, Button,
-    ButtonVariant, ControlsSide, HeaderBar, IconButton, IconName, IconTile, PaintCtx, Switch,
-    TextClipboardCommand, ViewSwitcher, WindowControl,
+    ButtonVariant, ControlsSide, Entry, HeaderBar, IconButton, IconName, IconTile, PaintCtx,
+    SearchEntry, Switch, TextClipboardCommand, TextInput, ViewSwitcher, WindowControl,
 };
 
 use crate::app::{App, PromptKind};
@@ -44,6 +44,10 @@ pub struct Layout {
     pub workspace_preview: Rect,
     pub find_bar: Rect,
     pub find_entry: Rect,
+    pub find_replace_entry: Rect,
+    pub find_toggle: Rect,
+    pub find_replace: Rect,
+    pub find_replace_all: Rect,
     pub find_close: Rect,
     pub editor: Rect,
     pub status: Rect,
@@ -69,6 +73,7 @@ pub fn layout(
     theme: &Theme,
     workspace_visible: bool,
     find_open: bool,
+    replace_open: bool,
     chat_visible: bool,
     _chat_button: bool,
 ) -> Layout {
@@ -163,23 +168,48 @@ pub fn layout(
         (content_right - editor_left).max(0.0),
         (content_bottom - content_top).max(0.0),
     );
+    let find_rows = if find_open && replace_open { 2.0 } else { 1.0 };
     let find_bar = Rect::from_xywh(
         editor_full.x(),
         editor_full.y(),
         editor_full.width(),
-        if find_open { FIND_H } else { 0.0 },
+        if find_open { FIND_H * find_rows } else { 0.0 },
+    );
+    let find_close = Rect::from_xywh(
+        find_bar.right() - 10.0 - 28.0,
+        find_bar.y() + FIND_H / 2.0 - 14.0,
+        28.0,
+        28.0,
+    );
+    let find_toggle = Rect::from_xywh(
+        find_close.x() - 6.0 - 82.0,
+        find_bar.y() + (FIND_H - 26.0) / 2.0,
+        82.0,
+        26.0,
     );
     let find_entry = Rect::from_xywh(
         find_bar.x() + 12.0,
         find_bar.y() + 4.0,
-        (find_bar.width() - 24.0 - 34.0 - 90.0).max(40.0),
+        (find_toggle.x() - 10.0 - 64.0 - (find_bar.x() + 12.0)).max(40.0),
         (FIND_H - 8.0).max(20.0),
     );
-    let find_close = Rect::from_xywh(
-        find_bar.right() - 10.0 - 28.0,
-        find_bar.center().y - 14.0,
+    let find_replace = Rect::from_xywh(
+        find_bar.right() - 10.0 - 124.0 - 8.0 - 104.0,
+        find_bar.y() + FIND_H + (FIND_H - 28.0) / 2.0,
+        104.0,
         28.0,
+    );
+    let find_replace_all = Rect::from_xywh(
+        find_bar.right() - 10.0 - 124.0,
+        find_bar.y() + FIND_H + (FIND_H - 28.0) / 2.0,
+        124.0,
         28.0,
+    );
+    let find_replace_entry = Rect::from_xywh(
+        find_bar.x() + 12.0,
+        find_bar.y() + FIND_H + 4.0,
+        (find_replace.x() - 8.0 - (find_bar.x() + 12.0)).max(40.0),
+        (FIND_H - 8.0).max(20.0),
     );
 
     let editor_top = if find_open {
@@ -249,6 +279,10 @@ pub fn layout(
         workspace_preview,
         find_bar,
         find_entry,
+        find_replace_entry,
+        find_toggle,
+        find_replace,
+        find_replace_all,
         find_close,
         editor,
         status,
@@ -273,6 +307,7 @@ pub fn paint(app: &mut App, scene: &mut Scene, size: Size, theme: &Theme, text: 
         theme,
         app.workspace.visible,
         app.find.is_some(),
+        app.find.as_ref().is_some_and(|find| find.replace_open),
         app.chat.visible && chat_button,
         chat_button,
     );
@@ -641,6 +676,7 @@ fn paint_find_bar(app: &App, ctx: &mut PaintCtx, lay: &Layout) {
     let theme = *ctx.theme;
     let colors = theme.colors;
     paint_glass_card(ctx, lay.find_bar, theme.radius.medium);
+    let pointer = app.pointer;
     if let Some(find) = &app.find {
         find.entry.paint(ctx, lay.find_entry);
         let count = if find.matches.is_empty() {
@@ -654,16 +690,30 @@ fn paint_find_bar(app: &App, ctx: &mut PaintCtx, lay: &Layout) {
         };
         if !count.is_empty() {
             ctx.label_right(
-                lay.find_close.x() - 10.0,
-                lay.find_bar.center().y,
+                lay.find_toggle.x() - 10.0,
+                lay.find_bar.y() + FIND_H / 2.0,
                 &count,
                 theme.typography.caption.size,
                 weight::NORMAL,
                 colors.dim_text,
             );
         }
+        let mut toggle = Button::new(app.tr("Replace")).variant(ButtonVariant::Flat);
+        toggle.set_pressed(find.replace_open);
+        toggle.set_hovered(pointer.is_some_and(|p| lay.find_toggle.contains(p)));
+        toggle.paint(ctx, lay.find_toggle);
+        if find.replace_open {
+            find.replace.paint(ctx, lay.find_replace_entry);
+            let has_matches = !find.matches.is_empty();
+            let mut replace = Button::new(app.tr("Replace")).enabled(has_matches);
+            replace.set_hovered(pointer.is_some_and(|p| lay.find_replace.contains(p)));
+            replace.paint(ctx, lay.find_replace);
+            let mut replace_all = Button::new(app.tr("Replace All")).enabled(has_matches);
+            replace_all.set_hovered(pointer.is_some_and(|p| lay.find_replace_all.contains(p)));
+            replace_all.paint(ctx, lay.find_replace_all);
+        }
     }
-    let close_hover = app.pointer.is_some_and(|p| lay.find_close.contains(p));
+    let close_hover = pointer.is_some_and(|p| lay.find_close.contains(p));
     let mut close = IconButton::new(IconName::Close);
     close.set_hovered(close_hover);
     close.paint(ctx, lay.find_close);
@@ -1598,6 +1648,7 @@ pub fn handle_events(
         theme,
         app.workspace.visible,
         app.find.is_some(),
+        app.find.as_ref().is_some_and(|find| find.replace_open),
         app.chat.visible && crate::chat::available(app),
         crate::chat::available(app),
     );
@@ -2694,6 +2745,10 @@ fn handle_click(
             app.close_find();
             return;
         }
+        if lay.find_toggle.contains(point) {
+            app.toggle_replace_row();
+            return;
+        }
         if lay.find_entry.contains(point) {
             // „×” w polu szukania czyści frazę; wcześniej tylko ustawiał fokus,
             // więc kliknięcie wyglądało na niedziałające.
@@ -2708,8 +2763,44 @@ fn handle_click(
             app.set_find_focus(true);
             if cleared {
                 app.refresh_find();
+            } else if let Some(find) = app.find.as_mut() {
+                find.entry
+                    .place_cursor(lay.find_entry, theme, text, point, false);
             }
             return;
+        }
+        if app.find.as_ref().is_some_and(|find| find.replace_open) {
+            if lay.find_replace_entry.contains(point) {
+                let cleared = app.find.as_mut().is_some_and(|find| {
+                    if find.replace.clear_at(lay.find_replace_entry, theme, point) {
+                        find.replace.clear();
+                        true
+                    } else {
+                        false
+                    }
+                });
+                app.set_replace_focus(true);
+                if !cleared {
+                    if let Some(find) = app.find.as_mut() {
+                        find.replace.place_cursor(
+                            lay.find_replace_entry,
+                            theme,
+                            text,
+                            point,
+                            false,
+                        );
+                    }
+                }
+                return;
+            }
+            if lay.find_replace.contains(point) {
+                app.replace_current();
+                return;
+            }
+            if lay.find_replace_all.contains(point) {
+                app.replace_all();
+                return;
+            }
         }
         return;
     }
@@ -2819,6 +2910,7 @@ fn handle_editor_key(app: &mut App, key: &KeyEvent, lay: &Layout, theme: &Theme)
             0x6e => app.new_file(),
             0x77 => app.close_tab(app.active),
             0x66 => app.toggle_find(),
+            0x68 => app.open_replace(),
             0x67 => app.open_goto_dialog(),
             0x2c => app.open_settings(),
             0x70 if shift => app.open_plugins(),
@@ -2926,11 +3018,160 @@ fn typed_text(key: &KeyEvent) -> Option<String> {
     (!plain.is_empty()).then_some(plain)
 }
 
+/// Wspólne operacje pól paska szukania/zamieniania (`SearchEntry` i `Entry`).
+trait FindFieldOps: TextInput {
+    fn delete_word_backward(&mut self);
+    fn delete_word_forward(&mut self);
+    fn move_word_left_selecting(&mut self, shift: bool);
+    fn move_word_right_selecting(&mut self, shift: bool);
+}
+
+impl FindFieldOps for SearchEntry {
+    fn delete_word_backward(&mut self) {
+        SearchEntry::delete_word_backward(self);
+    }
+    fn delete_word_forward(&mut self) {
+        SearchEntry::delete_word_forward(self);
+    }
+    fn move_word_left_selecting(&mut self, shift: bool) {
+        SearchEntry::move_word_left_selecting(self, shift);
+    }
+    fn move_word_right_selecting(&mut self, shift: bool) {
+        SearchEntry::move_word_right_selecting(self, shift);
+    }
+}
+
+impl FindFieldOps for Entry {
+    fn delete_word_backward(&mut self) {
+        Entry::delete_word_backward(self);
+    }
+    fn delete_word_forward(&mut self) {
+        Entry::delete_word_forward(self);
+    }
+    fn move_word_left_selecting(&mut self, shift: bool) {
+        Entry::move_word_left_selecting(self, shift);
+    }
+    fn move_word_right_selecting(&mut self, shift: bool) {
+        Entry::move_word_right_selecting(self, shift);
+    }
+}
+
+/// Edytuje aktywne pole paska. Zwraca `true`, gdy zmienił się tekst.
+fn edit_find_field<F: FindFieldOps>(field: &mut F, key: &KeyEvent) -> bool {
+    match key.keysym {
+        0xff08 if key.modifiers.ctrl => {
+            field.delete_word_backward();
+            true
+        }
+        0xffff if key.modifiers.ctrl => {
+            field.delete_word_forward();
+            true
+        }
+        0xff51 if key.modifiers.ctrl => {
+            field.move_word_left_selecting(key.modifiers.shift);
+            false
+        }
+        0xff53 if key.modifiers.ctrl => {
+            field.move_word_right_selecting(key.modifiers.shift);
+            false
+        }
+        0xff08 => {
+            field.backspace();
+            true
+        }
+        0xffff => {
+            field.delete_forward();
+            true
+        }
+        0xff51 => {
+            field.move_left();
+            false
+        }
+        0xff53 => {
+            field.move_right();
+            false
+        }
+        0xff50 => {
+            field.home();
+            false
+        }
+        0xff57 => {
+            field.end();
+            false
+        }
+        0x61 if key.modifiers.ctrl => {
+            field.select_all();
+            false
+        }
+        _ => {
+            if key.modifiers.ctrl {
+                false
+            } else if let Some(text) = typed_text(key) {
+                field.insert_str(&text);
+                true
+            } else {
+                false
+            }
+        }
+    }
+}
+
 fn handle_find_key(app: &mut App, key: &KeyEvent) {
-    let command = app
-        .find
-        .as_mut()
-        .and_then(|find| clipboard_command(&mut find.entry, key));
+    let replace_open = app.find.as_ref().is_some_and(|find| find.replace_open);
+    let replace_focused = app.replace_focused();
+    if key.modifiers.ctrl {
+        match key.keysym {
+            0x66 => {
+                app.set_find_focus(true);
+                if let Some(find) = app.find.as_mut() {
+                    find.entry.select_all();
+                }
+                return;
+            }
+            0x68 => {
+                if replace_open {
+                    app.set_replace_focus(true);
+                    if let Some(find) = app.find.as_mut() {
+                        find.replace.select_all();
+                    }
+                } else {
+                    app.toggle_replace_row();
+                }
+                return;
+            }
+            _ => {}
+        }
+    }
+    match key.keysym {
+        0xff1b => {
+            app.close_find();
+            return;
+        }
+        0xff09 if replace_open => {
+            if replace_focused {
+                app.set_find_focus(true);
+            } else {
+                app.set_replace_focus(true);
+            }
+            return;
+        }
+        0xff0d | 0xff8d => {
+            if replace_focused {
+                app.replace_current();
+            } else {
+                app.find_step(!key.modifiers.shift);
+            }
+            return;
+        }
+        _ => {}
+    }
+    let command = app.find.as_mut().and_then(|find| {
+        if find.replace_open && find.replace.is_focused() {
+            clipboard_command(&mut find.replace, key)
+        } else {
+            clipboard_command(&mut find.entry, key)
+        }
+    });
     if let Some(command) = command {
         match command {
             TextClipboardCommand::Copy(Some(text)) | TextClipboardCommand::Cut(Some(text)) => {
@@ -2939,81 +3180,21 @@ fn handle_find_key(app: &mut App, key: &KeyEvent) {
             TextClipboardCommand::Paste => app.paste_requested = true,
             _ => {}
         }
-        app.refresh_find();
+        if !replace_focused {
+            app.refresh_find();
+        }
         return;
     }
-    match key.keysym {
-        0xff1b => {
-            app.close_find();
-            return;
-        }
-        0xff0d | 0xff8d => {
-            app.find_step(!key.modifiers.shift);
-            return;
-        }
-        _ => {}
-    }
     let changed = if let Some(find) = app.find.as_mut() {
-        match key.keysym {
-            0xff08 if key.modifiers.ctrl => {
-                find.entry.delete_word_backward();
-                true
-            }
-            0xffff if key.modifiers.ctrl => {
-                find.entry.delete_word_forward();
-                true
-            }
-            0xff51 if key.modifiers.ctrl => {
-                find.entry.move_word_left_selecting(key.modifiers.shift);
-                false
-            }
-            0xff53 if key.modifiers.ctrl => {
-                find.entry.move_word_right_selecting(key.modifiers.shift);
-                false
-            }
-            0xff08 => {
-                find.entry.backspace();
-                true
-            }
-            0xffff => {
-                find.entry.delete_forward();
-                true
-            }
-            0xff51 => {
-                find.entry.move_left();
-                false
-            }
-            0xff53 => {
-                find.entry.move_right();
-                false
-            }
-            0xff50 => {
-                find.entry.home();
-                false
-            }
-            0xff57 => {
-                find.entry.end();
-                false
-            }
-            0x61 if key.modifiers.ctrl => {
-                find.entry.select_all();
-                false
-            }
-            _ => {
-                if key.modifiers.ctrl {
-                    false
-                } else if let Some(text) = typed_text(key) {
-                    find.entry.insert_str(&text);
-                    true
-                } else {
-                    false
-                }
-            }
+        if find.replace_open && find.replace.is_focused() {
+            edit_find_field(&mut find.replace, key)
+        } else {
+            edit_find_field(&mut find.entry, key)
         }
     } else {
         false
     };
-    if changed {
+    if changed && !replace_focused {
         app.refresh_find();
     }
 }
@@ -3023,10 +3204,17 @@ fn insert_find_text(app: &mut App, value: &str) {
     if plain.is_empty() {
         return;
     }
+    let replace_focused = app.replace_focused();
     if let Some(find) = app.find.as_mut() {
-        find.entry.insert_str(&plain);
+        if find.replace_open && find.replace.is_focused() {
+            find.replace.insert_str(&plain);
+        } else {
+            find.entry.insert_str(&plain);
+        }
     }
-    app.refresh_find();
+    if !replace_focused {
+        app.refresh_find();
+    }
 }
 
 #[cfg(test)]
@@ -3043,7 +3231,8 @@ mod tests {
             size(),
             theme,
             app.workspace.visible,
-            false,
+            app.find.is_some(),
+            app.find.as_ref().is_some_and(|find| find.replace_open),
             chat && app.chat.visible,
             chat,
         )
@@ -3664,27 +3853,46 @@ mod tests {
         for size in [Size::new(1120.0, 760.0), Size::new(700.0, 500.0)] {
             for workspace_visible in [false, true] {
                 for find_open in [false, true] {
-                    let theme = theme();
-                    let lay = layout(size, &theme, workspace_visible, find_open, false, false);
-                    assert!(lay.header.bottom() <= lay.editor.y());
-                    assert!(lay.editor.bottom() <= lay.status.y());
-                    assert!(lay.status.bottom() <= size.height);
-                    assert!(lay.editor.right() <= size.width);
-                    assert!(lay.tabs.right() <= lay.menu.x());
-                    assert!(lay.workspace_toggle.right() <= lay.tabs.x());
-                    if workspace_visible {
-                        assert!(lay.workspace.right() <= lay.editor.x());
-                        assert!(lay.workspace.bottom() <= lay.status.y());
-                        assert!(lay.workspace_tree.bottom() <= lay.workspace_preview.y());
-                    } else {
-                        assert_eq!(lay.workspace.width(), 0.0);
-                    }
-                    if find_open {
-                        assert!(lay.find_bar.bottom() <= lay.editor.y());
-                        assert!(lay.find_bar.x() >= lay.workspace.right());
-                        assert!(lay.find_entry.right() <= lay.find_close.x());
-                    } else {
-                        assert_eq!(lay.find_bar.height(), 0.0);
+                    for replace_open in [false, true] {
+                        let theme = theme();
+                        let lay = layout(
+                            size,
+                            &theme,
+                            workspace_visible,
+                            find_open,
+                            replace_open,
+                            false,
+                            false,
+                        );
+                        assert!(lay.header.bottom() <= lay.editor.y());
+                        assert!(lay.editor.bottom() <= lay.status.y());
+                        assert!(lay.status.bottom() <= size.height);
+                        assert!(lay.editor.right() <= size.width);
+                        assert!(lay.tabs.right() <= lay.menu.x());
+                        assert!(lay.workspace_toggle.right() <= lay.tabs.x());
+                        if workspace_visible {
+                            assert!(lay.workspace.right() <= lay.editor.x());
+                            assert!(lay.workspace.bottom() <= lay.status.y());
+                            assert!(lay.workspace_tree.bottom() <= lay.workspace_preview.y());
+                        } else {
+                            assert_eq!(lay.workspace.width(), 0.0);
+                        }
+                        if find_open {
+                            assert!(lay.find_bar.bottom() <= lay.editor.y());
+                            assert!(lay.find_bar.x() >= lay.workspace.right());
+                            assert!(lay.find_entry.right() <= lay.find_toggle.x());
+                            assert!(lay.find_toggle.right() <= lay.find_close.x());
+                            if replace_open {
+                                assert_eq!(lay.find_bar.height(), FIND_H * 2.0);
+                                assert!(lay.find_replace_entry.right() <= lay.find_replace.x());
+                                assert!(lay.find_replace.right() <= lay.find_replace_all.x());
+                                assert!(lay.find_replace_all.right() <= lay.find_bar.right());
+                            } else {
+                                assert_eq!(lay.find_bar.height(), FIND_H);
+                            }
+                        } else {
+                            assert_eq!(lay.find_bar.height(), 0.0);
+                        }
                     }
                 }
             }
@@ -3867,6 +4075,64 @@ mod tests {
         assert!(app.pending_delete.is_none());
         assert!(!dir.join("README.md").exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn replace_bar_replaces_all_matches() {
+        let mut app = App::with_text(None, "ala Ala ala");
+        app.toggle_find();
+        app.find.as_mut().unwrap().entry.set_text("ala");
+        app.refresh_find();
+        let theme = theme();
+        let lay = test_layout(&app, &theme);
+        click(&mut app, lay.find_toggle.center());
+        let find = app.find.as_ref().unwrap();
+        assert!(find.replace_open);
+        assert!(find.replace.is_focused());
+        let text = TextEngine::none();
+        let key = |keysym: u32, value: Option<&str>| KeyEvent {
+            keysym,
+            keycode: 0,
+            text: value.map(str::to_owned),
+            state: ButtonState::Pressed,
+            modifiers: Modifiers::default(),
+            repeat: false,
+        };
+        handle_events(
+            &mut app,
+            &[Event::Key(key(0x58, Some("X")))],
+            size(),
+            &theme,
+            &text,
+        );
+        assert_eq!(app.find.as_ref().unwrap().replace.text(), "X");
+        let lay = test_layout(&app, &theme);
+        click(&mut app, lay.find_replace_all.center());
+        assert_eq!(app.view().text(), "X X X");
+        assert!(app.find.as_ref().unwrap().matches.is_empty());
+    }
+
+    #[test]
+    fn enter_in_replace_field_replaces_current_and_moves_on() {
+        let mut app = App::with_text(None, "a a a");
+        app.toggle_find();
+        app.find.as_mut().unwrap().entry.set_text("a");
+        app.refresh_find();
+        app.open_replace();
+        app.find.as_mut().unwrap().replace.set_text("b");
+        let theme = theme();
+        let text = TextEngine::none();
+        let enter = KeyEvent {
+            keysym: 0xff0d,
+            keycode: 0,
+            text: None,
+            state: ButtonState::Pressed,
+            modifiers: Modifiers::default(),
+            repeat: false,
+        };
+        handle_events(&mut app, &[Event::Key(enter)], size(), &theme, &text);
+        assert_eq!(app.view().text(), "b a a");
+        assert_eq!(app.view().selection(), Some((2, 3)));
     }
 
     #[test]

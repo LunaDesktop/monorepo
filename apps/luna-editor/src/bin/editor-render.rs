@@ -1,7 +1,7 @@
 //! Renderuje Luna Editor do PNG — podgląd bez kompozytora Wayland.
 //!
 //! Użycie:
-//!   `cargo run --bin editor-render -- [--dark] [--lang CODE] [--file PATH] [--find QUERY] [--about] [--no-workspace] [--tree-menu] [--prompt new-file|new-folder|rename] [--settings] [--plugins] [--rail] [--rail-menu] [wyjście.png]`
+//!   `cargo run --bin editor-render -- [--dark] [--lang CODE] [--file PATH] [--find QUERY] [--replace TEXT] [--about] [--no-workspace] [--tree-menu] [--prompt new-file|new-folder|rename] [--settings] [--plugins] [--rail] [--rail-menu] [wyjście.png]`
 
 use std::cell::RefCell;
 use std::error::Error;
@@ -54,6 +54,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut preview: Option<PathBuf> = None;
     let mut browser_mode: Option<String> = None;
     let mut find: Option<String> = None;
+    let mut replace: Option<String> = None;
     let mut about = false;
     let mut show_workspace = true;
     let mut tree_menu = false;
@@ -96,6 +97,10 @@ fn main() -> Result<(), Box<dyn Error>> {
             }
             "--find" => {
                 find = args.get(index + 1).cloned();
+                index += 2;
+            }
+            "--replace" => {
+                replace = args.get(index + 1).cloned();
                 index += 2;
             }
             "--about" => {
@@ -217,13 +222,27 @@ fn main() -> Result<(), Box<dyn Error>> {
             find.entry.set_text(query);
         }
         app.refresh_find();
+        if let Some(replacement) = replace {
+            app.open_replace();
+            if let Some(find) = app.find.as_mut() {
+                find.replace.set_text(replacement);
+            }
+        }
     }
     if about {
         app.show_about();
     }
     let size = Size::new(1040.0, 740.0);
     if tree_menu {
-        let lay = ui::layout(size, &theme, app.workspace.visible, false, false, false);
+        let lay = ui::layout(
+            size,
+            &theme,
+            app.workspace.visible,
+            false,
+            false,
+            false,
+            false,
+        );
         let index = app
             .workspace
             .selected_index()
@@ -300,7 +319,15 @@ fn main() -> Result<(), Box<dyn Error>> {
         app.plugins.plugins = vec![docs, shortcuts, ai];
     }
     if rail_menu_preview {
-        let lay = ui::layout(size, &theme, app.workspace.visible, false, false, false);
+        let lay = ui::layout(
+            size,
+            &theme,
+            app.workspace.visible,
+            false,
+            false,
+            false,
+            false,
+        );
         luna_editor::rail::open_menu(&mut app, lay.rail, 0);
     }
 

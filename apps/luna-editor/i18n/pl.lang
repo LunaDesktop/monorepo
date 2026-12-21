@@ -102,3 +102,7 @@ Autosave = Autozapis
 Autosaved = Zapisano automatycznie
 Select all = Zaznacz wszystko
 Copy file name = Kopiuj nazwę pliku
+Replace = Zastąp
+Replace… = Zastąp…
+Replace All = Zastąp wszystko
+Replaced {count} = Zastąpiono {count}

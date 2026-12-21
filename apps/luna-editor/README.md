@@ -16,7 +16,7 @@ Syntax highlighting is drawn by `CodeView` from `libluna-widgets`, and tabs by
 - renaming and deleting update the open tabs,
 - line numbers, current line, scrolling on both axes, soft tabs,
 - selection, clipboard, undo/redo, auto-indent,
-- `Ctrl+F` (find), `Ctrl+G` (go to line), `Ctrl+O`/`Ctrl+S`/`Ctrl+Shift+S`,
+- `Ctrl+F` (find), `Ctrl+H` (find and replace), `Ctrl+G` (go to line), `Ctrl+O`/`Ctrl+S`/`Ctrl+Shift+S`,
 - `Ctrl+W` closes a tab, `Ctrl+Tab` switches tabs,
 - app settings (`Ctrl+,`): tab width, auto-indent, hidden
   files, build folders, project panel at startup and autosave — saved in

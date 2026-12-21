@@ -124,11 +124,13 @@ pub const TREE_RENAME: usize = 5;
 pub const TREE_DELETE: usize = 6;
 pub const TREE_REFRESH: usize = 8;
 
-/// Stan wyszukiwania.
+/// Stan wyszukiwania i zamieniania.
 pub struct FindState {
     pub entry: SearchEntry,
+    pub replace: Entry,
     pub matches: Vec<(usize, usize)>,
     pub index: usize,
+    pub replace_open: bool,
 }
 
 /// Zmiany do zastosowania na `Frame` po obsłudze zdarzeń.
@@ -1417,12 +1419,56 @@ impl App {
             }
         }
         entry.set_focused(true);
+        let replace = Entry::new(self.tr("Replace…")).clearable(true);
         self.find = Some(FindState {
             entry,
+            replace,
             matches: Vec::new(),
             index: 0,
+            replace_open: false,
         });
         self.refresh_find();
+    }
+
+    /// `Ctrl+H`: otwiera pasek zamieniania (albo przełącza na niego).
+    pub fn open_replace(&mut self) {
+        self.editor_menu = None;
+        if self.find.is_none() {
+            self.toggle_find();
+        }
+        if let Some(find) = self.find.as_mut() {
+            find.replace_open = true;
+            if find.entry.is_empty() {
+                find.replace.set_focused(false);
+                find.entry.set_focused(true);
+            } else {
+                find.entry.set_focused(false);
+                find.replace.set_focused(true);
+                find.replace.select_all();
+            }
+        }
+    }
+
+    /// Pokazuje/ukrywa wiersz „Zamień…” pod polem szukania.
+    pub fn toggle_replace_row(&mut self) {
+        let Some(find) = self.find.as_ref() else {
+            return;
+        };
+        let open = !find.replace_open;
+        let has_query = !find.entry.is_empty();
+        if let Some(find) = self.find.as_mut() {
+            find.replace_open = open;
+            if open {
+                find.entry.set_focused(!has_query);
+                find.replace.set_focused(has_query);
+                if has_query {
+                    find.replace.select_all();
+                }
+            } else {
+                find.replace.set_focused(false);
+                find.entry.set_focused(true);
+            }
+        }
     }
 
     pub fn close_find(&mut self) {
@@ -1431,6 +1477,10 @@ impl App {
     }
 
     pub fn refresh_find(&mut self) {
+        self.refresh_find_at(None);
+    }
+
+    fn refresh_find_at(&mut self, anchor: Option<usize>) {
         let Some(find) = self.find.as_ref() else {
             return;
         };
@@ -1440,16 +1490,78 @@ impl App {
         } else {
             find_all(self.view().text(), &query)
         };
-        let first = matches.first().copied();
+        let index = anchor
+            .and_then(|position| matches.iter().position(|(start, _)| *start >= position))
+            .unwrap_or(0);
+        let selected = matches.get(index).copied();
         if let Some(find) = self.find.as_mut() {
             find.matches = matches;
-            find.index = 0;
+            find.index = index;
         }
-        if let Some((start, end)) = first {
+        if let Some((start, end)) = selected {
             self.view_mut().set_selection(start, end);
             self.view_mut().set_focused(false);
             self.reveal_cursor = true;
         }
+    }
+
+    /// Zamienia bieżące dopasowanie i wybiera następne.
+    pub fn replace_current(&mut self) {
+        let Some(find) = self.find.as_ref() else {
+            return;
+        };
+        let query = find.entry.text().to_owned();
+        let replacement = find.replace.text().to_owned();
+        if query.is_empty() {
+            return;
+        }
+        // Dopasowania liczymy od nowa — tekst mógł się zmienić, gdy pasek był otwarty.
+        let matches = find_all(self.view().text(), &query);
+        if matches.is_empty() {
+            if let Some(find) = self.find.as_mut() {
+                find.matches = matches;
+                find.index = 0;
+            }
+            return;
+        }
+        let selected = self
+            .view()
+            .selection()
+            .filter(|selection| matches.contains(selection));
+        let (start, end) = selected
+            .or_else(|| matches.get(find.index).copied())
+            .unwrap_or(matches[0]);
+        let changed = self
+            .doc_mut()
+            .replace_matches(&[(start, end)], &replacement);
+        if changed > 0 {
+            self.after_edit();
+        }
+        self.refresh_find_at(Some(start + replacement.len()));
+    }
+
+    /// Zamienia wszystkie wystąpienia (jako jedna zmiana undo).
+    pub fn replace_all(&mut self) -> usize {
+        let Some(find) = self.find.as_ref() else {
+            return 0;
+        };
+        let query = find.entry.text().to_owned();
+        let replacement = find.replace.text().to_owned();
+        if query.is_empty() {
+            return 0;
+        }
+        let matches = find_all(self.view().text(), &query);
+        if matches.is_empty() {
+            return 0;
+        }
+        let count = self.doc_mut().replace_matches(&matches, &replacement);
+        if count > 0 {
+            self.after_edit();
+            self.refresh_find();
+            let count_text = count.to_string();
+            self.status = Some(self.tr_args("Replaced {count}", &[("count", &count_text)]));
+        }
+        count
     }
 
     pub fn find_step(&mut self, forward: bool) {
@@ -1477,14 +1589,30 @@ impl App {
     }
 
     pub fn find_focused(&self) -> bool {
+        self.find.as_ref().is_some_and(|find| {
+            find.entry.is_focused() || (find.replace_open && find.replace.is_focused())
+        })
+    }
+
+    pub fn replace_focused(&self) -> bool {
         self.find
             .as_ref()
-            .is_some_and(|find| find.entry.is_focused())
+            .is_some_and(|find| find.replace_open && find.replace.is_focused())
     }
 
     pub fn set_find_focus(&mut self, focused: bool) {
         if let Some(find) = self.find.as_mut() {
             find.entry.set_focused(focused);
+            find.replace.set_focused(false);
+        }
+    }
+
+    pub fn set_replace_focus(&mut self, focused: bool) {
+        if let Some(find) = self.find.as_mut() {
+            find.replace.set_focused(focused);
+            if focused {
+                find.entry.set_focused(false);
+            }
         }
     }
 
@@ -1605,14 +1733,15 @@ impl App {
             3 => self.open_save_browser(),
             4 => self.close_tab(self.active),
             6 => self.toggle_find(),
-            7 => self.open_goto_dialog(),
-            9 => self.undo(),
-            10 => self.redo(),
-            12 => self.toggle_workspace(),
-            13 => self.open_folder_browser(),
-            15 => self.open_plugins(),
-            16 => self.open_settings(),
-            17 => self.show_about(),
+            7 => self.open_replace(),
+            8 => self.open_goto_dialog(),
+            10 => self.undo(),
+            11 => self.redo(),
+            13 => self.toggle_workspace(),
+            14 => self.open_folder_browser(),
+            16 => self.open_plugins(),
+            17 => self.open_settings(),
+            18 => self.show_about(),
             _ => {}
         }
     }
@@ -1975,6 +2104,7 @@ fn menu_entries(i18n: &LunaI18n) -> Vec<MenuEntry> {
         MenuEntry::action(i18n.tr("Close tab").to_owned()).shortcut("Ctrl+W"),
         MenuEntry::separator(),
         MenuEntry::action(i18n.tr("Find").to_owned()).shortcut("Ctrl+F"),
+        MenuEntry::action(i18n.tr("Replace").to_owned()).shortcut("Ctrl+H"),
         MenuEntry::action(i18n.tr("Go to line").to_owned()).shortcut("Ctrl+G"),
         MenuEntry::separator(),
         MenuEntry::action(i18n.tr("Undo").to_owned()).shortcut("Ctrl+Z"),
@@ -2002,13 +2132,13 @@ fn menu_entries_with_plugins(
 }
 
 /// Indeks „Plugins” w menu.
-pub const MENU_PLUGINS: usize = 15;
+pub const MENU_PLUGINS: usize = 16;
 
 /// Indeks „Settings” w menu.
-pub const MENU_SETTINGS: usize = 16;
+pub const MENU_SETTINGS: usize = 17;
 
 /// Indeks „About” w menu.
-pub const MENU_ABOUT: usize = 17;
+pub const MENU_ABOUT: usize = 18;
 
 // ── Start ───────────────────────────────────────────────────────────────────
 
@@ -2533,5 +2663,40 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "!start");
         assert_eq!(app.status, Some(app.tr("Autosaved")));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn replace_current_then_all_is_undoable() {
+        let mut app = App::with_text(None, "ala Ala ala");
+        app.toggle_find();
+        app.find.as_mut().unwrap().entry.set_text("ala");
+        app.refresh_find();
+        assert_eq!(app.find.as_ref().unwrap().matches.len(), 3);
+        app.find.as_mut().unwrap().replace.set_text("X");
+        app.replace_current();
+        assert_eq!(app.view().text(), "X Ala ala");
+        assert_eq!(
+            app.view().selection(),
+            Some((2, 5)),
+            "po zamianie wybiera następne dopasowanie"
+        );
+        assert_eq!(app.replace_all(), 2);
+        assert_eq!(app.view().text(), "X X X");
+        app.undo();
+        assert_eq!(app.view().text(), "X Ala ala");
+        app.undo();
+        assert_eq!(app.view().text(), "ala Ala ala");
+    }
+
+    #[test]
+    fn open_replace_focuses_replacement_when_query_exists() {
+        let mut app = App::with_text(None, "foo foo");
+        app.toggle_find();
+        app.find.as_mut().unwrap().entry.set_text("foo");
+        app.open_replace();
+        let find = app.find.as_ref().unwrap();
+        assert!(find.replace_open);
+        assert!(find.replace.is_focused());
+        assert!(!find.entry.is_focused());
     }
 }

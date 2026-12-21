@@ -18,3 +18,4 @@
 !/docs/performance-report.md
 /docs/github/*.md
 /tools
+.publish

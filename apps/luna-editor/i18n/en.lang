@@ -102,3 +102,7 @@ Autosave = Autosave
 Autosaved = Autosaved
 Select all = Select all
 Copy file name = Copy file name
+Replace = Replace
+Replace… = Replace…
+Replace All = Replace All
+Replaced {count} = Replaced {count}

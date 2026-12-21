@@ -361,6 +361,52 @@ impl Document {
         self.replace_selection(&plain);
     }
 
+    /// Zamienia dopasowania `(start, end)` na `replacement` jako jedną zmianę undo.
+    /// Zwraca liczbę rzeczywiście zmienionych wystąpień.
+    pub fn replace_matches(&mut self, matches: &[(usize, usize)], replacement: &str) -> usize {
+        let text = self.view.text().to_owned();
+        let mut valid: Vec<(usize, usize)> = Vec::with_capacity(matches.len());
+        let mut last = 0usize;
+        for &(start, end) in matches {
+            if start < last || start > end || end > text.len() {
+                continue;
+            }
+            if text.get(start..end).is_none() {
+                continue;
+            }
+            valid.push((start, end));
+            last = end;
+        }
+        if valid.is_empty() {
+            return 0;
+        }
+        let cursor_before = self.view.cursor();
+        if valid.len() == 1 {
+            let (start, end) = valid[0];
+            let removed = text[start..end].to_owned();
+            if removed == replacement {
+                return 0;
+            }
+            self.view.replace_range(start, end, replacement);
+            self.record(start, removed, replacement.to_owned(), cursor_before);
+            return 1;
+        }
+        let mut out = String::with_capacity(text.len());
+        let mut last = 0usize;
+        for &(start, end) in &valid {
+            out.push_str(&text[last..start]);
+            out.push_str(replacement);
+            last = end;
+        }
+        out.push_str(&text[last..]);
+        if out == text {
+            return 0;
+        }
+        self.view.replace_range(0, text.len(), &out);
+        self.record(0, text, out, cursor_before);
+        valid.len()
+    }
+
     /// Zamienia całą treść dokumentu (np. wynik wtyczki).
     pub fn replace_all(&mut self, text: &str) {
         let plain: String = text
@@ -938,6 +984,26 @@ mod tests {
         let matches = find_all("Ala ma kota, ala", "ala");
         assert_eq!(matches.len(), 2);
         assert_eq!(matches[0], (0, 3));
+    }
+
+    #[test]
+    fn replace_matches_is_one_undo_step() {
+        let mut doc = Document::with_text(None, "ala Ala ala");
+        let matches = find_all(doc.view.text(), "ala");
+        let count = doc.replace_matches(&matches, "X");
+        assert_eq!(count, 3);
+        assert_eq!(doc.view.text(), "X X X");
+        assert!(doc.dirty);
+        doc.undo();
+        assert_eq!(doc.view.text(), "ala Ala ala");
+    }
+
+    #[test]
+    fn replace_matches_single_keeps_surrounding_text() {
+        let mut doc = Document::with_text(None, "ala ma kota");
+        let count = doc.replace_matches(&[(0, 3)], "Ola");
+        assert_eq!(count, 1);
+        assert_eq!(doc.view.text(), "Ola ma kota");
     }
 
     #[test]

@@ -561,27 +561,8 @@ impl Picker {
 
     fn place_items(&self) -> Vec<PlaceItem> {
         let home = home_dir();
-        let mut items = Vec::new();
-        let mut seen = Vec::new();
         let i18n = self.i18n.borrow();
-
-        let recent: Vec<PathBuf> = recent_directories()
-            .into_iter()
-            .filter(|path| path.is_dir())
-            .collect();
-        if !recent.is_empty() {
-            items.push(PlaceItem::Header(i18n.tr("Recent").to_owned()));
-            for path in recent {
-                if seen.contains(&path) {
-                    continue;
-                }
-                let label = place_label(&path, &home, &i18n);
-                seen.push(path.clone());
-                items.push(PlaceItem::Place { label, path });
-            }
-        }
-
-        let standard = [
+        let standard = vec![
             (i18n.tr("Home").to_owned(), home.clone()),
             (i18n.tr("Desktop").to_owned(), home.join("Desktop")),
             (i18n.tr("Documents").to_owned(), home.join("Documents")),
@@ -590,21 +571,13 @@ impl Picker {
             (i18n.tr("Music").to_owned(), home.join("Music")),
             (i18n.tr("Videos").to_owned(), home.join("Videos")),
         ];
-        for (label, path) in standard {
-            if path.is_dir() {
-                items.push(PlaceItem::Place { label, path });
-            }
-        }
-
-        for path in bookmark_directories()
-            .into_iter()
-            .filter(|path| path.is_dir())
-        {
-            let label = format!("★ {}", place_label(&path, &home, &i18n));
-            items.push(PlaceItem::Place { label, path });
-        }
-
-        items
+        assemble_place_items(
+            &i18n,
+            &home,
+            standard,
+            recent_directories(),
+            bookmark_directories(),
+        )
     }
 
     fn sync_places_scroll(&mut self, rect: Rect, theme: &Theme) {
@@ -956,8 +929,8 @@ impl Picker {
                         let bar = PathBar::new(path_components(&self.dir));
                         if let Some(index) = bar.click_at(layout.path, text, theme, position) {
                             self.begin_navigate(segment_path(&self.dir, index));
+                            continue;
                         }
-                        continue;
                     }
                     if layout.search.contains(position) {
                         if self.search.clear_at(layout.search, theme, position) {
@@ -1255,11 +1228,11 @@ impl Picker {
         scrollbar.set_content_height(self.view.content_height(layout.list, theme));
         let mut ctx = PaintCtx::new(scene, theme, text);
 
-        HeaderBar::new()
-            .title(self.title.clone())
-            .title_align(libluna_widgets::TitleAlign::Start)
-            .controls(ControlsSide::Right)
-            .paint(&mut ctx, layout.header, self.controls_hover);
+        HeaderBar::new().controls(ControlsSide::Right).paint(
+            &mut ctx,
+            layout.header,
+            self.controls_hover,
+        );
 
         let hovered = |rect: Rect| self.pointer.is_some_and(|p| rect.contains(p));
         paint_header_icon(
@@ -1761,36 +1734,79 @@ fn place_at_row(
     None
 }
 
-fn place_label(path: &Path, home: &Path, i18n: &LunaI18n) -> String {
+/// Etykieta katalogu w pasku miejsc: ścieżka względem domu (z podkatalogami),
+/// żeby np. `~/Luna` i `~/Luna/projekt` nie miały tej samej nazwy.
+fn relative_label(path: &Path, home: &Path) -> String {
     if path == home {
-        return i18n.tr("Home").to_owned();
-    }
-    if path == home.join("Desktop") {
-        return i18n.tr("Desktop").to_owned();
-    }
-    if path == home.join("Documents") {
-        return i18n.tr("Documents").to_owned();
-    }
-    if path == home.join("Downloads") {
-        return i18n.tr("Downloads").to_owned();
-    }
-    if path == home.join("Pictures") {
-        return i18n.tr("Pictures").to_owned();
-    }
-    if path == home.join("Music") {
-        return i18n.tr("Music").to_owned();
-    }
-    if path == home.join("Videos") {
-        return i18n.tr("Videos").to_owned();
+        return "~".to_owned();
     }
     if let Ok(rest) = path.strip_prefix(home) {
-        if let Some(Component::Normal(name)) = rest.components().next() {
-            return name.to_string_lossy().into_owned();
+        if rest.components().next().is_some() {
+            return rest.to_string_lossy().into_owned();
         }
     }
-    path.file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_else(|| path.display().to_string())
+    path.display().to_string()
+}
+
+/// Buduje listę miejsc bez duplikatów: „Ostatnie” pomija stałe miejsca i zakładki,
+/// a zakładki pomijają to, co już jest na liście.
+fn assemble_place_items(
+    i18n: &LunaI18n,
+    home: &Path,
+    standard: Vec<(String, PathBuf)>,
+    recent_dirs: Vec<PathBuf>,
+    bookmark_dirs: Vec<PathBuf>,
+) -> Vec<PlaceItem> {
+    let standard_paths: Vec<PathBuf> = standard
+        .iter()
+        .filter(|(_, path)| path.is_dir())
+        .map(|(_, path)| path.clone())
+        .collect();
+    let bookmarks: Vec<PathBuf> = bookmark_dirs
+        .into_iter()
+        .filter(|path| path.is_dir())
+        .collect();
+
+    let mut items = Vec::new();
+    let mut seen: Vec<PathBuf> = Vec::new();
+
+    let mut recent: Vec<PathBuf> = Vec::new();
+    for path in recent_dirs {
+        if !path.is_dir()
+            || standard_paths.contains(&path)
+            || bookmarks.contains(&path)
+            || recent.contains(&path)
+        {
+            continue;
+        }
+        recent.push(path);
+    }
+    if !recent.is_empty() {
+        items.push(PlaceItem::Header(i18n.tr("Recent").to_owned()));
+        for path in recent {
+            let label = relative_label(&path, home);
+            seen.push(path.clone());
+            items.push(PlaceItem::Place { label, path });
+        }
+    }
+
+    for (label, path) in standard {
+        if path.is_dir() && !seen.contains(&path) {
+            seen.push(path.clone());
+            items.push(PlaceItem::Place { label, path });
+        }
+    }
+
+    for path in bookmarks {
+        if seen.contains(&path) {
+            continue;
+        }
+        let label = format!("★ {}", relative_label(&path, home));
+        seen.push(path.clone());
+        items.push(PlaceItem::Place { label, path });
+    }
+
+    items
 }
 
 fn path_components(path: &Path) -> Vec<String> {
@@ -2713,5 +2729,113 @@ mod tests {
         assert!(picker.pending_reply.is_none());
         assert!(picker.error.is_some());
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn empty_path_bar_area_starts_window_move() {
+        let dir = temp_dir("move");
+        let mut picker = Picker::new(request(PickerKind::Open, &dir, ""));
+        let theme = Theme::dark();
+        let text = TextEngine::system();
+        let size = Size::new(920.0, 620.0);
+        let layout = Layout::compute(size, &theme, false);
+        let position = Point::new(layout.path.right() - 2.0, layout.path.center().y);
+        let bar = PathBar::new(path_components(&picker.dir));
+        assert_eq!(
+            bar.index_at(layout.path, &text, &theme, position),
+            None,
+            "punkt testowy musi być pustym miejscem paska ścieżki"
+        );
+        let moved = picker.handle_events(
+            &[Event::PointerButton(libluna_core::PointerEvent {
+                position,
+                button: PointerButton::Left,
+                state: ButtonState::Pressed,
+                modifiers: libluna_core::Modifiers::NONE,
+            })],
+            size,
+            &theme,
+            &text,
+        );
+        assert!(moved, "puste miejsce paska ścieżki ma przesuwać okno");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn place_labels_keep_subdirectories() {
+        let home = Path::new("/home/u");
+        assert_eq!(relative_label(&home.join("Luna"), home), "Luna");
+        assert_eq!(
+            relative_label(&home.join("Luna/projekt"), home),
+            "Luna/projekt"
+        );
+        assert_eq!(relative_label(Path::new("/mnt/usb"), home), "/mnt/usb");
+    }
+
+    #[test]
+    fn places_skip_duplicates_across_sections() {
+        let root = temp_dir("places");
+        let home = root.join("home");
+        let desktop = home.join("Desktop");
+        let luna = home.join("Luna");
+        let project = luna.join("projekt");
+        let bookmarked = home.join("Bookmarked");
+        for dir in [&home, &desktop, &luna, &project, &bookmarked] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let i18n = crate::i18n::new("en");
+        let standard = vec![
+            ("Home".to_owned(), home.clone()),
+            ("Desktop".to_owned(), desktop.clone()),
+        ];
+        let items = assemble_place_items(
+            &i18n,
+            &home,
+            standard,
+            vec![
+                home.clone(),
+                desktop.clone(),
+                luna.clone(),
+                project.clone(),
+                luna.clone(),
+            ],
+            vec![desktop.clone(), bookmarked.clone(), project.clone()],
+        );
+        let places: Vec<&Path> = items
+            .iter()
+            .filter_map(|item| match item {
+                PlaceItem::Place { path, .. } => Some(path.as_path()),
+                PlaceItem::Header(_) => None,
+            })
+            .collect();
+        assert_eq!(
+            places,
+            vec![
+                luna.as_path(),
+                home.as_path(),
+                desktop.as_path(),
+                bookmarked.as_path(),
+                project.as_path(),
+            ]
+        );
+        let labels: Vec<Option<&str>> = items
+            .iter()
+            .map(|item| match item {
+                PlaceItem::Place { label, .. } => Some(label.as_str()),
+                PlaceItem::Header(_) => None,
+            })
+            .collect();
+        assert_eq!(
+            labels,
+            vec![
+                None,
+                Some("Luna"),
+                Some("Home"),
+                Some("Desktop"),
+                Some("★ Bookmarked"),
+                Some("★ Luna/projekt"),
+            ]
+        );
+        let _ = std::fs::remove_dir_all(root);
     }
 }
