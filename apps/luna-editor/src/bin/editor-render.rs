@@ -62,6 +62,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut plugins_open = false;
     let mut rail_preview = false;
     let mut rail_menu_preview = false;
+    let mut tabs_preview = false;
     let mut out: Option<String> = None;
 
     let mut index = 0;
@@ -129,6 +130,10 @@ fn main() -> Result<(), Box<dyn Error>> {
                 prompt = args.get(index + 1).cloned();
                 index += 2;
             }
+            "--tabs" => {
+                tabs_preview = true;
+                index += 1;
+            }
             other => {
                 out = Some(other.to_owned());
                 index += 1;
@@ -164,6 +169,28 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut app = App::with_text_and_i18n(path, &text, i18n);
     app.view_mut().set_focused(true);
     app.view_mut().set_cursor(0);
+    if tabs_preview {
+        for (name, text) in [
+            (
+                "README.md",
+                "# Luna Editor\n\nEdytor tekstu i kodu dla Luny.\n",
+            ),
+            (
+                "Cargo.toml",
+                "[package]\nname = \"luna-editor\"\nversion = \"0.5.0\"\n",
+            ),
+            ("notes.txt", "Notatki z pracy nad edytorem.\n"),
+        ] {
+            let doc = luna_editor::document::Document::with_text_and_i18n(
+                Some(PathBuf::from(name)),
+                text,
+                Rc::clone(app.i18n()),
+            );
+            app.docs.push(doc);
+        }
+        app.active = 2;
+        app.sync_tabs();
+    }
     if !show_workspace {
         app.workspace.visible = false;
     }

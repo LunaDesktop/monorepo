@@ -1829,6 +1829,15 @@ impl App {
             render(&mut frame);
         }
 
+        // Motyw z glassmorphism (np. Aurora): dodaj miękkie tło aurory pod treścią
+        // każdego okna. `ui` może wywołać to samo wcześniej — operacja jest idempotentna.
+        if theme.glass > 0.01 && !self.transparent {
+            self.scene.apply_glass_backdrop(
+                libluna_core::Rect::from_xywh(0.0, 0.0, width as f64, height as f64),
+                &theme,
+            );
+        }
+
         // Panele/OSD warstwowe mają przezroczyste tło (widać pulpit pod spodem).
         let bg = if self.transparent {
             Color::rgba(0.0, 0.0, 0.0, 0.0)

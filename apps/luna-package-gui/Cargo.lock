@@ -300,7 +300,7 @@ checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
 
 [[package]]
 name = "libluna"
-version = "0.1.0"
+version = "0.5.0"
 dependencies = [
  "libluna-core",
  "libluna-platform",
@@ -310,15 +310,15 @@ dependencies = [
 
 [[package]]
 name = "libluna-core"
-version = "0.1.0"
+version = "0.5.0"
 
 [[package]]
 name = "libluna-i18n"
-version = "0.1.0"
+version = "0.5.0"
 
 [[package]]
 name = "libluna-platform"
-version = "0.1.0"
+version = "0.5.0"
 dependencies = [
  "calloop",
  "libc",
@@ -330,7 +330,7 @@ dependencies = [
 
 [[package]]
 name = "libluna-render"
-version = "0.1.0"
+version = "0.5.0"
 dependencies = [
  "fontdue",
  "libluna-core",
@@ -341,7 +341,7 @@ dependencies = [
 
 [[package]]
 name = "libluna-widgets"
-version = "0.1.0"
+version = "0.5.0"
 dependencies = [
  "libluna-core",
  "libluna-render",
@@ -375,21 +375,21 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
 name = "luna-i18n"
-version = "0.0.9"
+version = "0.5.0"
 dependencies = [
  "libluna-i18n",
 ]
 
 [[package]]
 name = "luna-package"
-version = "0.1.0"
+version = "0.5.0"
 dependencies = [
  "luna-i18n",
 ]
 
 [[package]]
 name = "luna-package-gui"
-version = "0.1.0"
+version = "0.5.0"
 dependencies = [
  "libluna",
  "luna-i18n",
@@ -398,7 +398,7 @@ dependencies = [
 
 [[package]]
 name = "luna-text"
-version = "0.1.0"
+version = "0.5.0"
 dependencies = [
  "harfrust",
  "read-fonts",

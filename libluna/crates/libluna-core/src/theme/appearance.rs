@@ -427,6 +427,20 @@ mod tests {
     }
 
     #[test]
+    fn builtin_themes_follow_light_and_dark_preference() {
+        for id in crate::theme_file::BUILTIN_THEME_IDS {
+            let mut settings = ThemeSettings::new(ThemePreference::Light, Accent::Blue);
+            settings.set_style(Some(id.to_owned()));
+            let light = settings.resolve_base(false);
+            assert_eq!(light.appearance, crate::style::Appearance::Light, "{id}");
+            settings.set_preference(ThemePreference::Dark);
+            let dark = settings.resolve_base(true);
+            assert_eq!(dark.appearance, crate::style::Appearance::Dark, "{id}");
+            assert_ne!(light.colors.window_bg, dark.colors.window_bg, "{id}");
+        }
+    }
+
+    #[test]
     fn dirty_only_on_change() {
         let mut s = ThemeSettings::default();
         s.clear_dirty();

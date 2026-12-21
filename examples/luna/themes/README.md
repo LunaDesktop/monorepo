@@ -11,14 +11,44 @@ The `.theme` files can be copied to:
 and then selected in **Settings → Appearance → Style**. The directory can also be
 specified with the `LUNA_THEMES_DIR` variable (a colon-separated list of directories).
 
+Settings offers three themes: **Default** (built-in), **Pastel** and **Aurora**.
+Each theme works in **Light**, **Dark** and **Auto** mode selected with
+**Settings → Appearance → Theme mode**.
+
 ## Files
 
 | File | What it shows |
 | --- | --- |
-| `nord.theme` | classic `key = value` syntax, dark palette |
-| `paper.theme` | light palette + geometry changes (radii, control height) |
-| `redluna.theme` | readable `::Name` syntax, `panel:` section |
-| `full-example.theme` | **all** supported keys (palette, syntax, spacing, radii, typography, metrics, panel) |
+| `pastel.theme` | soft pastel palette with `[light]` and `[dark]` variants, rounded controls |
+| `aurora.theme` | glassmorphism (teal glass, soft backdrop, translucent surfaces) with `[light]`/`[dark]` variants |
+
+## Light / dark variants
+
+A theme can provide a common geometry and separate palettes for both modes:
+
+```ini
+::Name - My theme
+decorations = colorful
+
+radius.medium = 10
+metrics.button.height = 34
+
+[light]
+colors:
+-window_bg: #faf6f9
+-text: #39313e
+-accent: #a85c86
+
+[dark]
+colors:
+-window_bg: #211d26
+-text: #f4ecf5
+-accent: #e39bc0
+```
+
+The same keys can be written with `light.colors.text = #...` / `dark.colors.text = #...`.
+Keys outside variant sections apply to both modes. Legacy files with
+`appearance = light` or `appearance = dark` still work and keep forcing that palette.
 
 ## Simplest theme
 
@@ -39,6 +69,26 @@ panel:
 - `float` — floating bar (does not span the whole edge),
 - `transparent` — transparency percentage, `opacity` — opacity percentage,
 - colors: `#rrggbb`, `#rrggbbaa` or names (`red`, `teal`, `black`…).
+
+## Glassmorphism
+
+`effects.glass` (`0..1` or a percentage) enables glass surfaces — translucent cards,
+soft aurora backdrop blobs, shadows and bright glass edges. It can be set globally or
+per light/dark variant:
+
+```ini
+[light]
+effects:
+-glass: 70%
+
+[dark]
+effects:
+-glass: 80%
+```
+
+Combine it with translucent `colors.card_bg` / `sidebar_bg` / `headerbar_bg`
+(`#rrggbbaa`) and a bright `border`. With `effects.glass = 0` (default) all surfaces
+remain opaque and classic.
 
 Panel position (top/bottom/left/right) and tray mode (icons / icon+name)
 are set in **Settings → Appearance → Panel**, not in the theme.

@@ -10,9 +10,9 @@
 
 use libluna_core::style::weight;
 use libluna_core::{Color, Point, Rect, Theme};
-use libluna_render::TextLayout;
 #[cfg(test)]
 use libluna_render::TextEngine;
+use libluna_render::TextLayout;
 use unicode_segmentation::UnicodeSegmentation;
 
 use std::time::{Duration, Instant};
@@ -815,7 +815,13 @@ impl CodeView {
     }
 
     /// Byte index under the point (mouse click).
-    pub fn index_at(&self, rect: Rect, theme: &Theme, text: &dyn TextLayout, point: Point) -> usize {
+    pub fn index_at(
+        &self,
+        rect: Rect,
+        theme: &Theme,
+        text: &dyn TextLayout,
+        point: Point,
+    ) -> usize {
         let metrics = self.metrics(rect, theme, text);
         if point.y < metrics.text_area.y() {
             return 0;
@@ -866,21 +872,8 @@ impl CodeView {
         let body = theme.typography.body;
         let caption = theme.typography.caption;
 
-        // Płaska powierzchnia edytora — bez ramki i zaokrągleń, jak w nowoczesnych
-        // edytorach kodu; obszar tekstu łączy się z paskiem zakładek.
+        // Edytor ma własne, stałe tło (`view_bg`) odcinające obszar kodu od karty.
         ctx.scene.fill_rect(rect, colors.view_bg);
-
-        ctx.scene
-            .fill_rect(metrics.gutter, colors.shade.scale_alpha(0.35));
-        ctx.scene.fill_rect(
-            Rect::from_xywh(
-                metrics.gutter.right(),
-                metrics.gutter.y(),
-                1.0,
-                metrics.gutter.height(),
-            ),
-            colors.border,
-        );
 
         let first = (self.vertical_offset() / metrics.line_height)
             .floor()
@@ -896,31 +889,47 @@ impl CodeView {
         };
         let current_line = self.cursor_line();
 
+        // Bieżąca linia: delikatny akcent na całej szerokości (gutter + tekst).
+        if self.focused {
+            let row_x = metrics.gutter.x();
+            let row_w = (metrics.text_area.right().max(metrics.gutter.right()) - row_x).max(0.0);
+            let y = metrics.text_area.y() + current_line as f64 * metrics.line_height
+                - self.vertical_offset();
+            ctx.scene.push_clip(Rect::from_xywh(
+                row_x,
+                metrics.text_area.y(),
+                row_w,
+                metrics.text_area.height(),
+            ));
+            ctx.scene.fill_rounded_rect(
+                Rect::from_xywh(row_x, y + 1.0, row_w, (metrics.line_height - 2.0).max(0.0)),
+                theme.radius.small,
+                colors.accent.scale_alpha(0.09),
+            );
+            ctx.scene.pop_clip();
+        }
+
         // Numery linii rysujemy w osobnym clipie — poziome przewijanie
         // nie może ich przesuwać ani zasłaniać.
         ctx.scene.push_clip(metrics.gutter);
         for line in first..last {
             let y =
                 metrics.text_area.y() + line as f64 * metrics.line_height - self.vertical_offset();
-            if line == current_line && self.focused {
-                ctx.scene.fill_rect(
-                    Rect::from_xywh(
-                        metrics.gutter.x(),
-                        y,
-                        metrics.gutter.width(),
-                        metrics.line_height,
-                    ),
-                    colors.shade.scale_alpha(0.55),
-                );
-            }
+            let active = line == current_line && self.focused;
             let number = (line + 1).to_string();
             ctx.label_right(
                 metrics.gutter.right() - theme.spacing.sm,
                 y + metrics.line_height / 2.0,
                 &number,
                 caption.size,
-                weight::NORMAL,
-                if line == current_line {
+                if active {
+                    weight::MEDIUM
+                } else {
+                    weight::NORMAL
+                },
+                if active {
+                    colors.accent
+                } else if line == current_line {
                     colors.text
                 } else {
                     colors.dim_text
@@ -935,18 +944,6 @@ impl CodeView {
             let end = self.line_end(line);
             let y =
                 metrics.text_area.y() + line as f64 * metrics.line_height - self.vertical_offset();
-
-            if line == current_line && self.focused {
-                ctx.scene.fill_rect(
-                    Rect::from_xywh(
-                        metrics.text_area.x() - 4.0,
-                        y,
-                        metrics.text_area.width() + 4.0,
-                        metrics.line_height,
-                    ),
-                    colors.shade.scale_alpha(0.55),
-                );
-            }
 
             if let Some((line0, left, line1, right)) = rect_selection {
                 if line >= line0 && line <= line1 {

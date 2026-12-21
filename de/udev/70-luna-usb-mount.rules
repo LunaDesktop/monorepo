@@ -1,0 +1,21 @@
+# Luna / PaganOS — automatyczne montowanie nośników USB z kluczami Luny.
+#
+# Po podłączeniu nośnika USB systemd uruchamia `luna-usb-mount@<dev>.service`,
+# który montuje nośnik w /run/luna/usb-keys/<dev> z opcjami nosuid,nodev,noexec.
+# Dzięki temu PAM, ekran blokady i Ustawienia widzą klucz od razu — bez
+# klikania „Zamontuj” w menedżerze plików.
+#
+# Po odłączeniu `luna-usb-mount-detach@<dev>.service` odmontowuje wyłącznie
+# nasz punkt montowania (montowania udisks w /run/media nie są ruszane).
+#
+# Montowanie przez jednostkę systemd (zamiast bezpośrednio w RUN) jest celowe:
+# usługa działa w głównej przestrzeni montowań, więc nośnik jest widoczny dla
+# całego systemu.
+#
+# Instalacja: sudo ./scripts/install.sh --only luna
+# (instalator kopiuje regułę do /etc/udev/rules.d i przeładowuje udev).
+
+ACTION=="add", SUBSYSTEM=="block", ENV{ID_FS_USAGE}=="filesystem", ENV{ID_BUS}=="usb", TAG+="systemd", ENV{SYSTEMD_WANTS}+="luna-usb-mount@%k.service"
+
+ACTION=="remove", SUBSYSTEM=="block", ENV{DEVTYPE}=="partition", ENV{ID_BUS}=="usb", TAG+="systemd", ENV{SYSTEMD_WANTS}+="luna-usb-mount-detach@%k.service"
+ACTION=="remove", SUBSYSTEM=="block", ENV{DEVTYPE}=="disk", ENV{ID_BUS}=="usb", ENV{ID_FS_USAGE}=="filesystem", TAG+="systemd", ENV{SYSTEMD_WANTS}+="luna-usb-mount-detach@%k.service"

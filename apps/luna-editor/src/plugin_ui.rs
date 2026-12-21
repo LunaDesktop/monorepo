@@ -5,13 +5,12 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use libluna_core::style::weight;
-use libluna_core::{
-    ButtonState, Color, Event, Insets, KeyEvent, Point, PointerButton, Rect, Size, Theme,
-};
+use libluna_core::{ButtonState, Event, KeyEvent, Point, PointerButton, Rect, Size, Theme};
 use libluna_i18n::LunaI18n;
 use libluna_render::TextLayout;
 use libluna_widgets::{
-    clipboard_command, hover_fill, paint_icon, Button, ButtonVariant, Entry, IconName, PaintCtx,
+    centered_modal, clipboard_command, hover_fill, paint_close_button, paint_inner_surface,
+    paint_modal_card, Button, ButtonVariant, Entry, IconName, IconTile, PaintCtx,
     TextClipboardCommand,
 };
 
@@ -20,7 +19,7 @@ use crate::plugins::{self, Context, Job, SettingKind};
 
 const MAX_W: f64 = 860.0;
 const MAX_H: f64 = 600.0;
-const PAD: f64 = 16.0;
+
 const ROW_H: f64 = 46.0;
 const ROW_GAP: f64 = 6.0;
 const LIST_W: f64 = 250.0;
@@ -122,39 +121,35 @@ struct ManagerLayout {
 fn manager_layout(app: &App, size: Size, _theme: &Theme, _text: &dyn TextLayout) -> ManagerLayout {
     let width = (size.width - 80.0).clamp(640.0, MAX_W);
     let height = (size.height - 80.0).clamp(420.0, MAX_H);
-    let card = Rect::from_xywh(
-        (size.width - width) / 2.0,
-        (size.height - height) / 2.0,
-        width,
-        height,
-    );
-    let close = Rect::from_xywh(card.right() - 38.0, card.y() + 12.0, 26.0, 26.0);
+    let card = centered_modal(size, width, height);
+    let pad = 22.0;
+    let close = Rect::from_xywh(card.right() - pad - 28.0, card.y() + 22.0, 28.0, 28.0);
     let list = Rect::from_xywh(
-        card.x() + PAD,
-        card.y() + 54.0,
+        card.x() + pad,
+        card.y() + 76.0,
         LIST_W,
-        (card.height() - 54.0 - BOTTOM_H - PAD).max(40.0),
+        (card.height() - 76.0 - BOTTOM_H - pad).max(40.0),
     );
     let detail = Rect::from_xywh(
-        list.right() + PAD,
+        list.right() + 16.0,
         list.y(),
-        (card.right() - PAD - (list.right() + PAD)).max(40.0),
+        (card.right() - pad - (list.right() + 16.0)).max(40.0),
         list.height(),
-    );
-    let status = Rect::from_xywh(
-        card.x() + PAD,
-        card.bottom() - BOTTOM_H + 4.0,
-        card.width() - 2.0 * PAD,
-        18.0,
     );
     let install_w = 132.0;
     let url = Rect::from_xywh(
-        card.x() + PAD,
-        card.bottom() - 46.0,
-        (card.width() - 2.0 * PAD - install_w - 8.0).max(80.0),
+        card.x() + pad,
+        card.bottom() - pad - 32.0,
+        (card.width() - 2.0 * pad - install_w - 8.0).max(80.0),
         32.0,
     );
     let install = Rect::from_xywh(url.right() + 8.0, url.y(), install_w, 32.0);
+    let status = Rect::from_xywh(
+        card.x() + pad,
+        url.y() - 24.0,
+        card.width() - 2.0 * pad,
+        18.0,
+    );
 
     let count = app.plugins.plugins.len();
     let total = count as f64 * (ROW_H + ROW_GAP);
@@ -180,7 +175,7 @@ fn manager_layout(app: &App, size: Size, _theme: &Theme, _text: &dyn TextLayout)
             commands.push(Rect::from_xywh(detail.x(), y, detail.width(), 34.0));
         }
     }
-    let settings = Rect::from_xywh(detail.x(), detail.bottom() - 32.0, 116.0, 30.0);
+    let settings = Rect::from_xywh(detail.x(), detail.bottom() - 34.0, 116.0, 30.0);
     let remove = Rect::from_xywh(settings.right() + 8.0, settings.y(), 108.0, 30.0);
     let update = Rect::from_xywh(detail.x(), settings.y() - 38.0, 140.0, 30.0);
 
@@ -212,32 +207,28 @@ fn form_layout(app: &App, size: Size, _theme: &Theme) -> Option<FormLayout> {
     let form = app.plugin_ui.form.as_ref()?;
     let plugin = app.plugins.plugins.get(form.plugin)?;
     let width = (size.width - 120.0).clamp(420.0, 560.0);
-    let height = (140.0 + plugin.settings.len() as f64 * 56.0 + 60.0)
+    let height = (200.0 + plugin.settings.len() as f64 * 56.0)
         .min(size.height - 80.0)
-        .max(220.0);
-    let card = Rect::from_xywh(
-        (size.width - width) / 2.0,
-        (size.height - height) / 2.0,
-        width,
-        height,
-    );
-    let close = Rect::from_xywh(card.right() - 38.0, card.y() + 12.0, 26.0, 26.0);
+        .max(260.0);
+    let card = centered_modal(size, width, height);
+    let pad = 22.0;
+    let close = Rect::from_xywh(card.right() - pad - 28.0, card.y() + 22.0, 28.0, 28.0);
     let mut rows = Vec::with_capacity(plugin.settings.len());
-    let mut y = card.y() + 64.0;
+    let mut y = card.y() + 78.0;
     for _ in &plugin.settings {
-        let label = Rect::from_xywh(card.x() + 18.0, y, 150.0, 34.0);
+        let label = Rect::from_xywh(card.x() + pad, y, 150.0, 34.0);
         let control = Rect::from_xywh(
-            card.x() + 180.0,
+            card.x() + pad + 162.0,
             y,
-            (card.width() - 18.0 - 180.0).max(80.0),
+            (card.width() - 2.0 * pad - 162.0).max(80.0),
             34.0,
         );
         rows.push((label, control));
         y += 56.0;
     }
     let save = Rect::from_xywh(
-        card.right() - 18.0 - 108.0,
-        card.bottom() - 46.0,
+        card.right() - pad - 108.0,
+        card.bottom() - pad - 32.0,
         108.0,
         32.0,
     );
@@ -253,6 +244,7 @@ fn form_layout(app: &App, size: Size, _theme: &Theme) -> Option<FormLayout> {
 
 struct PromptLayout {
     card: Rect,
+    close: Rect,
     entry: Rect,
     run: Rect,
     cancel: Rect,
@@ -261,23 +253,25 @@ struct PromptLayout {
 fn prompt_layout(app: &App, size: Size, _theme: &Theme) -> Option<PromptLayout> {
     app.plugin_ui.prompt.as_ref()?;
     let width = (size.width - 140.0).clamp(420.0, 560.0);
-    let height = 210.0;
-    let card = Rect::from_xywh(
-        (size.width - width) / 2.0,
-        (size.height - height) / 2.0,
-        width,
-        height,
+    let card = centered_modal(size, width, 214.0);
+    let pad = 22.0;
+    let close = Rect::from_xywh(card.right() - pad - 28.0, card.y() + 22.0, 28.0, 28.0);
+    let entry = Rect::from_xywh(
+        card.x() + pad,
+        card.y() + 92.0,
+        card.width() - 2.0 * pad,
+        36.0,
     );
-    let entry = Rect::from_xywh(card.x() + 18.0, card.y() + 78.0, card.width() - 36.0, 34.0);
     let run = Rect::from_xywh(
-        card.right() - 18.0 - 108.0,
-        card.bottom() - 46.0,
+        card.right() - pad - 108.0,
+        card.bottom() - pad - 32.0,
         108.0,
         32.0,
     );
     let cancel = Rect::from_xywh(run.x() - 8.0 - 96.0, run.y(), 96.0, 32.0);
     Some(PromptLayout {
         card,
+        close,
         entry,
         run,
         cancel,
@@ -304,30 +298,34 @@ fn paint_manager(app: &App, ctx: &mut PaintCtx, size: Size) {
     let pointer = app.plugin_ui.pointer;
     let hovered = |rect: Rect| pointer.is_some_and(|p| rect.contains(p));
 
-    ctx.scene
-        .fill_rect(Rect::from_size(size), Color::rgba(0.0, 0.0, 0.0, 0.45));
-    ctx.scene
-        .fill_rounded_rect(lay.card, theme.radius.large, colors.card_bg);
-    ctx.scene
-        .stroke_rounded_rect(lay.card, theme.radius.large, 1.0, colors.border);
-    ctx.label_left(
-        lay.card.x() + PAD,
-        lay.card.y() + 27.0,
+    paint_modal_card(ctx, size, lay.card.width(), lay.card.height());
+    let tile = Rect::from_xywh(lay.card.x() + 22.0, lay.card.y() + 20.0, 36.0, 36.0);
+    IconTile::new(IconName::Grid).accent().paint(ctx, tile);
+    ctx.label_left_fit(
+        tile.right() + 12.0,
+        tile.center().y,
         &app.tr("Plugins"),
         theme.typography.heading.size,
         weight::BOLD,
         colors.text,
+        (lay.close.x() - 10.0 - (tile.right() + 12.0)).max(0.0),
     );
-    if hovered(lay.close) {
-        ctx.scene
-            .fill_rounded_rect(lay.close, theme.radius.small, hover_fill(&theme));
-    }
-    paint_icon(
-        ctx,
-        IconName::Close,
-        lay.close.deflate(Insets::splat(5.0)),
-        colors.dim_text,
+    paint_close_button(ctx, lay.close, hovered(lay.close));
+
+    let list_surface = Rect::from_xywh(
+        lay.list.x() - 6.0,
+        lay.list.y() - 6.0,
+        lay.list.width() + 12.0,
+        lay.list.height() + 12.0,
     );
+    paint_inner_surface(ctx, list_surface, theme.radius.medium);
+    let detail_surface = Rect::from_xywh(
+        lay.detail.x() - 8.0,
+        lay.detail.y() - 6.0,
+        lay.detail.width() + 14.0,
+        lay.detail.height() + 12.0,
+    );
+    paint_inner_surface(ctx, detail_surface, theme.radius.medium);
 
     // Lista wtyczek.
     ctx.scene.push_clip(lay.list);
@@ -347,7 +345,13 @@ fn paint_manager(app: &App, ctx: &mut PaintCtx, size: Size) {
         }
         if index == app.plugin_ui.selected {
             ctx.scene
-                .fill_rounded_rect(*row, theme.radius.small, colors.accent.scale_alpha(0.18));
+                .fill_rounded_rect(*row, theme.radius.small, colors.accent.scale_alpha(0.16));
+            ctx.scene.stroke_rounded_rect(
+                *row,
+                theme.radius.small,
+                1.0,
+                colors.accent.scale_alpha(0.45),
+            );
         } else if hovered(*row) {
             ctx.scene
                 .fill_rounded_rect(*row, theme.radius.small, hover_fill(&theme));
@@ -504,35 +508,23 @@ fn paint_form(app: &App, ctx: &mut PaintCtx, size: Size) {
         return;
     };
     let pointer = app.plugin_ui.pointer;
-    ctx.scene
-        .fill_rect(Rect::from_size(size), Color::rgba(0.0, 0.0, 0.0, 0.45));
-    ctx.scene
-        .fill_rounded_rect(lay.card, theme.radius.large, colors.card_bg);
-    ctx.scene
-        .stroke_rounded_rect(lay.card, theme.radius.large, 1.0, colors.border);
+    paint_modal_card(ctx, size, lay.card.width(), lay.card.height());
+    let tile = Rect::from_xywh(lay.card.x() + 22.0, lay.card.y() + 20.0, 36.0, 36.0);
+    IconTile::new(IconName::Sliders).accent().paint(ctx, tile);
     let title = format!("{} — {}", app.tr("Plugin settings"), plugin.name);
-    ctx.label_left(
-        lay.card.x() + 18.0,
-        lay.card.y() + 26.0,
-        &elide(
-            ctx,
-            &title,
-            lay.card.width() - 64.0,
-            theme.typography.heading.size,
-        ),
+    ctx.label_left_fit(
+        tile.right() + 12.0,
+        tile.center().y,
+        &title,
         theme.typography.heading.size,
         weight::BOLD,
         colors.text,
+        (lay.close.x() - 10.0 - (tile.right() + 12.0)).max(0.0),
     );
-    if pointer.is_some_and(|p| lay.close.contains(p)) {
-        ctx.scene
-            .fill_rounded_rect(lay.close, theme.radius.small, hover_fill(&theme));
-    }
-    paint_icon(
+    paint_close_button(
         ctx,
-        IconName::Close,
-        lay.close.deflate(Insets::splat(5.0)),
-        colors.dim_text,
+        lay.close,
+        pointer.is_some_and(|p| lay.close.contains(p)),
     );
 
     for (index, (setting, (label, control))) in plugin.settings.iter().zip(&lay.rows).enumerate() {
@@ -580,12 +572,12 @@ fn paint_form(app: &App, ctx: &mut PaintCtx, size: Size) {
 
     if let Some(error) = &form.error {
         ctx.label_left(
-            lay.card.x() + 18.0,
-            lay.card.bottom() - 70.0,
+            lay.card.x() + 22.0,
+            lay.save.y() - 20.0,
             &elide(
                 ctx,
                 error,
-                lay.card.width() - 36.0,
+                lay.card.width() - 44.0,
                 theme.typography.caption.size,
             ),
             theme.typography.caption.size,
@@ -695,10 +687,7 @@ fn paint_picker(app: &App, ctx: &mut PaintCtx, size: Size) {
     let Some(lay) = picker_layout(form, size, &theme, ctx.text) else {
         return;
     };
-    ctx.scene
-        .fill_rounded_rect(lay.panel, theme.radius.medium, colors.card_bg);
-    ctx.scene
-        .stroke_rounded_rect(lay.panel, theme.radius.medium, 1.0, colors.border);
+    libluna_widgets::paint_glass_card(ctx, lay.panel, theme.radius.medium);
     let mut query = picker.query.clone();
     query.set_focused(true);
     query.paint(ctx, lay.search);
@@ -785,28 +774,26 @@ fn paint_prompt(app: &App, ctx: &mut PaintCtx, size: Size) {
         return;
     };
     let pointer = app.plugin_ui.pointer;
-    ctx.scene
-        .fill_rect(Rect::from_size(size), Color::rgba(0.0, 0.0, 0.0, 0.45));
-    ctx.scene
-        .fill_rounded_rect(lay.card, theme.radius.large, colors.card_bg);
-    ctx.scene
-        .stroke_rounded_rect(lay.card, theme.radius.large, 1.0, colors.border);
-    ctx.label_left(
-        lay.card.x() + 18.0,
-        lay.card.y() + 28.0,
-        &elide(
-            ctx,
-            &command.title,
-            lay.card.width() - 36.0,
-            theme.typography.heading.size,
-        ),
+    paint_modal_card(ctx, size, lay.card.width(), lay.card.height());
+    let tile = Rect::from_xywh(lay.card.x() + 22.0, lay.card.y() + 20.0, 36.0, 36.0);
+    IconTile::new(IconName::Edit).accent().paint(ctx, tile);
+    ctx.label_left_fit(
+        tile.right() + 12.0,
+        tile.center().y,
+        &command.title,
         theme.typography.heading.size,
         weight::BOLD,
         colors.text,
+        (lay.close.x() - 10.0 - (tile.right() + 12.0)).max(0.0),
+    );
+    paint_close_button(
+        ctx,
+        lay.close,
+        pointer.is_some_and(|p| lay.close.contains(p)),
     );
     ctx.label_left(
-        lay.card.x() + 18.0,
-        lay.card.y() + 56.0,
+        lay.card.x() + 22.0,
+        lay.card.y() + 68.0,
         &app.tr("Prompt or instruction for the plugin"),
         theme.typography.caption.size,
         weight::NORMAL,
@@ -1397,7 +1384,7 @@ fn handle_prompt(app: &mut App, event: &Event, size: Size, theme: &Theme, _text:
             let p = button.position;
             if lay.run.contains(p) {
                 submit_prompt(app);
-            } else if lay.cancel.contains(p) || !lay.card.contains(p) {
+            } else if lay.cancel.contains(p) || lay.close.contains(p) || !lay.card.contains(p) {
                 app.plugin_ui.prompt = None;
             } else if lay.entry.contains(p) {
                 // Pole jest zawsze aktywne — klik tylko ustawia kursor na końcu.

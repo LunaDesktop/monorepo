@@ -8,8 +8,9 @@ use libluna_core::{
 use libluna_i18n::LunaI18n;
 use libluna_render::{Scene, TextLayout};
 use libluna_widgets::{
-    clipboard_command, hover_fill, paint_icon, paint_icon_themed, sidebar_icon, Button,
-    ButtonVariant, ControlsSide, HeaderBar, IconName, PaintCtx, PreferencesDialog, Switch,
+    centered_modal, clipboard_command, hover_fill, paint_close_button, paint_glass_card,
+    paint_icon, paint_icon_themed, paint_inner_surface, paint_modal_card, sidebar_icon, Button,
+    ButtonVariant, ControlsSide, HeaderBar, IconButton, IconName, IconTile, PaintCtx, Switch,
     TextClipboardCommand, ViewSwitcher, WindowControl,
 };
 
@@ -23,9 +24,11 @@ const STATUS_H: f64 = 26.0;
 const FIND_H: f64 = 40.0;
 const SCROLL_STEP: f64 = 64.0;
 const WORKSPACE_W: f64 = 236.0;
-const WORKSPACE_ROW_H: f64 = 26.0;
+const WORKSPACE_ROW_H: f64 = 28.0;
 const PREVIEW_H: f64 = 168.0;
 const BROWSER_ROW_H: f64 = 28.0;
+const CONTENT_MARGIN: f64 = 10.0;
+const PANEL_GAP: f64 = 10.0;
 
 /// Geometria okna.
 #[derive(Debug, Clone, Copy)]
@@ -70,7 +73,6 @@ pub fn layout(
     _chat_button: bool,
 ) -> Layout {
     let header = Rect::from_xywh(0.0, 0.0, size.width, theme.metrics.headerbar.height);
-    let pad = theme.spacing.md.min((size.width * 0.04).max(8.0));
     let status = Rect::from_xywh(0.0, size.height - STATUS_H, size.width, STATUS_H);
     let rail = crate::rail::rect(size, header.bottom(), status.y());
     let header_content = HeaderBar::new()
@@ -99,11 +101,14 @@ pub fn layout(
         theme.metrics.tabs.height,
     );
 
+    let content_top = header.bottom() + CONTENT_MARGIN;
+    let content_bottom = (status.y() - CONTENT_MARGIN).max(content_top);
     let workspace_w = if workspace_visible {
         WORKSPACE_W.min((size.width * 0.30).max(170.0))
     } else {
         0.0
     };
+    // Panel projektu jest pełnowysokościowym menu bocznym (jak w Plikach).
     let workspace = Rect::from_xywh(
         0.0,
         header.bottom(),
@@ -111,113 +116,124 @@ pub fn layout(
         (status.y() - header.bottom()).max(0.0),
     );
     let workspace_root = Rect::from_xywh(
-        workspace.x() + pad,
-        workspace.y() + 8.0,
-        (workspace.width() - 2.0 * pad - HEADER_BTN - 6.0).max(0.0),
+        workspace.x() + 10.0,
+        workspace.y() + 10.0,
+        (workspace.width() - 20.0 - HEADER_BTN - 6.0).max(0.0),
         26.0,
     );
     let folder_button = Rect::from_xywh(
-        workspace.right() - pad - HEADER_BTN,
-        workspace.y() + 8.0,
+        workspace.right() - 10.0 - HEADER_BTN,
+        workspace.y() + 10.0,
         HEADER_BTN,
         26.0,
     );
     let workspace_preview = Rect::from_xywh(
-        workspace.x(),
-        (workspace.bottom() - PREVIEW_H).max(workspace.y() + 42.0),
-        workspace.width(),
+        workspace.x() + 8.0,
+        (workspace.bottom() - PREVIEW_H - 8.0).max(workspace.y() + 46.0),
+        (workspace.width() - 16.0).max(0.0),
         PREVIEW_H,
     );
     let workspace_tree = Rect::from_xywh(
-        workspace.x(),
-        workspace_root.bottom() + 6.0,
-        workspace.width(),
-        (workspace_preview.y() - 6.0 - (workspace_root.bottom() + 6.0)).max(0.0),
+        workspace.x() + 6.0,
+        workspace_root.bottom() + 8.0,
+        (workspace.width() - 12.0).max(0.0),
+        (workspace_preview.y() - 8.0 - (workspace_root.bottom() + 8.0)).max(0.0),
     );
 
-    // Edytor wypełnia całą przestrzeń między panelem bocznym, czatem i szyną —
-    // bez marginesów i ramki, jak w edytorach kodu.
-    let editor_left = if workspace_visible {
-        workspace.right()
-    } else {
-        0.0
-    };
+    // Karty treści: panel projektu, edytor i czat mają wspólne marginesy okna.
     let chat_w = if chat_visible {
         crate::chat::panel_width(size)
     } else {
         0.0
     };
-    let content_right = size.width - rail.width() - if chat_visible { chat_w } else { 0.0 };
+    let chat_x = size.width - rail.width() - chat_w - CONTENT_MARGIN;
+    let content_right = if chat_visible {
+        chat_x - PANEL_GAP
+    } else {
+        size.width - rail.width() - CONTENT_MARGIN
+    };
+    let editor_left = if workspace_visible {
+        workspace.right() + PANEL_GAP
+    } else {
+        CONTENT_MARGIN
+    };
+    let editor_full = Rect::from_xywh(
+        editor_left,
+        content_top,
+        (content_right - editor_left).max(0.0),
+        (content_bottom - content_top).max(0.0),
+    );
     let find_bar = Rect::from_xywh(
-        editor_left + pad,
-        header.bottom() + 4.0,
-        (content_right - editor_left - 2.0 * pad).max(0.0),
+        editor_full.x(),
+        editor_full.y(),
+        editor_full.width(),
         if find_open { FIND_H } else { 0.0 },
     );
     let find_entry = Rect::from_xywh(
-        find_bar.x(),
+        find_bar.x() + 12.0,
         find_bar.y() + 4.0,
-        (find_bar.width() - 34.0 - 90.0).max(40.0),
+        (find_bar.width() - 24.0 - 34.0 - 90.0).max(40.0),
         (FIND_H - 8.0).max(20.0),
     );
     let find_close = Rect::from_xywh(
-        find_bar.right() - 28.0,
+        find_bar.right() - 10.0 - 28.0,
         find_bar.center().y - 14.0,
         28.0,
         28.0,
     );
 
     let editor_top = if find_open {
-        find_bar.bottom() + 4.0
+        find_bar.bottom() + 8.0
     } else {
-        header.bottom()
+        editor_full.y()
     };
     let editor = Rect::from_xywh(
-        editor_left,
+        editor_full.x(),
         editor_top,
-        (content_right - editor_left).max(0.0),
-        (status.y() - editor_top).max(0.0),
+        editor_full.width(),
+        (editor_full.bottom() - editor_top).max(0.0),
     );
 
     let chat = Rect::from_xywh(
-        size.width - rail.width() - chat_w,
-        header.bottom(),
+        chat_x,
+        content_top,
         chat_w,
-        (status.y() - header.bottom()).max(0.0),
+        (content_bottom - content_top).max(0.0),
     );
+    let chat_card = chat.deflate(Insets::splat(10.0));
     let chat_pad = crate::chat::padding();
-    let chat_close = Rect::from_xywh(chat.right() - chat_pad - 26.0, chat.y() + 6.0, 26.0, 26.0);
-    let chat_gear = Rect::from_xywh(chat_close.x() - 4.0 - 26.0, chat.y() + 6.0, 26.0, 26.0);
-    let chat_clear = Rect::from_xywh(chat_gear.x() - 6.0 - 58.0, chat.y() + 6.0, 58.0, 26.0);
+    let chat_close = Rect::from_xywh(chat_card.right() - 26.0, chat_card.y(), 26.0, 26.0);
+    let chat_gear = Rect::from_xywh(chat_close.x() - 4.0 - 26.0, chat_card.y(), 26.0, 26.0);
+    let chat_clear = Rect::from_xywh(chat_gear.x() - 6.0 - 58.0, chat_card.y(), 58.0, 26.0);
     let chat_header = Rect::from_xywh(
-        chat.x() + chat_pad,
-        chat.y() + 6.0,
-        (chat_clear.x() - 6.0 - (chat.x() + chat_pad)).max(0.0),
+        chat_card.x() + chat_pad,
+        chat_card.y(),
+        (chat_clear.x() - 6.0 - (chat_card.x() + chat_pad)).max(0.0),
         26.0,
     );
     let chat_model = Rect::from_xywh(
-        chat.x() + chat_pad,
-        chat.y() + 38.0,
-        (chat.width() - 2.0 * chat_pad).max(0.0),
+        chat_card.x() + chat_pad,
+        chat_card.y() + 32.0,
+        (chat_card.width() - 2.0 * chat_pad).max(0.0),
         26.0,
     );
     let input_h = crate::chat::input_height();
     let chat_send = Rect::from_xywh(
-        chat.right() - chat_pad - 74.0,
-        chat.bottom() - chat_pad - input_h,
+        chat_card.right() - chat_pad - 74.0,
+        chat_card.bottom() - chat_pad - input_h,
         74.0,
         input_h,
     );
     let chat_input = Rect::from_xywh(
-        chat.x() + chat_pad,
+        chat_card.x() + chat_pad,
         chat_send.y(),
-        (chat_send.x() - 8.0 - (chat.x() + chat_pad)).max(0.0),
+        (chat_send.x() - 8.0 - (chat_card.x() + chat_pad)).max(0.0),
         input_h,
     );
     let chat_messages = Rect::from_xywh(
-        chat.x(),
+        chat_card.x(),
         chat_model.bottom() + 6.0,
-        chat.width(),
+        chat_card.width(),
         (chat_input.y() - 26.0 - (chat_model.bottom() + 6.0)).max(0.0),
     );
 
@@ -316,10 +332,13 @@ pub fn paint(app: &mut App, scene: &mut Scene, size: Size, theme: &Theme, text: 
     if app.find.is_some() {
         paint_find_bar(app, &mut ctx, &lay);
     }
-    // Tło pod treścią: `CodeView` rysuje zaokrąglony prostokąt, a przy pełnym
-    // wypełnieniu rogi mają ten sam kolor co wnętrze (bez prześwitu okna).
-    ctx.scene.fill_rect(lay.editor, colors.view_bg);
+    // Edytor jako zaokrąglona karta na wspólnym tle okna.
+    paint_glass_card(&mut ctx, lay.editor, theme.radius.large);
+    ctx.scene.push_clip_rounded(lay.editor, theme.radius.large);
     app.view_mut().paint(&mut ctx, lay.editor);
+    ctx.scene.pop_clip();
+    ctx.scene
+        .stroke_rounded_rect(lay.editor, theme.radius.large, 1.0, colors.border);
     paint_status(app, &mut ctx, &lay);
     crate::chat::paint(app, &mut ctx, &lay);
     crate::rail::paint(app, &mut ctx, lay.rail, size);
@@ -392,7 +411,13 @@ fn paint_header_button(ctx: &mut PaintCtx, rect: Rect, hover: bool, active: bool
 fn paint_workspace(app: &App, ctx: &mut PaintCtx, lay: &Layout) {
     let theme = *ctx.theme;
     let colors = theme.colors;
-    ctx.scene.fill_rect(lay.workspace, colors.sidebar_bg);
+    let glass = theme.glass > 0.01;
+    let fill = if glass {
+        colors.sidebar_bg
+    } else {
+        colors.sidebar_bg.lerp(colors.window_bg, 0.28)
+    };
+    ctx.scene.fill_rect(lay.workspace, fill);
     ctx.scene.fill_rect(
         Rect::from_xywh(
             lay.workspace.right() - 1.0,
@@ -400,31 +425,42 @@ fn paint_workspace(app: &App, ctx: &mut PaintCtx, lay: &Layout) {
             1.0,
             lay.workspace.height(),
         ),
-        colors.border,
+        colors.border.scale_alpha(0.8),
     );
+    if glass {
+        ctx.scene.fill_rect(
+            Rect::from_xywh(
+                lay.workspace.right() - 2.0,
+                lay.workspace.y(),
+                1.0,
+                lay.workspace.height(),
+            ),
+            Color::WHITE.with_alpha(0.05 * theme.glass),
+        );
+    }
 
+    let tile = Rect::from_xywh(lay.workspace_root.x(), lay.workspace_root.y(), 26.0, 26.0);
+    IconTile::new(IconName::Folder).accent().paint(ctx, tile);
     let root = elide(
         ctx,
         &app.workspace.root_name(),
-        lay.workspace_root.width() - 12.0,
+        (lay.workspace_root.width() - 34.0).max(0.0),
         theme.typography.body.size,
     );
     ctx.label_left(
-        lay.workspace_root.x(),
+        tile.right() + 8.0,
         lay.workspace_root.center().y,
         &root,
         theme.typography.body.size,
         weight::MEDIUM,
         colors.text,
     );
-    paint_header_button(ctx, lay.workspace_folder, false, false);
-    paint_icon_themed(
-        ctx,
-        IconName::Files,
-        lay.workspace_folder.deflate(Insets::splat(7.0)),
-        colors.dim_text,
-        IconTheme::Monochrome,
-    );
+    let folder_hover = app
+        .pointer
+        .is_some_and(|p| lay.workspace_folder.contains(p));
+    let mut folder = IconButton::new(IconName::Files);
+    folder.set_hovered(folder_hover);
+    folder.paint(ctx, lay.workspace_folder);
 
     let row_h = WORKSPACE_ROW_H;
     ctx.scene.push_clip(lay.workspace_tree);
@@ -435,15 +471,21 @@ fn paint_workspace(app: &App, ctx: &mut PaintCtx, lay: &Layout) {
             continue;
         }
         let rect = row_rect(lay, offset, index);
-        if app.hover_workspace_row == Some(index) {
+        let pill = Rect::from_xywh(
+            rect.x() + 2.0,
+            rect.y() + 1.0,
+            (rect.width() - 4.0).max(0.0),
+            (rect.height() - 2.0).max(0.0),
+        );
+        let selected = app.workspace.selected.as_ref() == Some(&row.path);
+        if selected {
             ctx.scene
-                .fill_rounded_rect(rect, theme.radius.small, colors.shade);
-        }
-        if app.workspace.selected.as_ref() == Some(&row.path) {
+                .fill_rounded_rect(pill, theme.radius.medium, colors.accent);
+        } else if app.hover_workspace_row == Some(index) {
             ctx.scene
-                .fill_rounded_rect(rect, theme.radius.small, colors.accent.scale_alpha(0.16));
+                .fill_rounded_rect(pill, theme.radius.medium, hover_fill(&theme));
         }
-        let x = rect.x() + 6.0 + row.depth as f64 * 12.0;
+        let x = rect.x() + 10.0 + row.depth as f64 * 12.0;
         let icon = if row.is_dir {
             IconName::Files
         } else {
@@ -452,9 +494,11 @@ fn paint_workspace(app: &App, ctx: &mut PaintCtx, lay: &Layout) {
         paint_icon_themed(
             ctx,
             icon,
-            Rect::from_xywh(x, y + 5.0, 16.0, 16.0),
-            if row.is_dir {
-                colors.accent
+            Rect::from_xywh(x, y + 6.0, 16.0, 16.0),
+            if selected {
+                colors.accent_fg
+            } else if row.is_dir {
+                colors.text
             } else {
                 colors.dim_text
             },
@@ -464,22 +508,22 @@ fn paint_workspace(app: &App, ctx: &mut PaintCtx, lay: &Layout) {
             ctx,
             &row.name,
             (rect.right() - x - 26.0).max(20.0),
-            theme.typography.caption.size,
+            theme.typography.body.size,
         );
         ctx.label_left(
             x + 22.0,
             y + row_h / 2.0,
             &name,
-            theme.typography.caption.size,
-            if row.is_dir {
+            theme.typography.body.size,
+            if selected || row.is_dir {
                 weight::MEDIUM
             } else {
                 weight::NORMAL
             },
-            if row.is_dir {
-                colors.text
+            if selected {
+                colors.accent_fg
             } else {
-                colors.dim_text
+                colors.text
             },
         );
     }
@@ -503,16 +547,15 @@ pub fn workspace_row_anchor(app: &App, lay: &Layout, index: usize) -> Option<Rec
     (index < app.workspace.rows.len()).then(|| row_rect(lay, app.workspace.scroll, index))
 }
 
+fn preview_open_rect(card: Rect) -> Rect {
+    Rect::from_xywh(card.right() - 96.0, card.bottom() - 40.0, 84.0, 28.0)
+}
+
 fn paint_preview(app: &App, ctx: &mut PaintCtx, lay: &Layout) {
     let theme = *ctx.theme;
     let colors = theme.colors;
     let card = lay.workspace_preview;
-    // Podgląd jest częścią panelu bocznego: bez własnego tła i ramki, tylko
-    // delikatny separator — żadnej „wysepki” na tle sidebaru.
-    ctx.scene.fill_rect(
-        Rect::from_xywh(card.x(), card.y(), card.width(), 1.0),
-        colors.border,
-    );
+    paint_inner_surface(ctx, card, theme.radius.medium);
     let Some(preview) = &app.workspace.preview else {
         ctx.label_center(
             card.center().x,
@@ -524,12 +567,12 @@ fn paint_preview(app: &App, ctx: &mut PaintCtx, lay: &Layout) {
         );
         return;
     };
-    let x = card.x() + 10.0;
-    let mut y = card.y() + 16.0;
+    let x = card.x() + 12.0;
+    let mut y = card.y() + 20.0;
     let name = elide(
         ctx,
         &preview.name,
-        card.width() - 20.0,
+        (card.width() - 24.0).max(0.0),
         theme.typography.body.size,
     );
     ctx.label_left(
@@ -569,7 +612,7 @@ fn paint_preview(app: &App, ctx: &mut PaintCtx, lay: &Layout) {
             let line = elide(
                 ctx,
                 line,
-                card.width() - 20.0,
+                (card.width() - 24.0).max(0.0),
                 theme.typography.caption.size,
             );
             ctx.label_left(
@@ -587,7 +630,7 @@ fn paint_preview(app: &App, ctx: &mut PaintCtx, lay: &Layout) {
         }
     }
     if !preview.is_dir {
-        let button = Rect::from_xywh(card.right() - 86.0, card.bottom() - 34.0, 76.0, 26.0);
+        let button = preview_open_rect(card);
         let mut action = Button::new(app.tr("Open"));
         action.set_hovered(app.hover_workspace_open);
         action.paint(ctx, button);
@@ -597,8 +640,7 @@ fn paint_preview(app: &App, ctx: &mut PaintCtx, lay: &Layout) {
 fn paint_find_bar(app: &App, ctx: &mut PaintCtx, lay: &Layout) {
     let theme = *ctx.theme;
     let colors = theme.colors;
-    // Samo pole wyszukiwania jest kontrolką (zaokrągloną) — pasek nie ma
-    // własnego tła, więc nie tworzy dodatkowej wysepki nad edytorem.
+    paint_glass_card(ctx, lay.find_bar, theme.radius.medium);
     if let Some(find) = &app.find {
         find.entry.paint(ctx, lay.find_entry);
         let count = if find.matches.is_empty() {
@@ -621,13 +663,10 @@ fn paint_find_bar(app: &App, ctx: &mut PaintCtx, lay: &Layout) {
             );
         }
     }
-    paint_header_button(ctx, lay.find_close, false, false);
-    paint_icon(
-        ctx,
-        IconName::Close,
-        lay.find_close.deflate(Insets::splat(8.0)),
-        colors.dim_text,
-    );
+    let close_hover = app.pointer.is_some_and(|p| lay.find_close.contains(p));
+    let mut close = IconButton::new(IconName::Close);
+    close.set_hovered(close_hover);
+    close.paint(ctx, lay.find_close);
 }
 
 fn paint_status(app: &App, ctx: &mut PaintCtx, lay: &Layout) {
@@ -732,33 +771,28 @@ struct BrowserLayout {
 
 fn browser_layout(size: Size) -> BrowserLayout {
     let width = (size.width - 80.0).clamp(520.0, 840.0);
-    let height = (size.height - 70.0).clamp(360.0, 560.0);
-    let card = Rect::from_xywh(
-        (size.width - width) / 2.0,
-        (size.height - height) / 2.0,
-        width,
-        height,
-    );
-    let pad = 14.0;
-    let close = Rect::from_xywh(card.right() - 34.0, card.y() + 10.0, 24.0, 24.0);
-    let up = Rect::from_xywh(card.x() + pad, card.y() + 44.0, 34.0, 26.0);
+    let height = (size.height - 70.0).clamp(360.0, 580.0);
+    let card = centered_modal(size, width, height);
+    let pad = 20.0;
+    let close = Rect::from_xywh(card.right() - pad - 28.0, card.y() + 20.0, 28.0, 28.0);
+    let up = Rect::from_xywh(card.x() + pad, card.y() + 70.0, 32.0, 32.0);
     let path = Rect::from_xywh(
         up.right() + 8.0,
-        card.y() + 46.0,
+        up.y(),
         (card.right() - pad - (up.right() + 8.0)).max(40.0),
-        20.0,
+        32.0,
     );
-    let filename_h = 34.0;
+    let filename_h = 36.0;
     let action_w = 136.0;
     let filename = Rect::from_xywh(
         card.x() + pad,
-        card.bottom() - 14.0 - filename_h,
+        card.bottom() - pad - filename_h,
         (card.width() - 2.0 * pad - action_w - 104.0).max(100.0),
         filename_h,
     );
     let error = Rect::from_xywh(
         filename.x(),
-        filename.y() - 18.0,
+        filename.y() - 20.0,
         card.width() - 2.0 * pad,
         16.0,
     );
@@ -768,19 +802,23 @@ fn browser_layout(size: Size) -> BrowserLayout {
         action_w,
         filename_h,
     );
-    let cancel = Rect::from_xywh(action.x() - 8.0 - 96.0, action.y(), 96.0, filename_h);
-    let places = Rect::from_xywh(
+    let cancel = Rect::from_xywh(action.x() - 8.0 - 100.0, action.y(), 100.0, filename_h);
+    let top = up.bottom() + 12.0;
+    let bottom = (error.y() - 10.0).max(top);
+    let places_surface = Rect::from_xywh(
         card.x() + pad,
-        up.bottom() + 10.0,
+        top,
         (card.width() * 0.24).clamp(120.0, 170.0),
-        (filename.y() - 26.0 - (up.bottom() + 10.0)).max(0.0),
+        (bottom - top).max(0.0),
     );
-    let list = Rect::from_xywh(
-        places.right() + 10.0,
-        places.y(),
-        (card.right() - pad - (places.right() + 10.0)).max(0.0),
-        places.height(),
+    let places = places_surface.deflate(Insets::splat(8.0));
+    let list_surface = Rect::from_xywh(
+        places_surface.right() + 10.0,
+        top,
+        (card.right() - pad - (places_surface.right() + 10.0)).max(0.0),
+        places_surface.height(),
     );
+    let list = list_surface.deflate(Insets::splat(8.0));
     BrowserLayout {
         card,
         close,
@@ -804,43 +842,33 @@ fn paint_browser(app: &App, ctx: &mut PaintCtx, size: Size) {
     let lay = browser_layout(size);
     let pointer = app.pointer;
     let hovered = |rect: Rect| pointer.is_some_and(|p| rect.contains(p));
-    ctx.scene
-        .fill_rect(Rect::from_size(size), Color::rgba(0.0, 0.0, 0.0, 0.45));
-    ctx.scene
-        .fill_rounded_rect(lay.card, theme.radius.large, colors.card_bg);
-    ctx.scene
-        .stroke_rounded_rect(lay.card, theme.radius.large, 1.0, colors.border);
-    ctx.label_left(
-        lay.card.x() + 18.0,
-        lay.card.y() + 24.0,
+    paint_modal_card(ctx, size, lay.card.width(), lay.card.height());
+
+    let tile = Rect::from_xywh(lay.card.x() + 20.0, lay.card.y() + 18.0, 36.0, 36.0);
+    IconTile::new(IconName::Folder).accent().paint(ctx, tile);
+    ctx.label_left_fit(
+        tile.right() + 12.0,
+        tile.center().y,
         &browser.title(),
         theme.typography.heading.size,
         weight::BOLD,
         colors.text,
+        (lay.close.x() - 10.0 - tile.right() - 12.0).max(0.0),
     );
-    paint_header_button(ctx, lay.close, hovered(lay.close), false);
-    paint_icon(
-        ctx,
-        IconName::Close,
-        lay.close.deflate(Insets::splat(5.0)),
-        colors.dim_text,
-    );
+    paint_close_button(ctx, lay.close, hovered(lay.close));
 
-    paint_header_button(ctx, lay.up, hovered(lay.up), false);
-    paint_icon(
-        ctx,
-        IconName::ChevronLeft,
-        lay.up.deflate(Insets::splat(8.0)),
-        colors.dim_text,
-    );
+    let mut up = IconButton::new(IconName::ChevronLeft);
+    up.set_hovered(hovered(lay.up));
+    up.paint(ctx, lay.up);
+    paint_inner_surface(ctx, lay.path, theme.radius.medium);
     let dir = elide(
         ctx,
         &browser.dir.display().to_string(),
-        lay.path.width(),
+        (lay.path.width() - 20.0).max(0.0),
         theme.typography.caption.size,
     );
     ctx.label_left(
-        lay.path.x(),
+        lay.path.x() + 10.0,
         lay.path.center().y,
         &dir,
         theme.typography.caption.size,
@@ -848,9 +876,20 @@ fn paint_browser(app: &App, ctx: &mut PaintCtx, size: Size) {
         colors.dim_text,
     );
 
-    ctx.scene.fill_rect(lay.list, colors.view_bg);
-    ctx.scene
-        .stroke_rounded_rect(lay.list, theme.radius.small, 1.0, colors.border);
+    let places_surface = Rect::from_xywh(
+        lay.places.x() - 8.0,
+        lay.places.y() - 8.0,
+        lay.places.width() + 16.0,
+        lay.places.height() + 16.0,
+    );
+    paint_inner_surface(ctx, places_surface, theme.radius.medium);
+    let list_surface = Rect::from_xywh(
+        lay.list.x() - 8.0,
+        lay.list.y() - 8.0,
+        lay.list.width() + 16.0,
+        lay.list.height() + 16.0,
+    );
+    paint_inner_surface(ctx, list_surface, theme.radius.medium);
 
     // Miejsca XDG.
     let mut y = lay.places.y();
@@ -858,18 +897,25 @@ fn paint_browser(app: &App, ctx: &mut PaintCtx, size: Size) {
         let rect = Rect::from_xywh(lay.places.x(), y, lay.places.width(), 26.0);
         if browser.dir == path {
             ctx.scene
-                .fill_rounded_rect(rect, theme.radius.small, colors.shade);
+                .fill_rounded_rect(rect, theme.radius.small, colors.accent.scale_alpha(0.16));
+            ctx.scene.stroke_rounded_rect(
+                rect,
+                theme.radius.small,
+                1.0,
+                colors.accent.scale_alpha(0.45),
+            );
         } else if hovered(rect) {
             ctx.scene
                 .fill_rounded_rect(rect, theme.radius.small, hover_fill(&theme));
         }
-        ctx.label_left(
-            rect.x() + 4.0,
+        ctx.label_left_fit(
+            rect.x() + 8.0,
             rect.center().y,
             &name,
             theme.typography.caption.size,
             weight::NORMAL,
             colors.text,
+            (rect.width() - 16.0).max(0.0),
         );
         y += 28.0;
     }
@@ -890,7 +936,13 @@ fn paint_browser(app: &App, ctx: &mut PaintCtx, size: Size) {
         );
         if browser.selected == Some(index) {
             ctx.scene
-                .fill_rounded_rect(rect, theme.radius.small, colors.accent.scale_alpha(0.20));
+                .fill_rounded_rect(rect, theme.radius.small, colors.accent.scale_alpha(0.16));
+            ctx.scene.stroke_rounded_rect(
+                rect,
+                theme.radius.small,
+                1.0,
+                colors.accent.scale_alpha(0.45),
+            );
         } else if hovered(rect) {
             ctx.scene
                 .fill_rounded_rect(rect, theme.radius.small, hover_fill(&theme));
@@ -900,24 +952,25 @@ fn paint_browser(app: &App, ctx: &mut PaintCtx, size: Size) {
         } else {
             file_icon(&entry.name)
         };
-        paint_icon(
+        paint_icon_themed(
             ctx,
             icon,
-            Rect::from_xywh(rect.x() + 6.0, row_y + 6.0, 16.0, 16.0),
+            Rect::from_xywh(rect.x() + 8.0, row_y + 6.0, 16.0, 16.0),
             if entry.is_dir {
                 colors.accent
             } else {
                 colors.dim_text
             },
+            IconTheme::Monochrome,
         );
         let name = elide(
             ctx,
             &entry.name,
-            rect.width() - 34.0,
+            rect.width() - 36.0,
             theme.typography.body.size,
         );
         ctx.label_left(
-            rect.x() + 28.0,
+            rect.x() + 30.0,
             rect.center().y,
             &name,
             theme.typography.body.size,
@@ -948,13 +1001,14 @@ fn paint_browser(app: &App, ctx: &mut PaintCtx, size: Size) {
         );
     }
     if let Some(error) = &browser.error {
-        ctx.label_left(
+        ctx.label_left_fit(
             lay.error.x(),
             lay.error.center().y,
             error,
             theme.typography.caption.size,
             weight::NORMAL,
             colors.warning,
+            lay.error.width(),
         );
     }
     let mut action = Button::new(browser.action_label()).variant(ButtonVariant::Suggested);
@@ -967,8 +1021,15 @@ fn paint_browser(app: &App, ctx: &mut PaintCtx, size: Size) {
 
 // ── Okno nazwy w panelu projektu ────────────────────────────────────────────
 
+const PROMPT_W: f64 = 480.0;
+const PROMPT_H: f64 = 214.0;
+const GOTO_W: f64 = 460.0;
+const GOTO_H: f64 = 214.0;
+
 struct PromptLayout {
     card: Rect,
+    tile: Rect,
+    close: Rect,
     title: Rect,
     hint: Rect,
     entry: Rect,
@@ -984,38 +1045,40 @@ fn prompt_layout(
     label: &str,
     i18n: &LunaI18n,
 ) -> PromptLayout {
-    let width = (size.width - 160.0).clamp(380.0, 540.0);
-    let height = 196.0_f64.min(size.height - 60.0);
-    let card = Rect::from_xywh(
-        (size.width - width) / 2.0,
-        (size.height - height) / 2.0,
-        width,
-        height,
+    let card = centered_modal(size, PROMPT_W, PROMPT_H);
+    let pad = 22.0;
+    let tile = Rect::from_xywh(card.x() + pad, card.y() + 20.0, 36.0, 36.0);
+    let close = Rect::from_xywh(card.right() - pad - 28.0, card.y() + 22.0, 28.0, 28.0);
+    let title_x = tile.right() + 12.0;
+    let title = Rect::from_xywh(
+        title_x,
+        tile.center().y - 13.0,
+        (close.x() - 10.0 - title_x).max(0.0),
+        26.0,
     );
-    let title = Rect::from_xywh(card.x() + 20.0, card.y() + 14.0, card.width() - 40.0, 26.0);
     let hint = Rect::from_xywh(
-        card.x() + 20.0,
-        title.bottom() + 2.0,
-        card.width() - 40.0,
+        card.x() + pad,
+        tile.bottom() + 10.0,
+        card.width() - 2.0 * pad,
         18.0,
     );
     let entry = Rect::from_xywh(
-        card.x() + 20.0,
-        hint.bottom() + 10.0,
-        card.width() - 40.0,
-        34.0,
+        card.x() + pad,
+        hint.bottom() + 8.0,
+        card.width() - 2.0 * pad,
+        36.0,
     );
     let error = Rect::from_xywh(
-        card.x() + 20.0,
-        entry.bottom() + 4.0,
-        card.width() - 40.0,
+        card.x() + pad,
+        entry.bottom() + 6.0,
+        card.width() - 2.0 * pad,
         16.0,
     );
     let button_h = theme.metrics.button.height;
     let submit_w = Button::new(label).width(text, theme).max(96.0);
     let submit = Rect::from_xywh(
-        card.right() - 20.0 - submit_w,
-        card.bottom() - 14.0 - button_h,
+        card.right() - pad - submit_w,
+        card.bottom() - 18.0 - button_h,
         submit_w,
         button_h,
     );
@@ -1023,6 +1086,8 @@ fn prompt_layout(
     let cancel = Rect::from_xywh(submit.x() - 8.0 - cancel_w, submit.y(), cancel_w, button_h);
     PromptLayout {
         card,
+        tile,
+        close,
         title,
         hint,
         entry,
@@ -1039,19 +1104,26 @@ fn paint_prompt(app: &App, ctx: &mut PaintCtx, size: Size) {
     let theme = *ctx.theme;
     let label = prompt.kind.submit_label(app);
     let lay = prompt_layout(size, &theme, ctx.text, &label, &app.i18n().borrow());
-    ctx.scene
-        .fill_rect(Rect::from_size(size), Color::rgba(0.0, 0.0, 0.0, 0.45));
-    ctx.scene
-        .fill_rounded_rect(lay.card, theme.radius.large, theme.colors.card_bg);
-    ctx.scene
-        .stroke_rounded_rect(lay.card, theme.radius.large, 1.0, theme.colors.border);
-    ctx.label_left(
+    paint_modal_card(ctx, size, PROMPT_W, PROMPT_H);
+    let icon = match prompt.kind {
+        PromptKind::NewFile => IconName::Document,
+        PromptKind::NewFolder => IconName::Folder,
+        PromptKind::Rename => IconName::Edit,
+    };
+    IconTile::new(icon).accent().paint(ctx, lay.tile);
+    ctx.label_left_fit(
         lay.title.x(),
         lay.title.center().y,
         &prompt.kind.title(app),
         theme.typography.heading.size,
         weight::BOLD,
         theme.colors.text,
+        lay.title.width(),
+    );
+    paint_close_button(
+        ctx,
+        lay.close,
+        app.pointer.is_some_and(|p| lay.close.contains(p)),
     );
     let dir = if prompt.kind == PromptKind::Rename {
         prompt.target.parent()
@@ -1107,7 +1179,12 @@ enum SettingsHit {
     Autosave,
 }
 
+const SETTINGS_W: f64 = 540.0;
+
 struct SettingsLayout {
+    card: Rect,
+    close: Rect,
+    group: Rect,
     rows: [Rect; SETTINGS_ROWS],
     tab_width: Rect,
     auto_indent: Rect,
@@ -1118,14 +1195,17 @@ struct SettingsLayout {
     done: Rect,
 }
 
-fn settings_dialog(i18n: &LunaI18n) -> PreferencesDialog {
-    PreferencesDialog::new(i18n.tr("Editor Settings"), SETTINGS_HEIGHT)
-}
-
-fn settings_layout(size: Size, theme: &Theme, i18n: &LunaI18n) -> SettingsLayout {
-    let rects = settings_dialog(i18n).rects(size, theme);
-    let pad = theme.spacing.lg;
-    let inner = rects.content.deflate(Insets::new(pad, pad, pad, pad));
+fn settings_layout(size: Size, theme: &Theme, _i18n: &LunaI18n) -> SettingsLayout {
+    let card = centered_modal(size, SETTINGS_W, SETTINGS_HEIGHT);
+    let pad = 22.0;
+    let close = Rect::from_xywh(card.right() - pad - 28.0, card.y() + 22.0, 28.0, 28.0);
+    let group_top = card.y() + 76.0;
+    let inner = Rect::from_xywh(
+        card.x() + pad,
+        group_top,
+        card.width() - 2.0 * pad,
+        SETTINGS_ROWS as f64 * SETTINGS_ROW_H,
+    );
     let rows: [Rect; SETTINGS_ROWS] = std::array::from_fn(|index| {
         Rect::from_xywh(
             inner.x(),
@@ -1136,7 +1216,7 @@ fn settings_layout(size: Size, theme: &Theme, i18n: &LunaI18n) -> SettingsLayout
     });
     let seg_w = 180.0_f64.min(inner.width() * 0.5);
     let tab_width = Rect::from_xywh(
-        inner.right() - seg_w,
+        inner.right() - pad + 8.0 - seg_w,
         rows[0].center().y - 15.0,
         seg_w,
         30.0,
@@ -1144,7 +1224,7 @@ fn settings_layout(size: Size, theme: &Theme, i18n: &LunaI18n) -> SettingsLayout
     let toggle = theme.metrics.switch;
     let switch_rect = |row: Rect| {
         Rect::from_xywh(
-            inner.right() - toggle.width,
+            inner.right() - 10.0 - toggle.width,
             row.center().y - toggle.height / 2.0,
             toggle.width,
             toggle.height,
@@ -1152,12 +1232,15 @@ fn settings_layout(size: Size, theme: &Theme, i18n: &LunaI18n) -> SettingsLayout
     };
     let button_h = theme.metrics.button.height;
     let done = Rect::from_xywh(
-        inner.right() - 120.0,
-        inner.bottom() - button_h,
+        card.right() - pad - 120.0,
+        card.bottom() - 18.0 - button_h,
         120.0,
         button_h,
     );
     SettingsLayout {
+        card,
+        close,
+        group: inner,
         rows,
         tab_width,
         auto_indent: switch_rect(rows[1]),
@@ -1172,8 +1255,25 @@ fn settings_layout(size: Size, theme: &Theme, i18n: &LunaI18n) -> SettingsLayout
 fn paint_settings(app: &App, ctx: &mut PaintCtx, size: Size) {
     let theme = *ctx.theme;
     let i18n = app.i18n().borrow();
-    settings_dialog(&i18n).paint(ctx, size);
     let lay = settings_layout(size, &theme, &i18n);
+    paint_modal_card(ctx, size, SETTINGS_W, SETTINGS_HEIGHT);
+    let tile = Rect::from_xywh(lay.card.x() + 22.0, lay.card.y() + 20.0, 36.0, 36.0);
+    IconTile::new(IconName::Settings).accent().paint(ctx, tile);
+    ctx.label_left_fit(
+        tile.right() + 12.0,
+        tile.center().y,
+        &i18n.tr("Editor Settings"),
+        theme.typography.heading.size,
+        weight::BOLD,
+        theme.colors.text,
+        (lay.close.x() - 10.0 - (tile.right() + 12.0)).max(0.0),
+    );
+    paint_close_button(
+        ctx,
+        lay.close,
+        app.pointer.is_some_and(|p| lay.close.contains(p)),
+    );
+    paint_inner_surface(ctx, lay.group, theme.radius.medium);
     let body = theme.typography.body.size;
     let labels = [
         i18n.tr("Tab width").to_owned(),
@@ -1184,23 +1284,24 @@ fn paint_settings(app: &App, ctx: &mut PaintCtx, size: Size) {
         i18n.tr("Autosave").to_owned(),
     ];
     for (index, label) in labels.iter().enumerate() {
-        ctx.label_left(
-            lay.rows[index].x() + 12.0,
+        ctx.label_left_fit(
+            lay.rows[index].x() + 14.0,
             lay.rows[index].center().y,
             label,
             body,
             weight::NORMAL,
             theme.colors.text,
+            (lay.rows[index].width() - 200.0).max(0.0),
         );
         if index > 0 {
             ctx.scene.fill_rect(
                 Rect::from_xywh(
-                    lay.rows[index].x(),
+                    lay.rows[index].x() + 12.0,
                     lay.rows[index].y(),
-                    lay.rows[index].width(),
+                    lay.rows[index].width() - 24.0,
                     1.0,
                 ),
-                theme.colors.border,
+                theme.colors.border.scale_alpha(0.6),
             );
         }
     }
@@ -1234,18 +1335,14 @@ fn paint_settings(app: &App, ctx: &mut PaintCtx, size: Size) {
     autosave.set_hovered(hovered(lay.autosave));
     autosave.paint(ctx, lay.autosave);
 
-    let mut done = Button::new(i18n.tr("Done"));
+    let mut done = Button::new(i18n.tr("Done")).variant(ButtonVariant::Suggested);
     done.set_hovered(hovered(lay.done));
     done.paint(ctx, lay.done);
 }
 
 fn settings_hit(size: Size, theme: &Theme, i18n: &LunaI18n, point: Point) -> Option<SettingsHit> {
     let lay = settings_layout(size, theme, i18n);
-    let dialog = settings_dialog(i18n);
-    if dialog.close_at(size, theme, point)
-        || dialog.scrim_at(size, theme, point)
-        || lay.done.contains(point)
-    {
+    if !lay.card.contains(point) || lay.close.contains(point) || lay.done.contains(point) {
         return Some(SettingsHit::Close);
     }
     let widths = ViewSwitcher::new(TAB_WIDTHS.iter().map(|width| width.to_string()));
@@ -1300,14 +1397,16 @@ fn handle_settings(app: &mut App, event: &Event, size: Size, theme: &Theme) {
 
 /// Prostokąt okna Ustawień (dla testów).
 #[cfg(test)]
-fn settings_panel(size: Size, theme: &Theme, i18n: &LunaI18n) -> Rect {
-    settings_dialog(i18n).rects(size, theme).panel
+fn settings_panel(size: Size, theme: &Theme, _i18n: &LunaI18n) -> Rect {
+    centered_modal(size, SETTINGS_W, SETTINGS_HEIGHT)
 }
 
 // ── Dialog „Idź do linii” ──────────────────────────────────────────────────
 
 struct GotoLayout {
     card: Rect,
+    tile: Rect,
+    close: Rect,
     title: Rect,
     hint: Rect,
     entry: Rect,
@@ -1317,43 +1416,47 @@ struct GotoLayout {
 }
 
 fn goto_layout(size: Size, theme: &Theme) -> GotoLayout {
-    let width = (size.width - 160.0).clamp(340.0, 500.0);
-    let height = 196.0_f64.min(size.height - 60.0);
-    let card = Rect::from_xywh(
-        (size.width - width) / 2.0,
-        (size.height - height) / 2.0,
-        width,
-        height,
+    let card = centered_modal(size, GOTO_W, GOTO_H);
+    let pad = 22.0;
+    let tile = Rect::from_xywh(card.x() + pad, card.y() + 20.0, 36.0, 36.0);
+    let close = Rect::from_xywh(card.right() - pad - 28.0, card.y() + 22.0, 28.0, 28.0);
+    let title_x = tile.right() + 12.0;
+    let title = Rect::from_xywh(
+        title_x,
+        tile.center().y - 13.0,
+        (close.x() - 10.0 - title_x).max(0.0),
+        26.0,
     );
-    let title = Rect::from_xywh(card.x() + 20.0, card.y() + 14.0, card.width() - 40.0, 26.0);
     let hint = Rect::from_xywh(
-        card.x() + 20.0,
-        title.bottom() + 2.0,
-        card.width() - 40.0,
+        card.x() + pad,
+        tile.bottom() + 10.0,
+        card.width() - 2.0 * pad,
         18.0,
     );
     let entry = Rect::from_xywh(
-        card.x() + 20.0,
-        hint.bottom() + 10.0,
-        card.width() - 40.0,
-        34.0,
+        card.x() + pad,
+        hint.bottom() + 8.0,
+        card.width() - 2.0 * pad,
+        36.0,
     );
     let error = Rect::from_xywh(
-        card.x() + 20.0,
-        entry.bottom() + 4.0,
-        card.width() - 40.0,
+        card.x() + pad,
+        entry.bottom() + 6.0,
+        card.width() - 2.0 * pad,
         16.0,
     );
     let button_h = theme.metrics.button.height;
     let submit = Rect::from_xywh(
-        card.right() - 20.0 - 90.0,
-        card.bottom() - 14.0 - button_h,
+        card.right() - pad - 90.0,
+        card.bottom() - 18.0 - button_h,
         90.0,
         button_h,
     );
     let cancel = Rect::from_xywh(submit.x() - 8.0 - 96.0, submit.y(), 96.0, button_h);
     GotoLayout {
         card,
+        tile,
+        close,
         title,
         hint,
         entry,
@@ -1369,24 +1472,33 @@ fn paint_goto(app: &App, ctx: &mut PaintCtx, size: Size) {
     };
     let theme = *ctx.theme;
     let lay = goto_layout(size, &theme);
-    ctx.scene
-        .fill_rect(Rect::from_size(size), Color::rgba(0.0, 0.0, 0.0, 0.45));
-    ctx.scene
-        .fill_rounded_rect(lay.card, theme.radius.large, theme.colors.card_bg);
-    ctx.scene
-        .stroke_rounded_rect(lay.card, theme.radius.large, 1.0, theme.colors.border);
-    ctx.label_left(
+    paint_modal_card(ctx, size, GOTO_W, GOTO_H);
+    IconTile::new(IconName::Search)
+        .accent()
+        .paint(ctx, lay.tile);
+    ctx.label_left_fit(
         lay.title.x(),
         lay.title.center().y,
         &app.tr("Go to line"),
         theme.typography.heading.size,
         weight::BOLD,
         theme.colors.text,
+        lay.title.width(),
+    );
+    paint_close_button(
+        ctx,
+        lay.close,
+        app.pointer.is_some_and(|p| lay.close.contains(p)),
     );
     ctx.label_left(
         lay.hint.x(),
         lay.hint.center().y,
-        &app.tr("Pass a line number and confirm with Enter"),
+        &elide(
+            ctx,
+            &app.tr("Pass a line number and confirm with Enter"),
+            lay.hint.width(),
+            theme.typography.caption.size,
+        ),
         theme.typography.caption.size,
         weight::NORMAL,
         theme.colors.dim_text,
@@ -1690,7 +1802,10 @@ fn handle_goto(app: &mut App, event: &Event, size: Size, theme: &Theme) {
         {
             if lay.submit.contains(button.position) {
                 app.submit_goto();
-            } else if lay.cancel.contains(button.position) || !lay.card.contains(button.position) {
+            } else if lay.cancel.contains(button.position)
+                || lay.close.contains(button.position)
+                || !lay.card.contains(button.position)
+            {
                 app.goto = None;
                 app.focus_editor();
             }
@@ -1777,7 +1892,10 @@ fn handle_prompt(app: &mut App, event: &Event, size: Size, theme: &Theme, text: 
         {
             if lay.submit.contains(button.position) {
                 app.submit_prompt();
-            } else if lay.cancel.contains(button.position) || !lay.card.contains(button.position) {
+            } else if lay.cancel.contains(button.position)
+                || lay.close.contains(button.position)
+                || !lay.card.contains(button.position)
+            {
                 app.cancel_prompt();
             }
         }
@@ -2358,13 +2476,7 @@ fn handle_normal(
                     .preview
                     .as_ref()
                     .is_some_and(|preview| !preview.is_dir)
-                && Rect::from_xywh(
-                    lay.workspace_preview.right() - 86.0,
-                    lay.workspace_preview.bottom() - 34.0,
-                    76.0,
-                    26.0,
-                )
-                .contains(*position);
+                && preview_open_rect(lay.workspace_preview).contains(*position);
             app.tabs
                 .set_hovered(app.tabs.index_at(lay.tabs, text, theme, *position));
             app.view_mut()
@@ -2571,13 +2683,7 @@ fn handle_click(
             .preview
             .as_ref()
             .is_some_and(|preview| !preview.is_dir)
-            && Rect::from_xywh(
-                lay.workspace_preview.right() - 86.0,
-                lay.workspace_preview.bottom() - 34.0,
-                76.0,
-                26.0,
-            )
-            .contains(point)
+            && preview_open_rect(lay.workspace_preview).contains(point)
         {
             app.workspace_open_selected();
         }
@@ -3544,8 +3650,11 @@ mod tests {
         assert!(!app.workspace.visible);
         let hidden = test_layout(&app, &theme);
         assert_eq!(hidden.workspace.width(), 0.0);
-        assert_eq!(hidden.editor.x(), 0.0);
-        assert_eq!(hidden.editor.right(), size().width - hidden.rail.width());
+        assert_eq!(hidden.editor.x(), CONTENT_MARGIN);
+        assert_eq!(
+            hidden.editor.right(),
+            size().width - hidden.rail.width() - CONTENT_MARGIN
+        );
         click(&mut app, lay.workspace_toggle.center());
         assert!(app.workspace.visible);
     }

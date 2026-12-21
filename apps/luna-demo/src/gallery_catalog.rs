@@ -1,12 +1,15 @@
 //! Katalog galerii deweloperskiej: każdy widget libLuny z opisem, podglądem
 //! i przykładowym kodem. Dane są statyczne — kafelki rysuje `gallery_page`.
 
+use libluna_widgets::IconName;
+
 use crate::gallery_previews as pv;
 
 /// Kategoria kafelka w galerii.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Category {
     Basics,
+    Style,
     Forms,
     Navigation,
     Layout,
@@ -18,8 +21,9 @@ pub enum Category {
 
 impl Category {
     /// Wszystkie kategorie w kolejności zakładek.
-    pub const ALL: [Category; 8] = [
+    pub const ALL: [Category; 9] = [
         Category::Basics,
+        Category::Style,
         Category::Forms,
         Category::Navigation,
         Category::Layout,
@@ -33,6 +37,7 @@ impl Category {
     pub fn label(self) -> &'static str {
         match self {
             Category::Basics => "Podstawy",
+            Category::Style => "Styl",
             Category::Forms => "Formularze",
             Category::Navigation => "Nawigacja",
             Category::Layout => "Układ",
@@ -40,6 +45,21 @@ impl Category {
             Category::Media => "Media",
             Category::Feedback => "Informacje",
             Category::Windows => "Okna",
+        }
+    }
+
+    /// Ikona reprezentująca kategorię (nagłówek strony dokumentacji).
+    pub fn icon(self) -> IconName {
+        match self {
+            Category::Basics => IconName::Star,
+            Category::Style => IconName::Palette,
+            Category::Forms => IconName::Sliders,
+            Category::Navigation => IconName::List,
+            Category::Layout => IconName::Grid,
+            Category::Collections => IconName::Files,
+            Category::Media => IconName::Music,
+            Category::Feedback => IconName::Info,
+            Category::Windows => IconName::App,
         }
     }
 }
@@ -227,6 +247,129 @@ tip.paint(ctx, area);"#,
 paint_icon(ctx, IconName::Search, rect, color);
 paint_icon(ctx, IconName::Moon, rect, color);"#,
         preview: pv::icons,
+    },
+    // ── Styl (nowy standard libLuny) ────────────────────────────────────────
+    DemoSpec {
+        name: "Surface / Glass",
+        category: Category::Style,
+        description: "Wspólne powierzchnie: karta, panel szklany i frosted panel z tokenów motywu.",
+        source: "surface.rs",
+        code: r#"Surface::card().paint(ctx, rect);
+paint_glass_card(ctx, rect, theme.radius.large);
+paint_frosted_panel(ctx, rect, theme.radius.large);"#,
+        preview: pv::surface_style,
+    },
+    DemoSpec {
+        name: "Hero (karta statusu)",
+        category: Category::Style,
+        description: "Duża karta statusu: panel wizualny, wskaźnik, tytuł, opis, chipy i akcja.",
+        source: "hero.rs",
+        code: r#"let lay = hero_layout(rect, theme, ctx.text, Some("Wycisz"));
+paint_hero_panel(ctx, rect);
+paint_hero_visual_card(ctx, lay.visual, theme);
+paint_hero_disc(ctx, center, 38.0, IconName::Volume, true, Some(0.6), theme);
+paint_hero_info(ctx, &lay, pointer, "DŹWIĘK", "Głośnik",
+    "Urządzenie wyjściowe", &chips, Some("Wycisz"));"#,
+        preview: pv::hero,
+    },
+    DemoSpec {
+        name: "IconButton",
+        category: Category::Style,
+        description: "Kompaktowy przycisk ikonowy nagłówka: hover, active, filled i disabled.",
+        source: "icon_button.rs",
+        code: r#"let mut button = IconButton::new(IconName::Settings).active(open);
+button.set_hovered(hovered);
+button.paint(ctx, rect);
+
+if button.click_at(rect, pos) {
+    toggle_settings();
+}"#,
+        preview: pv::icon_button,
+    },
+    DemoSpec {
+        name: "IconTile",
+        category: Category::Style,
+        description: "Kafelek z ikoną symboliczną: neutralny, akcent, wypełniony lub sam symbol.",
+        source: "icon_tile.rs",
+        code: r#"IconTile::new(IconName::Palette).accent().paint(ctx, rect);
+IconTile::new(IconName::Settings).filled().paint(ctx, rect2);
+IconTile::new(IconName::Moon).plain().paint(ctx, rect3);"#,
+        preview: pv::icon_tile,
+    },
+    DemoSpec {
+        name: "PageHeader",
+        category: Category::Style,
+        description: "Nagłówek strony ustawień: duży kafelek ikony, tytuł i podtytuł.",
+        source: "page_header.rs",
+        code: r#"let header = PageHeader::new(IconName::Palette, "Wygląd i ikony")
+    .subtitle("Dostosuj wygląd środowiska Luna.");
+header.paint(ctx, rect);"#,
+        preview: pv::page_header,
+    },
+    DemoSpec {
+        name: "Toolbar",
+        category: Category::Style,
+        description: "Pasek aplikacji: pigułka z ikoną i tytułem, przycisk wstecz oraz akcje po prawej.",
+        source: "toolbar.rs",
+        code: r#"let toolbar = Toolbar::new()
+    .icon(IconName::Settings)
+    .title("Ustawienia")
+    .button(0, IconName::Search)
+    .button(1, IconName::Info);
+toolbar.paint(ctx, rect, ToolbarState::pointer(pointer));"#,
+        preview: pv::toolbar,
+    },
+    DemoSpec {
+        name: "AppearanceTile",
+        category: Category::Style,
+        description: "Karta wyboru wyglądu: Jasny, Ciemny, Auto — miniatura okna w prawdziwych paletach.",
+        source: "appearance_tile.rs",
+        code: r#"let tile = AppearanceTile::new(AppearancePreview::Dark, "Ciemny")
+    .selected(choice == AppearancePreview::Dark);
+tile.paint(ctx, rect);
+if tile.hit(rect, pos) { choose(AppearancePreview::Dark); }"#,
+        preview: pv::appearance_tile,
+    },
+    DemoSpec {
+        name: "ColorSwatches",
+        category: Category::Style,
+        description: "Rząd kolorowych próbek z pierścieniem zaznaczenia i trafieniami myszy.",
+        source: "color_swatches.rs",
+        code: r#"let mut swatches = ColorSwatches::new(colors).selected(Some(accent_index));
+swatches.set_hovered(hover);
+swatches.paint(ctx, rect);
+if let Some(index) = swatches.click_at(rect, pos) { apply_color(index); }"#,
+        preview: pv::color_swatches,
+    },
+    DemoSpec {
+        name: "Poświata (paint_soft_glow)",
+        category: Category::Style,
+        description: "Cache'owana miękka poświata (akcent, sukces, ostrzeżenie) dla kart hero i podglądów.",
+        source: "effects.rs",
+        code: r#"paint_soft_glow(ctx, center, radius, theme.colors.accent, 0.12);
+// Obraz poświaty jest współdzielony przez cache w libluna-widgets."#,
+        preview: pv::soft_glow,
+    },
+    DemoSpec {
+        name: "SectionHeading",
+        category: Category::Style,
+        description: "Nagłówek sekcji z akcentowym paskiem i opcjonalnym podtytułem po prawej.",
+        source: "section_heading.rs",
+        code: r#"let heading = SectionHeading::new("Jak użyć")
+    .subtitle("model immediate");
+heading.paint(ctx, rect);"#,
+        preview: pv::section_heading,
+    },
+    DemoSpec {
+        name: "CodeBlock",
+        category: Category::Style,
+        description: "Blok kodu tylko do czytania: numery linii, clipping i lekkie kolorowanie tokenów.",
+        source: "code_block.rs",
+        code: r#"let block = CodeBlock::new("let a = 1;\nlet b = 2;")
+    .line_numbers(true);
+let h = block.height(theme);
+block.paint(ctx, Rect::from_xywh(x, y, w, h));"#,
+        preview: pv::code_block,
     },
     // ── Formularze ──────────────────────────────────────────────────────────
     DemoSpec {
@@ -878,7 +1021,14 @@ adj.set_fraction(0.35);
 
 let mut bar = Scrollbar::new(Orientation::Vertical);
 bar.set_adjustment(adj);
-bar.paint(ctx, viewport);"#,
+bar.paint(ctx, viewport);
+
+if bar.begin_drag(pos, viewport, theme) {
+    dragging = true;
+}
+// w ruchu wskaźnika:
+bar.drag_to(pos, viewport, theme);
+let fraction = bar.adjustment().fraction();"#,
         preview: pv::scrollbar,
     },
     // ── Media ───────────────────────────────────────────────────────────────
@@ -938,6 +1088,25 @@ if banner.action_at(rect, theme, text, pos).is_some() {
     install_update();
 }"#,
         preview: pv::banner,
+    },
+    DemoSpec {
+        name: "Notification",
+        category: Category::Feedback,
+        description: "Powiadomienie z akcjami akceptacji (Akceptuj / Odrzuć) i przyciskiem zamknięcia.",
+        source: "notification.rs",
+        code: r#"let note = Notification::new("Nowa wersja")
+    .kind(NotificationKind::Info)
+    .body("Zainstalować teraz?")
+    .action("Akceptuj")
+    .action("Odrzuć");
+note.paint(ctx, rect);
+
+if let Some(action) = note.action_at(rect, theme, text, pos) {
+    handle_choice(action);
+} else if note.close_at(rect, theme, text, pos) {
+    dismiss();
+}"#,
+        preview: pv::notification,
     },
     DemoSpec {
         name: "Toast",
@@ -1230,7 +1399,10 @@ pub fn notes(name: &str) -> &'static str {
         "ViewSwitcher" => {
             "`index_at` zwraca kliknięty segment; zaznaczenie ustawiasz przez `set_selected`."
         }
-        "NavList" => "`click_at` wybiera pozycję; nagłówki sekcji nie są klikalne.",
+        "NavList" => {
+            "`click_at` wybiera pozycję (nagłówki sekcji nie są klikalne), a `selected_label` daje \
+             nazwę wybranej strony do pokazania w treści."
+        }
         "NavigationRail" => "Pionowy odpowiednik `NavList`; `click_at` zmienia zaznaczenie.",
         "TabBar" => {
             "`click_at` wybiera zakładkę i obsługuje przyciski zamykania; `selected` zwraca \
@@ -1268,7 +1440,8 @@ pub fn notes(name: &str) -> &'static str {
         }
         "Card" => "`paint` zwraca prostokąt treści — kontrolki rysuj wewnątrz niego.",
         "PreferencesGroup" => {
-            "`paint` zwraca obszar wierszy; `row_rect` dzieli go na równe wiersze."
+            "`paint` zwraca `content` pod nagłówkiem; wiersze układaj przez `row_rect` i rysuj \
+             jako `Row` (`switch`, `combo`, `nav`)."
         }
         "PreferencesPage" => "Składa grupy pionowo; `paint` zwraca prostokąty kolejnych wierszy.",
         "ActionRow" => {
@@ -1283,8 +1456,8 @@ pub fn notes(name: &str) -> &'static str {
             "`click_at` rozwija lub zwija sekcję; `content_rect` wskazuje miejsce na treść."
         }
         "FlowBox" => {
-            "`index_at` zwraca klikniętą komórkę, a `cells` daje prostokąty do wypełnienia \
-             zawartością."
+            "`set_count` mówi, ile jest komórek; `click_at` ustawia zaznaczenie (albo `index_at` \
+             + `set_selected`), a `cells` daje prostokąty do wypełnienia zawartością."
         }
         "Paned" => {
             "`separator_hit` + `begin_drag` / `drag_to` / `end_drag` obsługują przeciąganie \
@@ -1298,8 +1471,9 @@ pub fn notes(name: &str) -> &'static str {
             "Czyste funkcje układu — nie rysują, tylko liczą prostokąty dla dzieci."
         }
         "Clamp / AspectFrame / Frame / Overlay / Revealer" => {
-            "Pomocniki układu i prezentacji; większość zwraca prostokąty dla treści (np. \
-             `Frame::paint`)."
+            "`Clamp::new(max_width).content_rect(rect)` zwraca wyśrodkowaną kolumnę o ograniczonej \
+             szerokości; `AspectFrame` pilnuje proporcji, `Overlay::child_rect` pozycjonuje plakietkę, \
+             `Revealer::reveal_rect` przycina wysokość, a `Frame::paint` rysuje ramkę i zwraca wnętrze."
         }
         "WrapBox / BreakpointBin / ButtonContent" => {
             "`WrapBox::layout` zwraca prostokąty elementów, a `BreakpointBin::active` wybiera \
@@ -1319,7 +1493,8 @@ pub fn notes(name: &str) -> &'static str {
              `paint_scrollbar` tylko rysuje pasek."
         }
         "Scrollbar / Adjustment" => {
-            "`Adjustment` przechowuje zakres i pozycję, a `Scrollbar` tylko go rysuje."
+            "`Adjustment` przechowuje zakres i pozycję. `begin_drag` / `drag_to` / `end_drag` obsługują \
+             przeciąganie kciuka i klik w tor; `paint` rysuje kciuk."
         }
         "MediaControls" => {
             "`play_at` i `seek_at` zwracają intencję użytkownika; stan odtwarzania i czas \
@@ -1354,6 +1529,54 @@ pub fn notes(name: &str) -> &'static str {
         }
         "Assistant" => {
             "`next` / `prev` zmieniają krok, a `buttons` zwraca prostokąty akcji stopki."
+        }
+        "Surface / Glass" => {
+            "Powierzchnie biorą promień i kolory z `Theme`. `paint_frosted_panel` dodaje cień \
+             i jasną krawędź szkła, a `paint_glass_card` jest lżejszą kartą w oknie."
+        }
+        "Hero (karta statusu)" => {
+            "`hero_layout` liczy raz geometrię panelu wizualnego, kolumny informacji i akcji — \
+             używaj jej zarówno do rysowania, jak i do trafień myszą."
+        }
+        "IconButton" => {
+            "Stan `hovered`/`active` ustawia aplikacja; `click_at` tylko sprawdza trafienie. \
+             Ikona jest zawsze monochromatyczna, jak kontrolki paska okna."
+        }
+        "IconTile" => {
+            "Kafelek skaluje ikonę do swojego boku; styl wybierasz przez `neutral`, `accent`, \
+             `filled` lub `plain`."
+        }
+        "PageHeader" => {
+            "`paint` rysuje kafelek ikony, tytuł i opcjonalny podtytuł oraz zwraca prostokąt \
+             kafelka (np. do animacji lub trafienia)."
+        }
+        "Toolbar" => {
+            "`layout` zwraca pigułkę, przycisk wstecz i akcje; `action_at` / `back_at` \
+             rozstrzygają kliknięcie, a `paint` rysuje cały pasek."
+        }
+        "AppearanceTile" => {
+            "Kafelek jest bezstanowy poza `selected`/`hovered`; `hit` sprawdza klik, a wybór \
+             zapisuje aplikacja."
+        }
+        "ColorSwatches" => {
+            "`rects` zwraca prostokąty próbek, a `click_at` ustawia zaznaczenie i zwraca indeks \
+             wybranego koloru."
+        }
+        "Poświata (paint_soft_glow)" => {
+            "Rysuje pojedynczy, skalowany obraz z cache'u. Używaj go zamiast pętli rysującej \
+             dziesiątki przezroczystych kół w każdej klatce."
+        }
+        "Notification" => {
+            "`action_at` zwraca indeks klikniętej akcji (pierwsza jest akcentowana), a \
+             `close_at` sprawdza zamknięcie. Karta jest bezstanowa — decyzję zapisuje aplikacja."
+        }
+        "SectionHeading" => {
+            "Dodaje akcentowy pasek i styl nagłówka; `subtitle` po prawej służy do krótkiej \
+             informacji kontekstowej."
+        }
+        "CodeBlock" => {
+            "`height` liczy wysokość na podstawie liczby linii, a `paint` sam rysuje tło, \
+             ramkę, clip, numery linii i kolory tokenów."
         }
         _ => "Rysowanie: `paint(ctx, rect)`. Stan, animacje i decyzje pozostają w aplikacji.",
     }

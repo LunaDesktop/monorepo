@@ -5,25 +5,46 @@ a nie tylko strona ikon. Ma obejmować zarówno ustawienia **środowiska** (wygl
 powiadomienia, skróty), jak i **systemu** (monitory, dźwięk, sieć, Bluetooth, zasilanie,
 język, użytkownicy, sterowniki).
 
-## Stan pierwszej wersji
+## Interfejs
 
-- Działa `apps/luna-settings` na libLunie (`NavList` z sekcjami, `PreferencesPage`,
-  `ActionRow`, `Switch`, `Slider`, `ViewSwitcher`, `Button`, `HeaderBar`).
-- Sekcja **Środowisko**: **Wygląd i ikony** (motyw, akcent, styl, ikony i podgląd
-  w jednym miejscu), **Ekran logowania** (tapety z miniaturami, **wybór dowolnego PNG
-  z dysku**, formularz hasła administratora), **Ekran blokady** (per użytkownik),
-  **Powiadomienia** (DND + róg ekranu + test), **Język i region** (wyszukiwany wybór
-  języka, locale i strefy, NTP) oraz **Przestrzenie robocze** (liczba, nazwy i
-  przełączanie dolnymi rogami ekranu).
-- Sekcja **Sprzęt**: **Sieć** (Wi-Fi przez NetworkManager), **Ekrany**, **Dźwięk**,
-  **Zasilanie**. Sekcja **Informacje**: **System**, **O Luna**.
+- Działa `apps/luna-settings` na libLunie (`NavList`, `PreferencesPage`, `ActionRow`,
+  `Switch`, `Slider`, `ViewSwitcher`, `Button`, `HeaderBar`, a od przebudowy także
+  `IconTile`, `PageHeader`, `ColorSwatches` i `AppearanceTile`).
+- **Pasek tytułu** jest zunifikowany z ciałem okna (jak w macOS), używa
+  **standardowych kontrolek okna z libLuny** po prawej i ma po lewej nazwę programu
+  z ikoną księżyca. Nad treścią znajduje się pasek narzędzi: strzałka wstecz (na
+  podstronach), pigułka z ikoną i tytułem zakładki, przycisk wyszukiwania oraz Info.
+- **Sidebar** zawiera wyszukiwarkę u góry, wiersz konta użytkownika (skrót do
+  **Użytkownicy**) oraz pogrupowaną nawigację z ikonami i zaokrągloną, akcentowaną
+  pozycją wybraną.
+- Treść strony nie ma już dużego nagłówka — tytuł zakładki jest w pasku narzędzi,
+  a karty zaczynają się od razu pod belką z mniejszymi marginesami.
+- **Karty** grupują wiersze o zróżnicowanej wysokości (np. karty wyboru motywu).
+- **Wszystkie strony** mają spójną kartę hero nad treścią: Wygląd, Ekrany, Dźwięk,
+  Sieć, Bluetooth, Urządzenia wejścia, Przestrzenie robocze, Ekran logowania, Ekran
+  blokady, Domyślne aplikacje, Skróty, Użytkownicy, Pamięć, Powiadomienia,
+  Prywatność i bezpieczeństwo, Język i region, Dostępność, Zasilanie, Drukarki,
+  System i O aplikacji.
+- **Wydajność**: tło glassmorphism jest liczone raz do cache'owanego obrazu (zamiast
+  60 kół na klatkę), poświaty hero też są obrazami z cache, a strona „Wygląd i ikony”
+  nie skanuje katalogów ikon ani plików motywu w każdej klatce — dane są cache'owane
+  w `SettingsApp` i odświeżane przy zmianie lub co 1–2 s. Pętla zdarzeń nie buduje
+  listy grup strony dla pustych klatek ani dla samego ruchu kursora.
+- Sekcje sidebaru: **Wygląd i ikony**, **Pulpit i panel** (tapeta, pulpit, panel;
+  podstrony ekranu logowania, blokady, przestrzenie robocze i domyślne aplikacje),
+  **Ekrany**, **Dźwięk**, **Sieć**, **Bluetooth**, **Urządzenia wejścia**,
+  **Powiadomienia**, **Zasilanie**, **Pamięć**, **Prywatność i bezpieczeństwo**,
+  **Użytkownicy**, **Język i region**, **Dostępność**, **System** (z podstronami
+  drukarek, domyślnych aplikacji i „O Lunie”).
+- **Wygląd i ikony** ma nowy układ: karty **Motyw systemowy** (Jasny / Ciemny /
+  Automatyczny z podglądem mini-okna), **Kolor akcentu**, **Styl interfejsu**, **Podgląd**,
+  **Komponenty motywu**, a niżej **Czcionki**, **Ikony**, **Kursor** i **Okna**.
 - Szczegóły techniczne (ścieżki konfiguracji, backendy, ograniczenia) nie zaśmiecają
   treści stron — są w panelu **Info** (przycisk w nagłówku okna, `BottomSheet`).
 - Wejście: Quick Panel na pasku (ikona koła zębatego), wpis `.desktop`, `scripts/install.sh`.
 - Podglądy headless: `cargo run --manifest-path apps/luna-settings/Cargo.toml --bin preview` →
   `docs/images/luna-settings-*.png` (w tym `luna-settings-language-picker.png`).
-- Kolejne kroki: Bluetooth, użytkownicy, autostart, prywatność, drukarki,
-  backend sterowników; pełne sterowanie monitorami po stronie Selene.
+- Kolejne kroki: kolejne aplikacje i widgety libLuny.
 
 ## Aplikacja
 
@@ -34,8 +55,11 @@ język, użytkownicy, sterowniki).
 - **Instalator podstawia nazwę systemu do wpisu `.desktop`** (launcher), np.
   `Pagan Linux Settings` / `Ustawienia — Pagan Linux`. Źródłowy plik w repo
   pozostaje neutralny, więc działa na każdej dystrybucji.
-- UI na `libluna-widgets`: `NavList` (sekcje + strony), `PreferencesPage`/`PreferencesGroup`,
-  `ActionRow`, `Switch`, `Slider`, `ViewSwitcher`, `Button`, `HeaderBar`, `Toast`, `BottomSheet`.
+- UI na `libluna-widgets`: `NavList` (grupy z separatorami, akcentowana pozycja,
+  własna wysokość wiersza), `PreferencesPage`/`PreferencesGroup` (wiersze o różnej
+  wysokości), `ActionRow` (element wiodący), `IconTile`, `PageHeader`, `ColorSwatches`,
+  `AppearanceTile`, `Switch`, `Slider`, `ViewSwitcher`, `Button`, `HeaderBar` (standardowe
+  kontrolki okna libLuny), `Toast`, `BottomSheet`.
 - Ten sam podział co w panelu: **model** (`SettingsApp`, `Page`, dane strony) oddzielony
   od rysowania (`PaintCtx`). Dzięki temu strony mają testy i podglądy headless.
 - Wejścia: Quick Panel na pasku (ikona koła zębatego), wpis w launcherze
@@ -48,7 +72,8 @@ język, użytkownicy, sterowniki).
 | Strona | Zakres | Backend / zależność | Stan |
 |---|---|---|---|
 | **O systemie** | host, kernel, architektura, użytkownik, wersje Luny/Selene | `/proc`, `/etc/os-release` | ✅ |
-| **Wygląd i ikony** | jasny/ciemny/auto, akcent, styl z pliku oraz **ikony** (dołączony Luna-Icons, styl wektorowy i zewnętrzne zestawy freedesktop) z podglądem; **tapeta pulpitu** (miniatury + wybór PNG z dysku, zmiana bez wylogowania) | `ThemeSettings`, `theme_file`, `~/.config/luna/icons.conf`, `~/.config/luna/wallpaper.conf` | ✅ |
+| **Wygląd i ikony** | karty jasny/ciemny/auto, akcent, styl z pliku, podgląd, komponenty motywu, czcionki, **ikony** (dołączony Luna-Icons, styl wektorowy i zewnętrzne zestawy freedesktop), kursor i okna | `ThemeSettings`, `theme_file`, `~/.config/luna/icons.conf`, `~/.config/luna/cursor.conf`, `~/.config/luna/window.conf` | ✅ |
+| **Pulpit i panel** | **tapeta pulpitu** (miniatury + wybór PNG z dysku, zmiana bez wylogowania), ikony pulpitu, panel (pozycja/wygląd/tray) oraz odnośniki do ekranu logowania, blokady, przestrzeni roboczych i domyślnych aplikacji | `~/.config/luna/wallpaper.conf`, `desktop.conf`, `panel.conf`, `greeter.conf`, `lock.conf`, `workspaces.conf` | ✅ |
 | **Ekran logowania** | tapety PNG w **siatce 3×N z miniaturami**, kafel **„Więcej tapet”** (źródła: Obrazy, Tapety systemowe, katalog domowy, **Zaskocz mnie**, przeglądanie dysku), tryb/akcent, zegar greetera; **szkic zmian + „Zastosuj zmiany” + formularz hasła administratora** (`sudo`) | `/etc/luna/greeter.conf`, `luna-greeter-config` | ✅ |
 | **Ekran blokady** | tryb/akcent, zegar, tapeta pulpitu lub jednolite tło oraz **automatyczna blokada po bezczynności** | `~/.config/luna/lock.conf`, `~/.config/luna/idle.conf`, `luna-lock` (bez roota) | ✅ |
 | **Język i region** | wyszukiwany wybór języka, locale (`locale -a`/`SUPPORTED`) i strefy (`zone.tab`/`timedatectl`); zapis `locale.conf` + `region.conf`; język działa **na żywo** we wszystkich aplikacjach Luny; przełącznik NTP | `libluna-i18n`, `luna-i18n`, `libluna-platform` (`AppConfig::poll`), sesja (`LC_TIME`, `TZ`), `timedatectl` | ✅ |

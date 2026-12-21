@@ -19,10 +19,10 @@ const COLS: u32 = 2;
 /// (etykieta, preferencja, ścieżka stylu) — kolejność = kolejność kafli.
 fn specs<'a>() -> [(&'a str, ThemePreference, Option<&'a str>); 4] {
     [
-        ("Luna Light", ThemePreference::Light, None),
-        ("Luna Dark", ThemePreference::Dark, None),
-        ("Nord", ThemePreference::Dark, Some("nord.theme")),
-        ("Paper", ThemePreference::Light, Some("paper.theme")),
+        ("Pastel Light", ThemePreference::Light, Some("pastel.theme")),
+        ("Pastel Dark", ThemePreference::Dark, Some("pastel.theme")),
+        ("Aurora Light", ThemePreference::Light, Some("aurora.theme")),
+        ("Aurora Dark", ThemePreference::Dark, Some("aurora.theme")),
     ]
 }
 

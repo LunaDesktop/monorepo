@@ -330,10 +330,7 @@ impl Menu {
         let colors = theme.colors;
         let radius = theme.radius;
 
-        ctx.scene
-            .fill_rounded_rect(panel, radius.medium, colors.card_bg);
-        ctx.scene
-            .stroke_rounded_rect(panel, radius.medium, 1.0, colors.border);
+        crate::glass::paint_frosted_panel(ctx, panel, radius.medium);
 
         let body = theme.typography.body.size;
         let caption = theme.typography.caption.size;

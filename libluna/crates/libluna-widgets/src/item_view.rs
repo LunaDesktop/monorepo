@@ -10,6 +10,7 @@ use libluna_core::{Color, Point, Rect, Theme};
 
 use crate::ctx::PaintCtx;
 use crate::display::ellipsize;
+use crate::hover::hover_fill;
 use crate::icon::{self, IconName};
 
 /// Kind of item (affects the icon).
@@ -31,7 +32,7 @@ pub enum ItemKind {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Item {
     pub label: String,
-/// Short annotation (e.g. type or size).
+    /// Short annotation (e.g. type or size).
     pub detail: Option<String>,
     pub kind: ItemKind,
 }
@@ -77,9 +78,9 @@ pub enum ViewMode {
 pub struct ItemView {
     items: Vec<Item>,
     mode: ViewMode,
-/// “Primary” selection (anchor for Shift+click and keyboard).
+    /// “Primary” selection (anchor for Shift+click and keyboard).
     selected: Option<usize>,
-/// All selected items (ascending, without duplicates).
+    /// All selected items (ascending, without duplicates).
     selected_set: Vec<usize>,
     hovered: Option<usize>,
     scroll: f64,
@@ -131,7 +132,7 @@ impl ItemView {
         self.selected
     }
 
-/// All selected indices (ascending).
+    /// All selected indices (ascending).
     pub fn selected_indices(&self) -> &[usize] {
         &self.selected_set
     }
@@ -148,7 +149,7 @@ impl ItemView {
         }
     }
 
-/// Adds/removes an item from the selection (Ctrl+click); it becomes the anchor.
+    /// Adds/removes an item from the selection (Ctrl+click); it becomes the anchor.
     pub fn toggle_selected(&mut self, i: usize) {
         match self.selected_set.binary_search(&i) {
             Ok(pos) => {
@@ -159,7 +160,7 @@ impl ItemView {
         self.selected = Some(i);
     }
 
-/// Selects the range from the anchor to `to` (Shift+click).
+    /// Selects the range from the anchor to `to` (Shift+click).
     pub fn select_range(&mut self, to: usize) {
         let from = self.selected.unwrap_or(to);
         let (a, b) = if from <= to { (from, to) } else { (to, from) };
@@ -193,7 +194,7 @@ impl ItemView {
         self.scroll = scroll.max(0.0);
     }
 
-/// Number of columns in grid mode for the given width.
+    /// Number of columns in grid mode for the given width.
     pub fn columns(&self, rect: Rect, theme: &Theme) -> usize {
         let m = theme.metrics.itemview;
         if m.tile_w + m.gap <= 0.0 {
@@ -202,7 +203,7 @@ impl ItemView {
         (((rect.width() + m.gap) / (m.tile_w + m.gap)).floor() as usize).max(1)
     }
 
-/// Height of the entire content for the given width (for clamping scrolling).
+    /// Height of the entire content for the given width (for clamping scrolling).
     pub fn content_height(&self, rect: Rect, theme: &Theme) -> f64 {
         let m = theme.metrics.itemview;
         if self.items.is_empty() {
@@ -218,17 +219,17 @@ impl ItemView {
         }
     }
 
-/// Maximum scroll (0 when everything fits).
+    /// Maximum scroll (0 when everything fits).
     pub fn max_scroll(&self, rect: Rect, theme: &Theme) -> f64 {
         (self.content_height(rect, theme) - rect.height()).max(0.0)
     }
 
-/// Clamps the scroll to the allowed range.
+    /// Clamps the scroll to the allowed range.
     pub fn clamp_scroll(&mut self, rect: Rect, theme: &Theme) {
         self.scroll = self.scroll.clamp(0.0, self.max_scroll(rect, theme));
     }
 
-/// Rectangle of item `i` (taking mode and scroll into account).
+    /// Rectangle of item `i` (taking mode and scroll into account).
     pub fn slot_rect(&self, rect: Rect, i: usize, theme: &Theme) -> Rect {
         let m = theme.metrics.itemview;
         match self.mode {
@@ -252,7 +253,7 @@ impl ItemView {
         }
     }
 
-/// Index of the item under point `p` (only if the hit is in the visible area).
+    /// Index of the item under point `p` (only if the hit is in the visible area).
     pub fn index_at(&self, rect: Rect, p: Point, theme: &Theme) -> Option<usize> {
         if !rect.contains(p) {
             return None;
@@ -260,7 +261,7 @@ impl ItemView {
         (0..self.items.len()).find(|i| self.slot_rect(rect, *i, theme).contains(p))
     }
 
-/// Selects the item under point `p`; returns its index.
+    /// Selects the item under point `p`; returns its index.
     pub fn click_at(&mut self, rect: Rect, p: Point, theme: &Theme) -> Option<usize> {
         let i = self.index_at(rect, p, theme)?;
         self.set_selected(Some(i));
@@ -283,12 +284,27 @@ impl ItemView {
                 continue;
             }
             let selected = self.is_selected(i);
+            let highlight = Rect::from_xywh(
+                s.x() + 4.0,
+                s.y() + 2.0,
+                (s.width() - 8.0).max(0.0),
+                (s.height() - 4.0).max(0.0),
+            );
             if selected {
-                ctx.scene
-                    .fill_rounded_rect(s, theme.radius.small, colors.shade.scale_alpha(1.8));
+                ctx.scene.fill_rounded_rect(
+                    highlight,
+                    theme.radius.small,
+                    colors.accent.scale_alpha(0.18),
+                );
+                ctx.scene.stroke_rounded_rect(
+                    highlight,
+                    theme.radius.small,
+                    1.0,
+                    colors.accent.scale_alpha(0.35),
+                );
             } else if self.hovered == Some(i) {
                 ctx.scene
-                    .fill_rounded_rect(s, theme.radius.small, colors.shade);
+                    .fill_rounded_rect(highlight, theme.radius.small, hover_fill(&theme));
             }
 
             match self.mode {
@@ -296,12 +312,8 @@ impl ItemView {
                     // Odstępy skalują się z wysokością kafelka, więc mniejszy zoom
                     // (zmniejszone `tile_h`/`icon`) nadal mieści ikonę, nazwę i opis.
                     let top = (s.height() * 0.105).max(4.0);
-                    let ib = Rect::from_xywh(
-                        s.center().x - m.icon / 2.0,
-                        s.y() + top,
-                        m.icon,
-                        m.icon,
-                    );
+                    let ib =
+                        Rect::from_xywh(s.center().x - m.icon / 2.0, s.y() + top, m.icon, m.icon);
                     draw_icon(ctx, item.kind, ib, colors.accent, colors.dim_text);
                     // Etykieta nie może wychodzić poza kafelek — inaczej długie nazwy
                     // nachodzą na sąsiednie kafelki i przestają być czytelne.

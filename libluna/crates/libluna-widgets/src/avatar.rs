@@ -4,7 +4,7 @@
 //! ([`AvatarMetrics`](libluna_core::AvatarMetrics)).
 
 use libluna_core::style::weight;
-use libluna_core::{Rect, Theme};
+use libluna_core::{Insets, Rect, Theme};
 
 use crate::ctx::PaintCtx;
 
@@ -36,6 +36,18 @@ impl Avatar {
         let radius = rect.width().min(rect.height()) / 2.0;
         ctx.scene
             .fill_rounded_rect(rect, radius, theme.colors.accent);
+        // Delikatna obwódka i wewnętrzny pierścień nadają awatarowi nowoczesny, szklany charakter.
+        ctx.scene
+            .stroke_rounded_rect(rect, radius, 1.0, theme.colors.accent_fg.scale_alpha(0.22));
+        let inner = rect.deflate(Insets::splat(
+            (rect.width().min(rect.height()) * 0.07).max(1.0),
+        ));
+        ctx.scene.stroke_rounded_rect(
+            inner,
+            inner.width().min(inner.height()) / 2.0,
+            1.0,
+            theme.colors.accent_fg.scale_alpha(0.16),
+        );
         // Maksymalnie dwa znaki inicjałów (np. „Ada Lovelace” → „AL”).
         let initials: String = self
             .initials

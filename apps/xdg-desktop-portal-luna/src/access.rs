@@ -16,7 +16,8 @@ use libluna_platform::{run as run_app, AppConfig, Frame, WakeHandle};
 use libluna_render::{Scene, TextLayout};
 use libluna_widgets::display::wrap_text;
 use libluna_widgets::{
-    Button, ButtonVariant, ControlsSide, HeaderBar, PaintCtx, Surface, TitleAlign, WindowControl,
+    Button, ButtonVariant, ControlsSide, HeaderBar, IconName, PaintCtx, Surface, Toolbar,
+    ToolbarState, WindowControl,
 };
 
 const KEY_ESCAPE: u32 = 0xff1b;
@@ -173,11 +174,13 @@ impl AccessDialog {
     fn paint(&self, scene: &mut Scene, size: Size, theme: &Theme, text: &dyn TextLayout) {
         let layout = Layout::compute(size, theme);
         let mut ctx = PaintCtx::new(scene, theme, text);
-        HeaderBar::new()
-            .title(self.title.clone())
-            .title_align(TitleAlign::Start)
-            .controls(ControlsSide::Right)
-            .paint(&mut ctx, layout.header, self.controls_hover);
+        let header = HeaderBar::new().controls(ControlsSide::Right);
+        header.paint(&mut ctx, layout.header, self.controls_hover);
+        let toolbar = Toolbar::new()
+            .icon(IconName::Shield)
+            .title(self.title.clone());
+        let area = header.controls_layout(layout.header, theme).content;
+        toolbar.paint(&mut ctx, area, ToolbarState::pointer(self.pointer));
         Surface::card().paint(&mut ctx, layout.card);
         let inner = layout
             .card

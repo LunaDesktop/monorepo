@@ -1,6 +1,6 @@
 [package]
 name = "luna-demo"
-version = "0.0.7"
+version = "0.5.0"
 edition = "2021"
 license = "MPL-2.0"
 rust-version = "1.80"
@@ -13,11 +13,11 @@ description = "Dokumentacja widgetów libLuny: działające przykłady, kod uży
 resolver = "2"
 
 [dependencies]
-libluna-core = { path = "../../libluna/crates/libluna-core", version = "0.1.0" }
-libluna-i18n = { package = "luna-i18n", path = "../../luna-i18n", version = "0.0.9" }
-libluna-render = { path = "../../libluna/crates/libluna-render", version = "0.1.0" }
-libluna-platform = { path = "../../libluna/crates/libluna-platform", version = "0.1.0" }
-libluna-widgets = { path = "../../libluna/crates/libluna-widgets", version = "0.1.0" }
+libluna-core = { path = "../../libluna/crates/libluna-core", version = "0.5.0" }
+libluna-i18n = { package = "luna-i18n", path = "../../luna-i18n", version = "0.5.0" }
+libluna-render = { path = "../../libluna/crates/libluna-render", version = "0.5.0" }
+libluna-platform = { path = "../../libluna/crates/libluna-platform", version = "0.5.0" }
+libluna-widgets = { path = "../../libluna/crates/libluna-widgets", version = "0.5.0" }
 tiny-skia = "0.11"
 
 [profile.dev.package."*"]

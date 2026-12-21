@@ -7,21 +7,24 @@
 use std::sync::{Arc, OnceLock};
 
 use libluna_core::style::weight;
-use libluna_core::{Color, Insets, Point, Rect, Size};
+use libluna_core::{Accent, Color, Insets, Point, Rect, Size};
 use libluna_render::ImageData;
 use libluna_widgets::{
-    paint_icon, ActionBar, ActionRow, AspectFrame, Assistant, Avatar, Badge, BadgeTone, Banner,
+    hero_layout, paint_frosted_panel, paint_glass_card, paint_hero_disc, paint_hero_info,
+    paint_hero_panel, paint_hero_visual_card, paint_icon, paint_soft_glow, ActionBar, ActionRow,
+    AppearancePreview, AppearanceTile, AspectFrame, Assistant, Avatar, Badge, BadgeTone, Banner,
     BannerKind, Bin, BinAlign, BreakpointBin, Button, ButtonContent, ButtonVariant, Calendar, Card,
-    CenterBox, CheckButton, Clamp, ColorButton, ColorChooser, Column, ColumnView, ControlsSide,
-    DropDown, EditableLabel, EmojiChooser, Entry, EntryIcon, Expander, Fixed, FlowBox, Frame, Grid,
-    HeaderBar, IconName, Image, ImageIcon, InfoBar, InfoBarKind, Item, ItemView, Label, LabelAlign,
-    LevelBar, LinkButton, MediaControls, Menu, MenuButton, MenuEntry, NavEntry, NavList,
-    NavigationRail, NavigationView, Overlay, PaintCtx, Paned, PasswordEntry, PathBar, Picture,
-    Popover, PopoverMenuBar, PopoverPlacement, PreferencesGroup, PreferencesPage, ProgressBar,
-    RadioGroup, Revealer, Row, ScrollView, Scrollbar, SearchBar, SearchEntry, Separator,
-    ShortcutLabel, Slider, SpinButton, Spinner, SplitButton, Stack, StatusIcon, StatusPage,
-    Statusbar, Stepper, Switch, TabBar, TextView, ToggleButton, ToggleGroup, Tooltip, ViewMode,
-    ViewSwitcher, WindowTitle,
+    CenterBox, CheckButton, Clamp, CodeBlock, ColorButton, ColorChooser, ColorSwatches, Column,
+    ColumnView, ControlsSide, DropDown, EditableLabel, EmojiChooser, Entry, EntryIcon, Expander,
+    Fixed, FlowBox, Frame, Grid, HeaderBar, IconButton, IconName, IconTile, IconTileStyle, Image,
+    ImageIcon, InfoBar, InfoBarKind, Item, ItemView, Label, LabelAlign, LevelBar, LinkButton,
+    MediaControls, Menu, MenuButton, MenuEntry, NavEntry, NavList, NavigationRail, NavigationView,
+    Notification, NotificationKind, Overlay, PageHeader, PaintCtx, Paned, PasswordEntry, PathBar,
+    Picture, Popover, PopoverMenuBar, PopoverPlacement, PreferencesGroup, PreferencesPage,
+    ProgressBar, RadioGroup, Revealer, Row, ScrollView, Scrollbar, SearchBar, SearchEntry,
+    SectionHeading, Separator, ShortcutLabel, Slider, SpinButton, Spinner, SplitButton, Stack,
+    StatusIcon, StatusPage, Statusbar, Stepper, Surface, Switch, TabBar, TextView, ToggleButton,
+    ToggleGroup, Toolbar, ToolbarState, Tooltip, ViewMode, ViewSwitcher, WindowTitle,
 };
 use libluna_widgets::{
     ContentFit, NavigationSplitView, Orientation, OverlaySplitView, Sidebar, TabView, ToolbarView,
@@ -1325,6 +1328,19 @@ pub fn banner(paint: &mut PaintCtx, rect: Rect) {
         );
 }
 
+pub fn notification(paint: &mut PaintCtx, rect: Rect) {
+    let theme = *paint.theme;
+    let note = Notification::new("Nowa wersja libLuny")
+        .kind(NotificationKind::Info)
+        .body("Zainstalować aktualizację teraz?")
+        .action("Akceptuj")
+        .action("Odrzuć");
+    let h = note.height(&theme).min((rect.height() - 24.0).max(0.0));
+    let w = (rect.width() - 40.0).clamp(260.0, 440.0);
+    let area = Rect::from_xywh(rect.center().x - w / 2.0, rect.center().y - h / 2.0, w, h);
+    note.paint(paint, area);
+}
+
 pub fn toast(paint: &mut PaintCtx, rect: Rect) {
     let theme = *paint.theme;
     let w = (rect.width() - 60.0).min(280.0);
@@ -1614,4 +1630,291 @@ pub fn assistant(paint: &mut PaintCtx, rect: Rect) {
         "Cancel",
         "Next",
     );
+}
+
+// ── Styl (nowy standard libLuny) ────────────────────────────────────────────
+
+pub fn surface_style(paint: &mut PaintCtx, rect: Rect) {
+    let theme = *paint.theme;
+    let area = inner(rect);
+    let gap = 8.0;
+    let w = ((area.width() - gap * 2.0) / 3.0).max(0.0);
+    let h = (area.height() - 26.0).clamp(70.0, 150.0);
+    let y = rect.center().y - h / 2.0 - 8.0;
+    let rects: [Rect; 3] =
+        std::array::from_fn(|index| Rect::from_xywh(area.x() + index as f64 * (w + gap), y, w, h));
+    Surface::card().paint(paint, rects[0]);
+    paint_glass_card(paint, rects[1], theme.radius.medium);
+    paint_frosted_panel(paint, rects[2], theme.radius.medium);
+    for (index, label) in ["Surface", "Glass card", "Frosted"].into_iter().enumerate() {
+        paint.label_center(
+            rects[index].center().x,
+            rects[index].center().y,
+            label,
+            theme.typography.caption.size,
+            weight::MEDIUM,
+            theme.colors.text,
+        );
+    }
+}
+
+pub fn hero(paint: &mut PaintCtx, rect: Rect) {
+    let theme = *paint.theme;
+    let area = Rect::from_xywh(
+        rect.x() + 8.0,
+        rect.y() + 12.0,
+        (rect.width() - 16.0).max(120.0),
+        (rect.height() - 44.0).max(120.0),
+    );
+    let lay = hero_layout(area, &theme, paint.text, Some("Wycisz"));
+    paint_hero_panel(paint, area);
+    paint_hero_visual_card(paint, lay.visual, &theme);
+    let radius = (lay.visual.width().min(lay.visual.height()) * 0.28).clamp(18.0, 40.0);
+    let center = Point::new(
+        lay.visual.center().x,
+        lay.visual.y() + lay.visual.height() * 0.45,
+    );
+    paint_hero_disc(
+        paint,
+        center,
+        radius,
+        IconName::Volume,
+        true,
+        Some(0.62),
+        &theme,
+    );
+    let chips = [("62%".to_owned(), true), ("Wyjście".to_owned(), false)];
+    paint_hero_info(
+        paint,
+        &lay,
+        None,
+        "DŹWIĘK",
+        "Głośnik",
+        "Wbudowane wyjście audio",
+        &chips,
+        Some("Wycisz"),
+    );
+}
+
+pub fn icon_button(paint: &mut PaintCtx, rect: Rect) {
+    let theme = *paint.theme;
+    let side = 36.0;
+    let gap = 18.0;
+    let total = side * 4.0 + gap * 3.0;
+    let x = rect.center().x - total / 2.0;
+    let y = rect.center().y - side / 2.0 - 12.0;
+    let icons = [
+        IconName::Plus,
+        IconName::Settings,
+        IconName::Search,
+        IconName::Menu,
+    ];
+    let labels = ["normalny", "hover", "aktywny", "wyłączony"];
+    for (index, icon) in icons.into_iter().enumerate() {
+        let r = Rect::from_xywh(x + index as f64 * (side + gap), y, side, side);
+        let mut button = IconButton::new(icon).active(index == 2).enabled(index != 3);
+        if index == 1 {
+            button.set_hovered(true);
+        }
+        button.paint(paint, r);
+        paint.label_center(
+            r.center().x,
+            r.bottom() + 12.0,
+            labels[index],
+            theme.typography.caption.size,
+            weight::NORMAL,
+            theme.colors.dim_text,
+        );
+    }
+}
+
+pub fn icon_tile(paint: &mut PaintCtx, rect: Rect) {
+    let theme = *paint.theme;
+    let side = 42.0;
+    let gap = 22.0;
+    let total = side * 4.0 + gap * 3.0;
+    let x = rect.center().x - total / 2.0;
+    let y = rect.center().y - side / 2.0 - 10.0;
+    let icons = [
+        IconName::Palette,
+        IconName::Settings,
+        IconName::Moon,
+        IconName::Star,
+    ];
+    let styles = [
+        IconTileStyle::Neutral,
+        IconTileStyle::Accent,
+        IconTileStyle::Filled,
+        IconTileStyle::Plain,
+    ];
+    let labels = ["neutral", "accent", "filled", "plain"];
+    for index in 0..4 {
+        let r = Rect::from_xywh(x + index as f64 * (side + gap), y, side, side);
+        IconTile::new(icons[index])
+            .style(styles[index])
+            .paint(paint, r);
+        paint.label_center(
+            r.center().x,
+            r.bottom() + 14.0,
+            labels[index],
+            theme.typography.caption.size,
+            weight::NORMAL,
+            theme.colors.dim_text,
+        );
+    }
+}
+
+pub fn page_header(paint: &mut PaintCtx, rect: Rect) {
+    let header = PageHeader::new(IconName::Palette, "Wygląd i ikony")
+        .subtitle("Dostosuj wygląd środowiska Luna.");
+    header.paint(
+        paint,
+        Rect::from_xywh(
+            rect.x() + 16.0,
+            rect.y() + 16.0,
+            (rect.width() - 32.0).max(80.0),
+            (rect.height() - 32.0).max(60.0),
+        ),
+    );
+}
+
+pub fn toolbar(paint: &mut PaintCtx, rect: Rect) {
+    let theme = *paint.theme;
+    let area = inner(rect);
+    let bar = Rect::from_xywh(
+        area.x(),
+        area.y() + 10.0,
+        area.width(),
+        (area.height() * 0.38).clamp(38.0, 46.0),
+    );
+    paint_frosted_panel(paint, bar, theme.radius.medium);
+    let toolbar = Toolbar::new()
+        .icon(IconName::Settings)
+        .title("Ustawienia")
+        .button(0, IconName::Search)
+        .button(1, IconName::Info);
+    let pointer = Some(Point::new(bar.right() - 54.0, bar.center().y));
+    toolbar.paint(paint, bar, ToolbarState::pointer(pointer));
+
+    let back_bar = Rect::from_xywh(area.x(), bar.bottom() + 14.0, area.width(), 40.0);
+    paint_glass_card(paint, back_bar, theme.radius.medium);
+    let back = Toolbar::new()
+        .back(true)
+        .icon(IconName::Files)
+        .title("Dokumenty")
+        .button(0, IconName::Plus);
+    back.paint(paint, back_bar, ToolbarState::default());
+}
+
+pub fn appearance_tile(paint: &mut PaintCtx, rect: Rect) {
+    let theme = *paint.theme;
+    let area = inner(rect);
+    let gap = 10.0;
+    let w = ((area.width() - gap * 2.0) / 3.0).max(0.0);
+    let h = (area.height() - 24.0).clamp(104.0, 168.0);
+    let y = rect.center().y - h / 2.0 - 8.0;
+    let tiles = [
+        (AppearancePreview::Light, "Jasny", false),
+        (AppearancePreview::Dark, "Ciemny", true),
+        (AppearancePreview::System, "Auto", false),
+    ];
+    for (index, (preview, label, selected)) in tiles.into_iter().enumerate() {
+        let r = Rect::from_xywh(area.x() + index as f64 * (w + gap), y, w, h);
+        AppearanceTile::new(preview, label)
+            .selected(selected)
+            .paint(paint, r);
+    }
+    paint.label_center(
+        rect.center().x,
+        rect.bottom() - 14.0,
+        "Motyw jasny, ciemny lub automatyczny",
+        theme.typography.caption.size,
+        weight::NORMAL,
+        theme.colors.dim_text,
+    );
+}
+
+pub fn color_swatches(paint: &mut PaintCtx, rect: Rect) {
+    let theme = *paint.theme;
+    let colors: Vec<Color> = Accent::ALL.iter().map(|accent| accent.color()).collect();
+    let swatches = ColorSwatches::new(colors)
+        .selected(Some(4))
+        .dot(28.0)
+        .gap(14.0);
+    let (w, h) = swatches.size();
+    let strip = Rect::from_xywh(
+        rect.center().x - w / 2.0,
+        rect.center().y - h / 2.0 - 10.0,
+        w,
+        h,
+    );
+    swatches.paint(paint, strip);
+    paint.label_center(
+        rect.center().x,
+        rect.bottom() - 26.0,
+        "Wybierz kolor akcentu",
+        theme.typography.caption.size,
+        weight::NORMAL,
+        theme.colors.dim_text,
+    );
+}
+
+pub fn soft_glow(paint: &mut PaintCtx, rect: Rect) {
+    let theme = *paint.theme;
+    let area = inner(rect);
+    paint_glass_card(paint, area, theme.radius.medium);
+    paint.scene.push_clip_rounded(area, theme.radius.medium);
+    let colors = [
+        theme.colors.accent,
+        theme.colors.success,
+        theme.colors.warning,
+    ];
+    for (index, color) in colors.into_iter().enumerate() {
+        let center = Point::new(
+            area.x() + area.width() * (0.22 + index as f64 * 0.28),
+            area.center().y,
+        );
+        paint_soft_glow(paint, center, area.height() * 0.44, color, 0.18);
+    }
+    paint.scene.pop_clip();
+    for (index, label) in ["akcent", "sukces", "ostrzeżenie"].into_iter().enumerate() {
+        paint.label_center(
+            area.x() + area.width() * (0.22 + index as f64 * 0.28),
+            area.bottom() - 16.0,
+            label,
+            theme.typography.caption.size,
+            weight::NORMAL,
+            theme.colors.dim_text,
+        );
+    }
+}
+
+pub fn section_heading(paint: &mut PaintCtx, rect: Rect) {
+    let area = inner(rect);
+    let first = Rect::from_xywh(area.x(), area.y() + 34.0, area.width(), 30.0);
+    SectionHeading::new("Jak użyć")
+        .subtitle("model immediate")
+        .paint(paint, first);
+    let second = Rect::from_xywh(area.x(), area.y() + 82.0, area.width(), 30.0);
+    SectionHeading::new("Działający przykład").paint(paint, second);
+}
+
+pub fn code_block(paint: &mut PaintCtx, rect: Rect) {
+    let theme = *paint.theme;
+    let area = inner(rect);
+    let block = CodeBlock::new(
+        "let mut button = IconButton::new(IconName::Settings);\n\
+         button.set_hovered(hovered);\n\
+         button.paint(ctx, rect);\n\
+         // kliknięcie obsługuje aplikacja\n\
+         if button.click_at(rect, pos) { open(); }",
+    );
+    let h = block.height(&theme).min(area.height());
+    let r = Rect::from_xywh(
+        area.x(),
+        area.y() + (area.height() - h) / 2.0,
+        area.width(),
+        h,
+    );
+    block.paint(paint, r);
 }

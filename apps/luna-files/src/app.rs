@@ -24,7 +24,7 @@ use crate::prefs::Prefs;
 use crate::{archive, trash, ui};
 
 /// Odstęp między panelami w trybie dzielonym.
-pub const SPLIT_GAP: f64 = 4.0;
+pub const SPLIT_GAP: f64 = 8.0;
 
 /// Edycja ścieżki albo nazwy (pole tekstowe w pasku adresu).
 pub struct EditState {
@@ -600,6 +600,24 @@ impl App {
         self.ops.set_i18n(ops_i18n);
         self.rebuild_sidebar();
         self.status = self.status_text();
+        self.save_prefs();
+    }
+
+    /// Czy dolny pasek statusu ma być widoczny w tej klatce.
+    ///
+    /// Domyślnie pasek jest ukryty i pojawia się kontekstowo: przy zaznaczeniu,
+    /// trwającej operacji (kopiowanie/przenoszenie/archiwum) albo przeciąganiu.
+    pub fn status_bar_visible(&self) -> bool {
+        self.prefs.show_status_bar
+            || self.op_progress.is_some()
+            || !self.pane().view.selected_indices().is_empty()
+            || self.drag.as_ref().is_some_and(|drag| drag.active)
+            || self.extern_drag.is_some()
+    }
+
+    /// Włącza lub wyłącza stały pasek statusu.
+    pub fn set_show_status_bar(&mut self, show: bool) {
+        self.prefs.show_status_bar = show;
         self.save_prefs();
     }
 
@@ -1238,7 +1256,9 @@ impl App {
             }
         }
 
-        self.sidebar = NavList::new(entries).monochrome(true);
+        self.sidebar = NavList::new(entries)
+            .monochrome(true)
+            .accent_selection(true);
         self.sidebar.set_icons(icons);
         self.sidebar_actions = actions;
         self.sidebar_entry_action = mapping;

@@ -1,0 +1,8 @@
+[Unit]
+Description=Luna USB key auto-mount (/dev/%I)
+After=local-fs.target
+
+[Service]
+Type=oneshot
+ExecStart=@LUNA_USB_MOUNT@ attach %I
+TimeoutStartSec=30

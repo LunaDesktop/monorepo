@@ -121,8 +121,11 @@ impl DropDown {
     pub fn paint(&self, ctx: &mut PaintCtx, rect: Rect) {
         let theme = *ctx.theme;
         let colors = theme.colors;
-        ctx.scene
-            .fill_rounded_rect(rect, theme.radius.small, colors.card_bg);
+        ctx.scene.fill_rounded_rect(
+            rect,
+            theme.radius.small,
+            crate::glass::frosted_bg(&theme, colors.card_bg),
+        );
         if self.enabled && self.hovered {
             ctx.scene
                 .fill_rounded_rect(rect, theme.radius.small, colors.shade);

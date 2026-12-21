@@ -74,7 +74,7 @@ impl SearchBar {
         }
         let theme = *ctx.theme;
         let bar = self.reveal_rect(rect, &theme);
-        ctx.scene.fill_rect(bar, theme.colors.window_bg);
+        ctx.scene.fill_rect(bar, crate::glass::header_bg(&theme));
         let line = Rect::from_xywh(bar.x(), bar.bottom() - 1.0, bar.width(), 1.0);
         ctx.scene.fill_rect(line, theme.colors.border);
     }

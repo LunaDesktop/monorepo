@@ -13,9 +13,10 @@ use libluna_core::{
 };
 use libluna_render::{Scene, TextLayout};
 use libluna_widgets::{
-    is_activate_key, paint_focus_ring, paint_icon, paint_icon_themed, Banner, Button,
-    ButtonVariant, CheckButton, ControlsSide, HeaderBar, IconName, PaintCtx, ScrollDrag,
-    WindowControl,
+    edge_scrollbar_viewport, glass, hover_fill, is_activate_key, paint_focus_ring,
+    paint_glass_card, paint_icon, paint_icon_themed, paint_panel_edge, scrollbar_hover_at, Button,
+    ButtonVariant, CheckButton, ControlsSide, HeaderBar, IconName, IconTile, PaintCtx, ScrollDrag,
+    Toolbar, ToolbarState, WindowControl,
 };
 
 use crate::app::{Action, App};
@@ -170,11 +171,7 @@ pub fn layout(app: &App, size: Size, theme: &Theme, text: &dyn TextLayout) -> La
 
     let mut actions = Vec::new();
     if let Some(area) = banner {
-        let banner_widget = live_banner(app);
-        let rects = banner_widget.rects(area, theme, text);
-        if let Some(install) = rects.actions.first().copied() {
-            actions.push((Action::Install, install));
-        }
+        actions.push((Action::Install, live_action_rect(app, area, theme, text)));
     }
     for (index, action) in [Action::Store, Action::Settings, Action::Docs]
         .into_iter()
@@ -190,15 +187,10 @@ pub fn layout(app: &App, size: Size, theme: &Theme, text: &dyn TextLayout) -> La
         );
         actions.push((action, rect));
     }
-    let report_widget = report_banner(app);
-    if let Some(button) = report_widget
-        .rects(report, theme, text)
-        .actions
-        .first()
-        .copied()
-    {
-        actions.push((Action::Diagnostics, button));
-    }
+    actions.push((
+        Action::Diagnostics,
+        report_action_rect(app, report, theme, text),
+    ));
 
     Layout {
         header,
@@ -220,14 +212,20 @@ pub fn layout(app: &App, size: Size, theme: &Theme, text: &dyn TextLayout) -> La
     }
 }
 
-fn live_banner(app: &App) -> Banner {
+fn action_button_rect(area: Rect, label: &str, theme: &Theme, text: &dyn TextLayout) -> Rect {
+    let bh = theme.metrics.button.height;
+    let w = Button::new(label).width(text, theme).max(120.0);
+    Rect::from_xywh(area.right() - 20.0 - w, area.center().y - bh / 2.0, w, bh)
+}
+
+fn live_action_rect(app: &App, area: Rect, theme: &Theme, text: &dyn TextLayout) -> Rect {
     let system = libluna_services::os::name();
-    Banner::new(app.tr_args(
-        "You're running the {system} live image",
-        &[("system", &system)],
-    ))
-    .description(app.tr("Nothing is written to your disk until you confirm in the installer."))
-    .action(app.tr_args("Install {system}", &[("system", &system)]))
+    let label = app.tr_args("Install {system}", &[("system", &system)]);
+    action_button_rect(area, &label, theme, text)
+}
+
+fn report_action_rect(app: &App, area: Rect, theme: &Theme, text: &dyn TextLayout) -> Rect {
+    action_button_rect(area, &app.tr("Review in Settings"), theme, text)
 }
 
 /// Zawija tekst do zadanej szerokości (bez dzielenia słów).
@@ -324,13 +322,16 @@ pub fn paint(app: &App, scene: &mut Scene, size: Size, theme: &Theme, text: &dyn
     let colors = theme.colors;
     ctx.scene.fill_rect(Rect::from_size(size), colors.window_bg);
 
-    let header = HeaderBar::new()
-        .title(app.tr("Welcome to Luna"))
-        .controls(ControlsSide::Right);
+    let header = HeaderBar::new().controls(ControlsSide::Right);
     let hover_control = app
         .pointer
         .and_then(|p| header.control_at(lay.header, theme, p));
     header.paint(&mut ctx, lay.header, hover_control);
+    let toolbar = Toolbar::new()
+        .icon(IconName::Moon)
+        .title(app.tr("Welcome to Luna"));
+    let toolbar_area = header.controls_layout(lay.header, theme).content;
+    toolbar.paint(&mut ctx, toolbar_area, ToolbarState::pointer(app.pointer));
 
     ctx.scene.push_clip(lay.viewport);
 
@@ -370,7 +371,10 @@ pub fn paint(app: &App, scene: &mut Scene, size: Size, theme: &Theme, text: &dyn
     let mut scroll = app.scroll;
     scroll.set_content_height(lay.content_height);
     scroll.set_offset(lay.offset, lay.viewport);
-    scroll.paint_scrollbar(&mut ctx, lay.viewport);
+    scroll.paint_scrollbar(
+        &mut ctx,
+        edge_scrollbar_viewport(lay.viewport, Rect::from_size(size), theme),
+    );
 
     paint_footer(app, &mut ctx, lay.footer, lay.autostart, lay.actions.len());
 }
@@ -381,7 +385,7 @@ fn paint_hero(app: &App, ctx: &mut PaintCtx, area: Rect, wide: bool) {
     let colors = theme.colors;
     let radius = theme.radius.large.max(16.0);
 
-    ctx.scene.fill_rounded_rect(area, radius, colors.card_bg);
+    paint_glass_card(ctx, area, radius);
     ctx.scene.push_clip_rounded(area, radius);
 
     // Delikatna „zorza” z kół akcentu — bez gradientów, które nie istnieją w scenie.
@@ -418,6 +422,9 @@ fn paint_hero(app: &App, ctx: &mut PaintCtx, area: Rect, wide: bool) {
     ctx.scene.pop_clip();
     ctx.scene
         .stroke_rounded_rect(area, radius, 1.0, colors.border);
+    if glass::enabled(&theme) {
+        paint_panel_edge(ctx, area, radius);
+    }
 
     let pad = theme.spacing.xl.max(24.0);
     let text_x = area.x() + pad;
@@ -479,38 +486,99 @@ fn paint_hero(app: &App, ctx: &mut PaintCtx, area: Rect, wide: bool) {
 }
 
 /// Karta „Pomóż ulepszyć Lunę” — czysta informacja z jednym skrótem.
-fn report_banner(app: &App) -> Banner {
-    Banner::new(app.tr("Help improve Luna"))
-        .description(app.tr(
-            "Optional diagnostics — you review everything first; nothing is sent automatically.",
-        ))
-        .action(app.tr("Review in Settings"))
-}
-
 fn paint_report_banner(app: &App, ctx: &mut PaintCtx, area: Rect, focused: bool, hovered: bool) {
-    let banner = report_banner(app);
-    banner.paint(ctx, area);
-    let rects = banner.rects(area, ctx.theme, ctx.text);
-    if let Some(button_rect) = rects.actions.first().copied() {
-        let mut button = Button::new(app.tr("Review in Settings"));
-        button.set_hovered(hovered);
-        button.set_focused(focused);
-        button.paint(ctx, button_rect);
-    }
+    let theme = *ctx.theme;
+    let colors = theme.colors;
+    paint_glass_card(ctx, area, theme.radius.large);
+    let tile = Rect::from_xywh(area.x() + 18.0, area.center().y - 20.0, 40.0, 40.0);
+    IconTile::new(IconName::Shield).accent().paint(ctx, tile);
+    let button_rect = report_action_rect(app, area, &theme, ctx.text);
+    let text_x = tile.right() + 12.0;
+    let text_w = (button_rect.x() - 12.0 - text_x).max(60.0);
+    ctx.label_left(
+        text_x,
+        area.center().y - 10.0,
+        &fit_text(
+            ctx,
+            &app.tr("Help improve Luna"),
+            theme.typography.body.size,
+            weight::BOLD,
+            text_w,
+        ),
+        theme.typography.body.size,
+        weight::BOLD,
+        colors.text,
+    );
+    let description = app
+        .tr("Optional diagnostics — you review everything first; nothing is sent automatically.");
+    ctx.label_left(
+        text_x,
+        area.center().y + 12.0,
+        &fit_text(
+            ctx,
+            &description,
+            theme.typography.caption.size,
+            weight::NORMAL,
+            text_w,
+        ),
+        theme.typography.caption.size,
+        weight::NORMAL,
+        colors.dim_text,
+    );
+    let mut button = Button::new(app.tr("Review in Settings"));
+    button.set_hovered(hovered);
+    button.set_focused(focused);
+    button.paint(ctx, button_rect);
 }
 
 fn paint_live_banner(app: &App, ctx: &mut PaintCtx, area: Rect, focused: bool, hovered: bool) {
-    let banner = live_banner(app);
-    banner.paint(ctx, area);
-    let rects = banner.rects(area, ctx.theme, ctx.text);
-    if let Some(button_rect) = rects.actions.first().copied() {
-        let system = libluna_services::os::name();
-        let mut button = Button::new(app.tr_args("Install {system}", &[("system", &system)]))
-            .variant(ButtonVariant::Suggested);
-        button.set_hovered(hovered);
-        button.set_focused(focused);
-        button.paint(ctx, button_rect);
-    }
+    let theme = *ctx.theme;
+    let colors = theme.colors;
+    paint_glass_card(ctx, area, theme.radius.large);
+    let tile = Rect::from_xywh(area.x() + 18.0, area.center().y - 20.0, 40.0, 40.0);
+    IconTile::new(IconName::Download).accent().paint(ctx, tile);
+    let system = libluna_services::os::name();
+    let button_rect = live_action_rect(app, area, &theme, ctx.text);
+    let text_x = tile.right() + 12.0;
+    let text_w = (button_rect.x() - 12.0 - text_x).max(60.0);
+    let title = app.tr_args(
+        "You're running the {system} live image",
+        &[("system", &system)],
+    );
+    ctx.label_left(
+        text_x,
+        area.center().y - 10.0,
+        &fit_text(
+            ctx,
+            &title,
+            theme.typography.body.size,
+            weight::BOLD,
+            text_w,
+        ),
+        theme.typography.body.size,
+        weight::BOLD,
+        colors.text,
+    );
+    let description = app.tr("Nothing is written to your disk until you confirm in the installer.");
+    ctx.label_left(
+        text_x,
+        area.center().y + 12.0,
+        &fit_text(
+            ctx,
+            &description,
+            theme.typography.caption.size,
+            weight::NORMAL,
+            text_w,
+        ),
+        theme.typography.caption.size,
+        weight::NORMAL,
+        colors.dim_text,
+    );
+    let label = app.tr_args("Install {system}", &[("system", &system)]);
+    let mut button = Button::new(label).variant(ButtonVariant::Suggested);
+    button.set_hovered(hovered);
+    button.set_focused(focused);
+    button.paint(ctx, button_rect);
 }
 
 /// Nagłówek sekcji: mały akcentowy pasek + tytuł.
@@ -555,31 +623,22 @@ fn paint_tiles(app: &App, ctx: &mut PaintCtx, lay: &Layout) {
             .position(|(candidate, _)| *candidate == action);
         let focused = position.is_some_and(|index| app.focus.is_focused(index));
         let hovered = position.is_some_and(|index| app.hover == Some(index));
-        ctx.scene.fill_rounded_rect(rect, radius, colors.card_bg);
+        paint_glass_card(ctx, rect, radius);
         if hovered {
-            ctx.scene.fill_rounded_rect(rect, radius, colors.shade);
+            ctx.scene
+                .fill_rounded_rect(rect, radius, hover_fill(&theme));
             ctx.scene
                 .stroke_rounded_rect(rect, radius, 1.5, colors.accent);
-        } else {
-            ctx.scene
-                .stroke_rounded_rect(rect, radius, 1.0, colors.border);
         }
 
-        let icon_size = if lay.wide { 38.0 } else { 32.0 };
+        let icon_size = if lay.wide { 40.0 } else { 34.0 };
         let icon_rect = Rect::from_xywh(
             rect.x() + 14.0,
             rect.center().y - icon_size / 2.0,
             icon_size,
             icon_size,
         );
-        ctx.scene
-            .fill_rounded_rect(icon_rect, icon_size * 0.32, colors.accent.scale_alpha(0.14));
-        paint_icon(
-            ctx,
-            icon,
-            icon_rect.deflate(Insets::splat(icon_size * 0.22)),
-            colors.accent,
-        );
+        IconTile::new(icon).accent().paint(ctx, icon_rect);
 
         let text_x = icon_rect.right() + 12.0;
         let max_text = (rect.right() - 36.0 - text_x).max(48.0);
@@ -696,17 +755,54 @@ fn paint_news(app: &App, ctx: &mut PaintCtx, area: Rect) {
 }
 
 fn paint_error_banner(app: &App, ctx: &mut PaintCtx, message: &str, viewport: Rect) {
+    let theme = *ctx.theme;
+    let colors = theme.colors;
     let width = viewport.width().min(720.0) - 32.0;
     let area = Rect::from_xywh(
         viewport.center().x - width / 2.0,
         viewport.y() + 12.0,
         width,
-        52.0,
+        56.0,
     );
-    Banner::new(app.tr("Something went wrong"))
-        .kind(libluna_widgets::BannerKind::Error)
-        .description(message)
-        .paint(ctx, area);
+    paint_glass_card(ctx, area, theme.radius.medium);
+    ctx.scene.stroke_rounded_rect(
+        area,
+        theme.radius.medium,
+        1.0,
+        colors.error.scale_alpha(0.55),
+    );
+    let tile = Rect::from_xywh(area.x() + 12.0, area.center().y - 14.0, 28.0, 28.0);
+    IconTile::new(IconName::Info).neutral().paint(ctx, tile);
+    let text_x = tile.right() + 10.0;
+    let text_w = (area.right() - 14.0 - text_x).max(40.0);
+    ctx.label_left(
+        text_x,
+        area.center().y - 9.0,
+        &fit_text(
+            ctx,
+            &app.tr("Something went wrong"),
+            theme.typography.caption.size,
+            weight::BOLD,
+            text_w,
+        ),
+        theme.typography.caption.size,
+        weight::BOLD,
+        colors.error,
+    );
+    ctx.label_left(
+        text_x,
+        area.center().y + 9.0,
+        &fit_text(
+            ctx,
+            message,
+            theme.typography.caption.size,
+            weight::NORMAL,
+            text_w,
+        ),
+        theme.typography.caption.size,
+        weight::NORMAL,
+        colors.dim_text,
+    );
 }
 
 fn paint_footer(
@@ -719,7 +815,7 @@ fn paint_footer(
     let theme = *ctx.theme;
     let colors = theme.colors;
     let caption = theme.typography.caption;
-    ctx.scene.fill_rect(area, colors.window_bg);
+    ctx.scene.fill_rect(area, colors.shade);
     ctx.scene.fill_rect(
         Rect::from_xywh(area.x(), area.y(), area.width(), 1.0),
         colors.border,
@@ -788,10 +884,7 @@ fn paint_footer(
 /// Panel bez nagłówka — spójny z kartami libLuny, ale z własnym nagłówkiem sekcji.
 fn panel(ctx: &mut PaintCtx, area: Rect) {
     let theme = *ctx.theme;
-    ctx.scene
-        .fill_rounded_rect(area, theme.radius.large, theme.colors.card_bg);
-    ctx.scene
-        .stroke_rounded_rect(area, theme.radius.large, 1.0, theme.colors.border);
+    paint_glass_card(ctx, area, theme.radius.large);
 }
 
 /// Okrąg z prostokąta o zaokrąglonym promieniu (scena nie ma osobnego prymitywu).
@@ -853,13 +946,16 @@ pub fn handle_events(
     text: &dyn TextLayout,
 ) {
     let lay = layout(app, size, theme, text);
-    app.scroll.configure(lay.viewport, lay.content_height);
+    let scroll_vp = edge_scrollbar_viewport(lay.viewport, Rect::from_size(size), theme);
+    app.scroll.configure(scroll_vp, lay.content_height);
     app.focus.set_count(lay.actions.len() + 1);
 
     for event in events {
         match event {
             Event::PointerMotion { position, .. } => {
                 app.pointer = Some(*position);
+                app.scroll
+                    .set_hovered(scrollbar_hover_at(scroll_vp, *position, theme));
                 if matches!(app.scroll.handle_pointer(event, theme), ScrollDrag::Moved) {
                     continue;
                 }
@@ -868,6 +964,7 @@ pub fn handle_events(
             }
             Event::PointerLeave => {
                 app.pointer = None;
+                app.scroll.set_hovered(false);
                 app.hover = None;
                 app.dont_show_again_hovered = false;
             }

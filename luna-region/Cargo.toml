@@ -1,6 +1,6 @@
 [package]
 name = "luna-region"
-version = "0.0.9"
+version = "0.5.0"
 edition = "2021"
 license = "MPL-2.0"
 rust-version = "1.80"
@@ -11,8 +11,8 @@ description = "Region i kalendarz Luny: format daty, nazwy miesięcy i dni tygod
 resolver = "2"
 
 [dependencies]
-libluna-core = { path = "../libluna/crates/libluna-core", version = "0.1.0" }
-luna-i18n = { path = "../luna-i18n", version = "0.0.9" }
+libluna-core = { path = "../libluna/crates/libluna-core", version = "0.5.0" }
+luna-i18n = { path = "../luna-i18n", version = "0.5.0" }
 
 [profile.dev.package."*"]
 opt-level = 2

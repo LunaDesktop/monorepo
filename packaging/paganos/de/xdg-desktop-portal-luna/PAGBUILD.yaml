@@ -12,7 +12,7 @@
 # przez `luna-portals.conf` (dla pozostałych interfejsów zostaje fallback `gtk`).
 
 pkgname: xdg-desktop-portal-luna
-pkgver: '0.1.0'
+pkgver: '0.5.0'
 pkgrel: '1'
 pkgdesc: 'Natywny backend xdg-desktop-portal dla Luny: wybór plików i ustawienia wyglądu bez GTK/GNOME'
 url: 'https://git.paganlinux.eu/luna.git'

@@ -13,8 +13,9 @@ use libluna_core::{
 };
 use libluna_render::{Scene, TextLayout};
 use libluna_widgets::{
-    paint_icon, paint_icon_themed, Button, ButtonVariant, ControlsSide, HeaderBar, IconName,
-    MenuButton, PaintCtx, PathBar, ScrollDrag, ToggleButton, WindowControl,
+    edge_scrollbar_viewport, glass, hover_fill, paint_glass_card, paint_icon, paint_icon_themed,
+    paint_inner_surface, scrollbar_hover_at, Button, ButtonVariant, ControlsSide, HeaderBar,
+    IconButton, IconName, IconTile, MenuButton, PaintCtx, PathBar, ScrollDrag, WindowControl,
 };
 
 use crate::app::{display_dir, App, Mode};
@@ -22,8 +23,12 @@ use crate::model::{human_size, MediaItem, MediaKind};
 use crate::places;
 
 const STATUS_H: f64 = 28.0;
-const SIDEBAR_W: f64 = 194.0;
+const SIDEBAR_W: f64 = 214.0;
 const DETAILS_W: f64 = 292.0;
+const SIDEBAR_ROW_H: f64 = 34.0;
+const SIDEBAR_ROW_GAP: f64 = 2.0;
+const CONTENT_MARGIN: f64 = 10.0;
+const PANEL_GAP: f64 = 10.0;
 const PAD: f64 = 10.0;
 const TILE_MIN: f64 = 170.0;
 const TILE_GAP: f64 = 12.0;
@@ -180,55 +185,61 @@ fn layout(app: &App, size: Size, theme: &Theme) -> Layout {
         0.0
     };
     let sidebar = Rect::from_xywh(body.x(), body.y(), sidebar_w, body.height());
-    let after_sidebar = Rect::from_xywh(
-        sidebar.right(),
-        body.y(),
-        (body.right() - sidebar.right()).max(1.0),
-        body.height(),
+    // Główna karta z marginesami okna — oddzielona od bocznego menu.
+    let main_left = sidebar.right() + CONTENT_MARGIN;
+    let main = Rect::from_xywh(
+        main_left,
+        body.y() + CONTENT_MARGIN,
+        (size.width - CONTENT_MARGIN - main_left).max(1.0),
+        (body.height() - 2.0 * CONTENT_MARGIN).max(1.0),
     );
-    let folders_h = if app.mode == Mode::Gallery && !app.folders.is_empty() {
-        38.0
-    } else {
-        0.0
-    };
-    let folders = Rect::from_xywh(
-        after_sidebar.x(),
-        after_sidebar.y(),
-        after_sidebar.width(),
-        folders_h,
-    );
-    let inner = Rect::from_xywh(
-        after_sidebar.x(),
-        after_sidebar.y() + folders_h,
-        after_sidebar.width(),
-        (after_sidebar.height() - folders_h).max(1.0),
-    );
-    let details = if app.details && inner.width() > 720.0 {
+    let details = if app.details && main.width() > 720.0 {
         Some(Rect::from_xywh(
-            inner.right() - DETAILS_W,
-            inner.y(),
+            main.right() - DETAILS_W,
+            main.y(),
             DETAILS_W,
-            inner.height(),
+            main.height(),
         ))
     } else {
         None
     };
     let content = match details {
         Some(details) => Rect::from_xywh(
-            inner.x(),
-            inner.y(),
-            (details.x() - inner.x()).max(1.0),
-            inner.height(),
+            main.x(),
+            main.y(),
+            (details.x() - PANEL_GAP - main.x()).max(1.0),
+            main.height(),
         ),
-        None => inner,
+        None => main,
     };
+    let folders_h = if app.mode == Mode::Gallery && !app.folders.is_empty() {
+        42.0
+    } else {
+        0.0
+    };
+    let folders = if folders_h > 0.0 {
+        Rect::from_xywh(
+            content.x() + 4.0,
+            content.y() + 6.0,
+            (content.width() - 8.0).max(1.0),
+            30.0,
+        )
+    } else {
+        Rect::from_xywh(0.0, 0.0, 0.0, 0.0)
+    };
+    let grid = Rect::from_xywh(
+        content.x(),
+        content.y() + folders_h,
+        content.width(),
+        (content.height() - folders_h).max(1.0),
+    );
     Layout {
         window: size,
         header,
         sidebar,
         folders,
         content,
-        grid: content,
+        grid,
         status,
         details,
     }
@@ -384,6 +395,7 @@ pub fn paint(app: &App, scene: &mut Scene, size: Size, theme: &Theme, text: &dyn
 
     if app.mode == Mode::Gallery {
         paint_sidebar(&mut ctx, app, &lay);
+        paint_glass_card(&mut ctx, lay.content, theme.radius.large);
         paint_folders(&mut ctx, app, &lay);
         paint_gallery(&mut ctx, app, &lay);
     } else {
@@ -425,7 +437,7 @@ fn paint_header_widgets(ctx: &mut PaintCtx, app: &App, hdr: &HeaderWidgets) {
     bar.set_hovered(pointer.and_then(|p| bar.index_at(hdr.path, ctx.text, ctx.theme, p)));
     bar.paint(ctx, hdr.path);
 
-    let mut details = ToggleButton::new("i").active(app.details);
+    let mut details = IconButton::new(IconName::Info).active(app.details);
     details.set_hovered(hovered(hdr.details));
     details.paint(ctx, hdr.details);
 
@@ -435,12 +447,23 @@ fn paint_header_widgets(ctx: &mut PaintCtx, app: &App, hdr: &HeaderWidgets) {
     menu.paint(ctx, hdr.menu);
 }
 
+fn sidebar_inner(rect: Rect) -> Rect {
+    rect.deflate(Insets::new(PAD, 12.0, PAD, 12.0))
+}
+
 fn paint_sidebar(ctx: &mut PaintCtx, app: &App, lay: &Layout) {
     if lay.sidebar.width() <= 0.0 {
         return;
     }
-    ctx.scene
-        .fill_rect(lay.sidebar, ctx.theme.colors.sidebar_bg);
+    let theme = *ctx.theme;
+    let colors = theme.colors;
+    let glass_on = glass::enabled(&theme);
+    let fill = if glass_on {
+        colors.sidebar_bg
+    } else {
+        colors.sidebar_bg.lerp(colors.window_bg, 0.28)
+    };
+    ctx.scene.fill_rect(lay.sidebar, fill);
     ctx.scene.fill_rect(
         Rect::from_xywh(
             lay.sidebar.right() - 1.0,
@@ -448,53 +471,71 @@ fn paint_sidebar(ctx: &mut PaintCtx, app: &App, lay: &Layout) {
             1.0,
             lay.sidebar.height(),
         ),
-        ctx.theme.colors.border,
+        colors.border.scale_alpha(0.8),
     );
-    let inner = lay.sidebar.deflate(Insets::new(PAD, 12.0, 0.0, 12.0));
+    if glass_on {
+        ctx.scene.fill_rect(
+            Rect::from_xywh(
+                lay.sidebar.right() - 2.0,
+                lay.sidebar.y(),
+                1.0,
+                lay.sidebar.height(),
+            ),
+            Color::WHITE.with_alpha(0.05 * theme.glass),
+        );
+    }
+    let inner = sidebar_inner(lay.sidebar);
     let places_label = app.tr("Places");
     ctx.label_left(
-        inner.x(),
+        inner.x() + 8.0,
         inner.y() + 12.0,
         &places_label,
-        ctx.theme.typography.caption.size,
+        theme.typography.caption.size,
         weight::BOLD,
-        ctx.theme.colors.dim_text,
+        colors.dim_text,
     );
-    let row_h = 34.0;
     let mut y = inner.y() + 30.0;
     for place in &app.places {
-        let row = Rect::from_xywh(inner.x(), y, inner.width(), row_h);
+        let row = Rect::from_xywh(inner.x(), y, inner.width(), SIDEBAR_ROW_H);
         let active = app.dir == place.path;
         let hovered = app.pointer.is_some_and(|p| row.contains(p));
         if active {
             ctx.scene
-                .fill_rounded_rect(row, 8.0, ctx.theme.colors.accent.scale_alpha(0.18));
+                .fill_rounded_rect(row, theme.radius.medium, colors.accent);
         } else if hovered {
             ctx.scene
-                .fill_rounded_rect(row, 8.0, ctx.theme.colors.shade);
+                .fill_rounded_rect(row, theme.radius.medium, hover_fill(&theme));
         }
         let color = if active {
-            ctx.theme.colors.accent
+            colors.accent_fg
         } else {
-            ctx.theme.colors.text
+            colors.text
         };
-        let icon = Rect::from_xywh(row.x() + 8.0, row.center().y - 9.0, 18.0, 18.0);
+        let icon = Rect::from_xywh(row.x() + 10.0, row.center().y - 9.0, 18.0, 18.0);
         paint_icon_themed(ctx, place.icon, icon, color, IconTheme::Monochrome);
         ctx.label_left(
-            row.x() + 34.0,
+            row.x() + 36.0,
             row.center().y,
             &ellipsize(
                 &place.label,
-                row.width() - 42.0,
-                ctx.theme.typography.body.size,
-                weight::MEDIUM,
+                (row.width() - 46.0).max(0.0),
+                theme.typography.body.size,
+                if active {
+                    weight::MEDIUM
+                } else {
+                    weight::NORMAL
+                },
                 ctx.text,
             ),
-            ctx.theme.typography.body.size,
-            weight::MEDIUM,
+            theme.typography.body.size,
+            if active {
+                weight::MEDIUM
+            } else {
+                weight::NORMAL
+            },
             color,
         );
-        y += row_h + 2.0;
+        y += SIDEBAR_ROW_H + SIDEBAR_ROW_GAP;
     }
 }
 
@@ -502,47 +543,39 @@ fn paint_folders(ctx: &mut PaintCtx, app: &App, lay: &Layout) {
     if lay.folders.height() <= 0.0 {
         return;
     }
-    ctx.scene.fill_rect(lay.folders, ctx.theme.colors.window_bg);
-    ctx.scene.fill_rect(
-        Rect::from_xywh(
-            lay.folders.x(),
-            lay.folders.bottom() - 1.0,
-            lay.folders.width(),
-            1.0,
-        ),
-        ctx.theme.colors.border,
-    );
+    let theme = *ctx.theme;
     for (index, rect) in folder_chips(app, lay.folders, ctx.theme, ctx.text) {
         let hovered = app.pointer.is_some_and(|p| rect.contains(p));
-        ctx.scene.fill_rounded_rect(
-            rect,
-            8.0,
-            if hovered {
-                ctx.theme.colors.shade
-            } else {
-                ctx.theme.colors.card_bg
-            },
-        );
-        paint_icon(
+        paint_inner_surface(ctx, rect, theme.radius.small);
+        if hovered {
+            ctx.scene
+                .fill_rounded_rect(rect, theme.radius.small, hover_fill(&theme));
+        }
+        paint_icon_themed(
             ctx,
-            IconName::Files,
-            Rect::from_xywh(rect.x() + 7.0, rect.center().y - 8.0, 16.0, 16.0),
-            ctx.theme.colors.dim_text,
+            IconName::Folder,
+            Rect::from_xywh(rect.x() + 8.0, rect.center().y - 8.0, 16.0, 16.0),
+            if hovered {
+                theme.colors.text
+            } else {
+                theme.colors.dim_text
+            },
+            IconTheme::Monochrome,
         );
         let label = ellipsize(
             &app.folders[index].0,
-            rect.width() - 34.0,
-            ctx.theme.typography.caption.size,
+            (rect.width() - 34.0).max(0.0),
+            theme.typography.caption.size,
             weight::MEDIUM,
             ctx.text,
         );
         ctx.label_left(
-            rect.x() + 28.0,
+            rect.x() + 30.0,
             rect.center().y,
             &label,
-            ctx.theme.typography.caption.size,
+            theme.typography.caption.size,
             weight::MEDIUM,
-            ctx.theme.colors.text,
+            theme.colors.text,
         );
     }
 }
@@ -570,7 +603,7 @@ fn paint_gallery(ctx: &mut PaintCtx, app: &App, lay: &Layout) {
     if app.items.is_empty() {
         let center = g.area.center();
         let icon = Rect::from_xywh(center.x - 32.0, center.y - 70.0, 64.0, 64.0);
-        paint_icon(ctx, IconName::Image, icon, ctx.theme.colors.dim_text);
+        IconTile::new(IconName::Image).neutral().paint(ctx, icon);
         let empty_label = app.tr("No media in this folder");
         ctx.label_center(
             center.x,
@@ -613,7 +646,8 @@ fn paint_gallery(ctx: &mut PaintCtx, app: &App, lay: &Layout) {
         paint_tile(ctx, app, index, tile, &g);
     }
     ctx.scene.pop_clip();
-    app.scroll.paint_scrollbar(ctx, g.area);
+    app.scroll
+        .paint_scrollbar(ctx, edge_scrollbar_viewport(g.area, lay.grid, ctx.theme));
 }
 
 fn paint_thumb_image(
@@ -626,11 +660,11 @@ fn paint_thumb_image(
     if area.width() <= 0.0 || area.height() <= 0.0 {
         return;
     }
+    ctx.scene.push_clip_rounded(area, 7.0);
     if white_background {
         ctx.scene
             .fill_rect(area, Color::from_rgba8(0xff, 0xff, 0xff, 0xff));
     }
-    ctx.scene.push_clip(area);
     let (iw, ih) = (image.width.max(1) as f64, image.height.max(1) as f64);
     let scale = if cover {
         (area.width() / iw).max(area.height() / ih)
@@ -653,23 +687,25 @@ fn paint_tile(ctx: &mut PaintCtx, app: &App, index: usize, tile: Rect, g: &GridM
     let hovered = app.pointer.is_some_and(|p| tile.contains(p));
     let theme = ctx.theme;
 
-    ctx.scene
-        .fill_rounded_rect(tile, 10.0, theme.colors.card_bg);
+    paint_inner_surface(ctx, tile, theme.radius.medium);
     if selected {
+        ctx.scene.fill_rounded_rect(
+            tile,
+            theme.radius.medium,
+            theme.colors.accent.scale_alpha(0.12),
+        );
         ctx.scene
-            .stroke_rounded_rect(tile, 10.0, 2.0, theme.colors.accent);
-    } else {
-        ctx.scene
-            .stroke_rounded_rect(tile, 10.0, 1.0, theme.colors.border);
+            .stroke_rounded_rect(tile, theme.radius.medium, 2.0, theme.colors.accent);
     }
 
     let thumb = Rect::from_xywh(
-        tile.x() + 4.0,
-        tile.y() + 4.0,
-        (tile.width() - 8.0).max(1.0),
-        (g.thumb_h - 8.0).max(1.0),
+        tile.x() + 5.0,
+        tile.y() + 5.0,
+        (tile.width() - 10.0).max(1.0),
+        (g.thumb_h - 10.0).max(1.0),
     );
-    ctx.scene.fill_rounded_rect(thumb, 7.0, theme.colors.shade);
+    ctx.scene
+        .fill_rounded_rect(thumb, theme.radius.small, theme.colors.shade);
 
     match app.thumbs.get(&item.path) {
         Some(image) => paint_thumb_image(
@@ -783,7 +819,7 @@ fn paint_tile(ctx: &mut PaintCtx, app: &App, index: usize, tile: Rect, g: &GridM
 }
 
 fn paint_status(ctx: &mut PaintCtx, app: &App, lay: &Layout) {
-    ctx.scene.fill_rect(lay.status, ctx.theme.colors.window_bg);
+    ctx.scene.fill_rect(lay.status, ctx.theme.colors.shade);
     ctx.scene.fill_rect(
         Rect::from_xywh(lay.status.x(), lay.status.y(), lay.status.width(), 1.0),
         ctx.theme.colors.border,
@@ -829,27 +865,26 @@ fn paint_status(ctx: &mut PaintCtx, app: &App, lay: &Layout) {
 
 fn paint_details(ctx: &mut PaintCtx, app: &App, rect: Rect) {
     let theme = *ctx.theme;
-    ctx.scene.fill_rect(rect, theme.colors.sidebar_bg);
-    ctx.scene.fill_rect(
-        Rect::from_xywh(rect.x(), rect.y(), 1.0, rect.height()),
-        theme.colors.border,
-    );
-    let inner = rect.deflate(Insets::new(14.0, 14.0, 14.0, 14.0));
+    paint_glass_card(ctx, rect, theme.radius.large);
+    let inner = rect.deflate(Insets::new(16.0, 14.0, 16.0, 14.0));
+    let tile = Rect::from_xywh(inner.x(), inner.y(), 28.0, 28.0);
+    IconTile::new(IconName::Info).neutral().paint(ctx, tile);
     let details_title = app.tr("Details");
-    ctx.label_left(
-        inner.x(),
-        inner.y() + 10.0,
+    ctx.label_left_fit(
+        tile.right() + 10.0,
+        tile.center().y,
         &details_title,
         theme.typography.heading.size,
         weight::BOLD,
         theme.colors.text,
+        (inner.right() - tile.right() - 10.0).max(0.0),
     );
 
     let Some(item) = app.shown_item() else {
         let empty_label = app.tr("No media in this folder");
         ctx.label_left(
             inner.x(),
-            inner.y() + 42.0,
+            inner.y() + 46.0,
             &empty_label,
             theme.typography.body.size,
             weight::NORMAL,
@@ -859,10 +894,9 @@ fn paint_details(ctx: &mut PaintCtx, app: &App, rect: Rect) {
     };
 
     // Podgląd / miniatura.
-    let preview_h = (inner.width() * 0.56).min(164.0);
-    let preview = Rect::from_xywh(inner.x(), inner.y() + 26.0, inner.width(), preview_h);
-    ctx.scene
-        .fill_rounded_rect(preview, 8.0, theme.colors.shade);
+    let preview_h = (inner.width() * 0.56).min(160.0);
+    let preview = Rect::from_xywh(inner.x(), inner.y() + 40.0, inner.width(), preview_h);
+    paint_inner_surface(ctx, preview, theme.radius.medium);
     match app.thumbs.get(&item.path) {
         Some(image) => paint_thumb_image(
             ctx,
@@ -872,8 +906,8 @@ fn paint_details(ctx: &mut PaintCtx, app: &App, rect: Rect) {
             item.kind == MediaKind::Pdf,
         ),
         None => {
-            let side = 38.0;
-            paint_icon(
+            let side = 44.0;
+            paint_icon_themed(
                 ctx,
                 item.kind.icon(),
                 Rect::from_xywh(
@@ -883,6 +917,7 @@ fn paint_details(ctx: &mut PaintCtx, app: &App, rect: Rect) {
                     side,
                 ),
                 theme.colors.dim_text,
+                IconTheme::Monochrome,
             );
         }
     }
@@ -896,14 +931,14 @@ fn paint_details(ctx: &mut PaintCtx, app: &App, rect: Rect) {
     );
     ctx.label_left(
         inner.x(),
-        preview.bottom() + 16.0,
+        preview.bottom() + 18.0,
         &name,
         theme.typography.body.size,
         weight::BOLD,
         theme.colors.text,
     );
 
-    let mut y = preview.bottom() + 42.0;
+    let mut y = preview.bottom() + 44.0;
     let mut row = |label: &str, value: &str, y: &mut f64| {
         ctx.label_left(
             inner.x(),
@@ -1078,7 +1113,15 @@ fn word_distance(word: &crate::decode::PdfWord, x: f32, y: f32) -> f32 {
 
 fn paint_viewer(ctx: &mut PaintCtx, app: &App, lay: &Layout) {
     let canvas = lay.content;
-    ctx.scene.fill_rect(canvas, MEDIA_BG);
+    let theme = *ctx.theme;
+    let viewer_bg = if glass::enabled(&theme) {
+        theme.colors.view_bg
+    } else {
+        MEDIA_BG
+    };
+    let radius = theme.radius.large;
+    ctx.scene.fill_rounded_rect(canvas, radius, viewer_bg);
+    ctx.scene.push_clip_rounded(canvas, radius);
 
     if let Some(image) = &app.viewer.image {
         if let Some(dest) = image_dest(app, canvas) {
@@ -1139,6 +1182,9 @@ fn paint_viewer(ctx: &mut PaintCtx, app: &App, lay: &Layout) {
         paint_viewer_overlay(ctx, app, item, canvas);
     }
     paint_viewer_controls(ctx, app, canvas);
+    ctx.scene.pop_clip();
+    ctx.scene
+        .stroke_rounded_rect(canvas, radius, 1.0, theme.colors.border);
 }
 
 fn paint_audio_placeholder(ctx: &mut PaintCtx, app: &App, area: Rect, item: &MediaItem) {
@@ -1509,7 +1555,7 @@ pub fn handle_events(
 ) {
     let lay = layout(app, size, theme);
     let hdr = header_widgets(&lay, theme);
-    sync_metrics(app, &lay);
+    sync_metrics(app, &lay, theme);
     let _ = text;
 
     // Modal „O aplikacji” blokuje resztę.
@@ -1605,9 +1651,15 @@ pub fn handle_events(
             },
             Event::PointerMotion { position, .. } => {
                 app.pointer = Some(*position);
-                if app.scroll.is_dragging() && app.mode == Mode::Gallery {
-                    app.scroll.drag(*position, theme);
-                    continue;
+                if app.mode == Mode::Gallery {
+                    let g = grid_metrics(app.items.len(), lay.grid);
+                    let bar = edge_scrollbar_viewport(g.area, lay.grid, theme);
+                    app.scroll
+                        .set_hovered(scrollbar_hover_at(bar, *position, theme));
+                    if app.scroll.is_dragging() {
+                        app.scroll.drag(*position, theme);
+                        continue;
+                    }
                 }
                 if lay.header.contains(*position) {
                     app.controls_hover = HeaderBar::new()
@@ -1631,11 +1683,13 @@ pub fn handle_events(
             Event::PointerLeave => {
                 app.pointer = None;
                 app.controls_hover = None;
+                app.scroll.set_hovered(false);
             }
             Event::Scroll(se) => {
                 if app.mode == Mode::Gallery {
                     let g = grid_metrics(app.items.len(), lay.grid);
-                    if g.area.contains(se.position) {
+                    let bar = edge_scrollbar_viewport(g.area, lay.grid, theme);
+                    if g.area.contains(se.position) || bar.contains(se.position) {
                         app.scroll.handle_wheel(event);
                     }
                 } else if app.viewer.image.is_some() && lay.content.contains(se.position) {
@@ -1655,7 +1709,7 @@ pub fn handle_events(
     }
 }
 
-fn sync_metrics(app: &mut App, lay: &Layout) {
+fn sync_metrics(app: &mut App, lay: &Layout, theme: &Theme) {
     if app.mode == Mode::Viewer {
         if let Some(item) = app.items.get(app.viewer.index) {
             let (path, kind) = (item.path.clone(), item.kind);
@@ -1664,7 +1718,10 @@ fn sync_metrics(app: &mut App, lay: &Layout) {
         return;
     }
     let g = grid_metrics(app.items.len(), lay.grid);
-    app.scroll.configure(g.area, g.content_h);
+    app.scroll.configure(
+        edge_scrollbar_viewport(g.area, lay.grid, theme),
+        g.content_h,
+    );
     let (start, end) = g.visible_range(app.scroll.offset());
     let end = end.min(app.items.len());
     let items = &app.items;
@@ -1853,7 +1910,10 @@ fn on_left_press(
 
     // Galeria.
     let g = grid_metrics(app.items.len(), lay.grid);
-    app.scroll.configure(g.area, g.content_h);
+    app.scroll.configure(
+        edge_scrollbar_viewport(g.area, lay.grid, theme),
+        g.content_h,
+    );
     if app.scroll.press(p, theme) == ScrollDrag::Captured {
         return;
     }
@@ -1909,15 +1969,15 @@ fn tile_at(len: usize, g: &GridMetrics, offset: f64, p: Point) -> Option<usize> 
 }
 
 fn sidebar_row_at(app: &App, rect: Rect, p: Point) -> Option<usize> {
-    let inner = rect.deflate(Insets::new(PAD, 12.0, 0.0, 12.0));
-    let row_h = 34.0;
+    let inner = sidebar_inner(rect);
+    let step = SIDEBAR_ROW_H + SIDEBAR_ROW_GAP;
     let start_y = inner.y() + 30.0;
     if p.x < inner.x() || p.x > inner.right() || p.y < start_y {
         return None;
     }
-    let index = ((p.y - start_y) / (row_h + 2.0)).floor() as usize;
-    let within = (p.y - start_y) - index as f64 * (row_h + 2.0);
-    (within <= row_h && index < app.places.len()).then_some(index)
+    let index = ((p.y - start_y) / step).floor() as usize;
+    let within = (p.y - start_y) - index as f64 * step;
+    (within <= SIDEBAR_ROW_H && index < app.places.len()).then_some(index)
 }
 
 fn reveal_selected(app: &mut App, lay: &Layout) {

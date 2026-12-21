@@ -20,11 +20,14 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::Instant;
 
 use libluna_core::style::weight;
-use libluna_core::{ButtonState, Color, Event, KeyEvent, Point, PointerButton, Rect, Size, Theme};
+use libluna_core::{
+    ButtonState, Color, Event, IconTheme, KeyEvent, Point, PointerButton, Rect, Size, Theme,
+};
 use libluna_i18n::LunaI18n;
 use libluna_render::TextLayout;
 use libluna_widgets::{
-    clipboard_command, Button, ButtonVariant, Entry, PaintCtx, Surface, TextClipboardCommand,
+    clipboard_command, hover_fill, paint_glass_card, paint_icon_themed, Button, ButtonVariant,
+    Entry, IconButton, IconName, PaintCtx, Surface, TextClipboardCommand,
 };
 
 use crate::app::App;
@@ -1094,11 +1097,9 @@ pub fn paint(app: &mut App, ctx: &mut PaintCtx, lay: &Layout) {
     let theme = *ctx.theme;
     let colors = theme.colors;
     let panel = lay.chat;
-    ctx.scene.fill_rect(panel, colors.sidebar_bg);
-    ctx.scene.fill_rect(
-        Rect::from_xywh(panel.x(), panel.y(), 1.0, panel.height()),
-        colors.border,
-    );
+    paint_glass_card(ctx, panel, theme.radius.large);
+    ctx.scene
+        .stroke_rounded_rect(panel, theme.radius.large, 1.0, colors.border);
 
     let title = plugin_name(app).unwrap_or_else(|| app.tr("AI Assistant"));
     ctx.label_left(
@@ -1127,15 +1128,16 @@ pub fn paint(app: &mut App, ctx: &mut PaintCtx, lay: &Layout) {
     // Zębatka — ustawienia wtyczki bez wychodzenia z czatu.
     if app.chat.hover_gear {
         ctx.scene
-            .fill_rounded_rect(lay.chat_gear, theme.radius.small, colors.shade);
+            .fill_rounded_rect(lay.chat_gear, theme.radius.small, hover_fill(&theme));
     }
-    libluna_widgets::paint_icon(
+    paint_icon_themed(
         ctx,
-        libluna_widgets::IconName::Settings,
+        IconName::Settings,
         lay.chat_gear.deflate(libluna_core::Insets::splat(5.0)),
         colors.text,
+        IconTheme::Monochrome,
     );
-    let mut close = Button::new("×");
+    let mut close = IconButton::new(IconName::Close);
     close.set_hovered(app.chat.hover_close);
     close.paint(ctx, lay.chat_close);
 
@@ -1197,9 +1199,9 @@ pub fn paint(app: &mut App, ctx: &mut PaintCtx, lay: &Layout) {
     send.paint(ctx, lay.chat_send);
 
     let status_rect = Rect::from_xywh(
-        panel.x() + PAD,
+        lay.chat_messages.x() + PAD,
         lay.chat_input.y() - FOOTER_H,
-        panel.width() - 2.0 * PAD,
+        (lay.chat_messages.width() - 2.0 * PAD).max(0.0),
         FOOTER_H,
     );
     if let Some(status) = app.chat.status.as_deref() {

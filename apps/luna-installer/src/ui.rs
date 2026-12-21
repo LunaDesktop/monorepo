@@ -10,9 +10,10 @@ use libluna_core::{
 use libluna_i18n::LunaI18n;
 use libluna_render::{Scene, TextLayout};
 use libluna_widgets::{
-    paint_icon, Assistant, Banner, BannerKind, Button, ButtonVariant, ControlsSide, Entry,
-    HeaderBar, IconName, PaintCtx, Popover, PopoverPlacement, ProgressBar, ScrollDrag, Spinner,
-    WindowControl,
+    edge_scrollbar_viewport, hover_fill, paint_close_button, paint_frosted_panel, paint_glass_card,
+    paint_icon, paint_inner_surface, scrollbar_hover_at, Assistant, Button, ButtonVariant,
+    ControlsSide, Entry, HeaderBar, IconName, IconTile, PaintCtx, ProgressBar, ScrollDrag, Spinner,
+    Toolbar, ToolbarState, WindowControl,
 };
 
 use crate::app::{App, Hit, PickerKind, Step};
@@ -31,6 +32,8 @@ const ENTRY_H: f64 = 62.0;
 pub struct Layout {
     pub header: Rect,
     pub area: Rect,
+    /// Karta główna (kreator albo ekran postępu/końca) z marginesami okna.
+    pub card: Rect,
     pub viewport: Rect,
     pub content_height: f64,
     pub offset: f64,
@@ -237,18 +240,23 @@ pub fn layout(app: &App, size: Size, theme: &Theme, text: &dyn TextLayout) -> La
         size.width,
         (size.height - header.bottom()).max(0.0),
     );
+    let card = area.deflate(Insets::splat(14.0));
     let mut layout = Layout {
         header,
         area,
+        card,
         viewport: area,
         ..Layout::default()
     };
 
     if app.step.is_wizard() {
         let assistant = wizard_assistant(app);
-        let content = assistant
-            .content_rect(area, theme)
-            .deflate(Insets::symmetric(theme.spacing.sm, PAD));
+        let content = assistant.content_rect(card, theme).deflate(Insets::new(
+            PAD,
+            theme.spacing.md,
+            PAD,
+            theme.spacing.md,
+        ));
         layout.viewport = Rect::from_xywh(
             content.x(),
             content.y() + 52.0,
@@ -256,12 +264,12 @@ pub fn layout(app: &App, size: Size, theme: &Theme, text: &dyn TextLayout) -> La
             (content.height() - 52.0).max(0.0),
         );
         let (cancel_label, next_label) = assistant_labels(app.step, &app.i18n().borrow());
-        let [cancel, next] = assistant.buttons(area, text, theme, &cancel_label, &next_label);
+        let [cancel, next] = assistant.buttons(card, text, theme, &cancel_label, &next_label);
         layout.cancel = Some(cancel);
         layout.next = Some(next);
-        layout.footer = Some(assistant.footer_rect(area, theme));
+        layout.footer = Some(assistant.footer_rect(card, theme));
     } else {
-        layout.viewport = area.deflate(Insets::symmetric(theme.spacing.lg, PAD));
+        layout.viewport = card.deflate(Insets::new(24.0, 18.0, 24.0, 18.0));
     }
 
     let mut stack = Stack::new(layout.viewport);
@@ -296,30 +304,33 @@ fn layout_picker(app: &App, area: Rect) -> Option<PickerLayout> {
         width,
         height,
     );
+    let pad = 18.0;
+    let tile = 32.0;
     let title = Rect::from_xywh(
-        panel.x() + 16.0,
-        panel.y() + 10.0,
-        panel.width() - 60.0,
-        28.0,
+        panel.x() + pad + tile + 10.0,
+        panel.y() + 16.0,
+        panel.width() - 2.0 * pad - tile - 10.0 - 36.0,
+        tile,
     );
-    let close = Rect::from_xywh(panel.right() - 40.0, panel.y() + 10.0, 28.0, 28.0);
+    let close = Rect::from_xywh(panel.right() - pad - 28.0, panel.y() + 18.0, 28.0, 28.0);
     let search = picker.kind.searchable().then(|| {
         Rect::from_xywh(
-            panel.x() + 14.0,
-            panel.y() + 48.0,
-            panel.width() - 28.0,
-            38.0,
+            panel.x() + pad,
+            panel.y() + 64.0,
+            panel.width() - 2.0 * pad,
+            36.0,
         )
     });
     let list_top = search
-        .map(|rect| rect.bottom() + 8.0)
-        .unwrap_or(panel.y() + 48.0);
-    let list = Rect::from_xywh(
-        panel.x() + 8.0,
+        .map(|rect| rect.bottom() + 10.0)
+        .unwrap_or(panel.y() + 64.0);
+    let list_surface = Rect::from_xywh(
+        panel.x() + pad,
         list_top,
-        panel.width() - 16.0,
-        (panel.bottom() - 8.0 - list_top).max(0.0),
+        panel.width() - 2.0 * pad,
+        (panel.bottom() - pad - list_top).max(0.0),
     );
+    let list = list_surface.deflate(Insets::splat(6.0));
     let items = app.picker_items();
     let content_height = items.len() as f64 * 36.0;
     let max_offset = (content_height - list.height()).max(0.0);
@@ -333,7 +344,7 @@ fn layout_picker(app: &App, area: Rect) -> Option<PickerLayout> {
                 Rect::from_xywh(
                     list.x(),
                     list.y() + index as f64 * 36.0 - offset,
-                    list.width(),
+                    (list.width() - 8.0).max(0.0),
                     34.0,
                 ),
             )
@@ -562,11 +573,11 @@ fn layout_progress(app: &App, stack: &mut Stack, layout: &mut Layout, theme: &Th
 }
 
 fn layout_done(app: &App, stack: &mut Stack, layout: &mut Layout) {
-    let margin = PAD;
-    let y = layout.area.bottom() - 56.0;
+    let margin = 22.0;
+    let y = layout.card.bottom() - 22.0 - 38.0;
     let width = 150.0;
     let gap = 12.0;
-    let right = layout.area.right() - margin;
+    let right = layout.card.right() - margin;
     let close = Rect::from_xywh(right - width, y, width, 38.0);
     layout.rows.push((Hit::Close, close));
     let save = Rect::from_xywh(right - 2.0 * width - gap, y, width, 38.0);
@@ -591,18 +602,24 @@ pub fn paint(app: &App, scene: &mut Scene, size: Size, theme: &Theme, text: &dyn
         .fill_rect(Rect::from_size(size), theme.colors.window_bg);
 
     let system = libluna_services::os::name();
-    let header = HeaderBar::new()
-        .title(app.tr_args("Install {system}", &[("system", &system)]))
-        .controls(ControlsSide::Right);
+    let header = HeaderBar::new().controls(ControlsSide::Right);
     let hover_control = app
         .pointer
         .and_then(|point| header.control_at(lay.header, theme, point));
     header.paint(&mut ctx, lay.header, hover_control);
+    let toolbar = Toolbar::new()
+        .icon(IconName::Download)
+        .title(app.tr_args("Install {system}", &[("system", &system)]));
+    let toolbar_area = header.controls_layout(lay.header, theme).content;
+    toolbar.paint(&mut ctx, toolbar_area, ToolbarState::pointer(app.pointer));
 
+    let radius = theme.radius.large;
+    paint_glass_card(&mut ctx, lay.card, radius);
+    ctx.scene.push_clip_rounded(lay.card, radius);
     if app.step.is_wizard() {
         let assistant = wizard_assistant(app);
         let (cancel_label, next_label) = assistant_labels(app.step, &app.i18n().borrow());
-        assistant.paint(&mut ctx, lay.area, &cancel_label, &next_label);
+        assistant.paint(&mut ctx, lay.card, &cancel_label, &next_label);
     }
 
     paint_step_title(app, &mut ctx, &lay);
@@ -621,12 +638,18 @@ pub fn paint(app: &App, scene: &mut Scene, size: Size, theme: &Theme, text: &dyn
         Step::Done => paint_done(app, &mut ctx, &lay),
     }
     ctx.scene.pop_clip();
+    ctx.scene.pop_clip();
+    ctx.scene
+        .stroke_rounded_rect(lay.card, radius, 1.0, theme.colors.border);
 
     paint_fixed_controls(app, &mut ctx, &lay);
     let mut scroll = app.scroll;
     scroll.set_content_height(lay.content_height);
     scroll.set_offset(lay.offset, lay.viewport);
-    scroll.paint_scrollbar(&mut ctx, lay.viewport);
+    scroll.paint_scrollbar(
+        &mut ctx,
+        edge_scrollbar_viewport(lay.viewport, lay.card, theme),
+    );
 
     if let Some(message) = &app.banner {
         paint_banner(&mut ctx, message, lay.area, &app.i18n().borrow());
@@ -646,31 +669,35 @@ fn paint_picker(app: &App, ctx: &mut PaintCtx, lay: &Layout) {
     let theme = *ctx.theme;
     let colors = theme.colors;
     ctx.scene
-        .fill_rect(lay.area, Color::rgba(0.0, 0.0, 0.0, 0.35));
-    Popover::new(PopoverPlacement::Below).paint(ctx, picker_layout.panel);
+        .fill_rect(lay.area, Color::rgba(0.0, 0.0, 0.0, 0.45));
+    paint_frosted_panel(ctx, picker_layout.panel, theme.radius.large);
+    let tile = Rect::from_xywh(
+        picker_layout.panel.x() + 18.0,
+        picker_layout.panel.y() + 16.0,
+        32.0,
+        32.0,
+    );
+    IconTile::new(IconName::Sliders).accent().paint(ctx, tile);
     let picker_title = picker.kind.title(&app.i18n().borrow());
-    ctx.scene.fill_rect(picker_layout.title, colors.window_bg);
-    ctx.label_left(
+    ctx.label_left_fit(
         picker_layout.title.x(),
         picker_layout.title.center().y,
         &picker_title,
-        theme.typography.body.size,
+        theme.typography.heading.size,
         weight::BOLD,
         colors.text,
+        picker_layout.title.width(),
     );
-    if app.hover == Some(Hit::PickerClose) {
-        ctx.scene
-            .fill_rounded_rect(picker_layout.close, theme.radius.small, colors.shade);
-    }
-    paint_icon(
+    paint_close_button(
         ctx,
-        IconName::Close,
-        picker_layout.close.deflate(Insets::splat(7.0)),
-        colors.text,
+        picker_layout.close,
+        app.hover == Some(Hit::PickerClose),
     );
     if let Some(search) = picker_layout.search {
         picker.query.paint(ctx, search);
     }
+    let list_surface = picker_layout.list.inflate(Insets::splat(6.0));
+    paint_inner_surface(ctx, list_surface, theme.radius.medium);
     let items = app.picker_items();
     ctx.scene.push_clip(picker_layout.list);
     if items.is_empty() {
@@ -692,14 +719,19 @@ fn paint_picker(app: &App, ctx: &mut PaintCtx, lay: &Layout) {
         }
         let hovered = app.hover == Some(Hit::PickerRow(*index));
         let highlighted = picker.selected == *index;
-        let bg = if item.selected {
-            colors.accent.scale_alpha(0.14)
+        if item.selected {
+            ctx.scene
+                .fill_rounded_rect(*rect, theme.radius.small, colors.accent.scale_alpha(0.16));
+            ctx.scene.stroke_rounded_rect(
+                *rect,
+                theme.radius.small,
+                1.0,
+                colors.accent.scale_alpha(0.45),
+            );
         } else if highlighted || hovered {
-            colors.shade
-        } else {
-            colors.card_bg
-        };
-        ctx.scene.fill_rounded_rect(*rect, theme.radius.small, bg);
+            ctx.scene
+                .fill_rounded_rect(*rect, theme.radius.small, hover_fill(&theme));
+        }
         if highlighted {
             ctx.scene
                 .stroke_rounded_rect(*rect, theme.radius.small, 1.0, colors.accent);
@@ -736,7 +768,8 @@ fn paint_picker(app: &App, ctx: &mut PaintCtx, lay: &Layout) {
     let mut scroll = picker.scroll;
     scroll.set_content_height(picker_layout.content_height);
     scroll.set_offset(picker_layout.offset, picker_layout.list);
-    scroll.paint_scrollbar(ctx, picker_layout.list);
+    let bar_vp = edge_scrollbar_viewport(picker_layout.list, picker_layout.panel, &theme);
+    scroll.paint_scrollbar(ctx, bar_vp);
 }
 
 fn paint_step_title(app: &App, ctx: &mut PaintCtx, lay: &Layout) {
@@ -786,14 +819,10 @@ fn paint_welcome(app: &App, ctx: &mut PaintCtx, lay: &Layout) {
     let colors = theme.colors;
     let area = lay.viewport;
     let icon = Rect::from_xywh(area.x(), area.y(), 56.0, 56.0);
-    ctx.scene
-        .fill_rounded_rect(icon, 28.0, colors.accent.scale_alpha(0.14));
-    paint_icon(
-        ctx,
-        IconName::App,
-        icon.deflate(Insets::splat(13.0)),
-        colors.accent,
-    );
+    IconTile::new(IconName::App)
+        .accent()
+        .radius_ratio(0.5)
+        .paint(ctx, icon);
     let system = libluna_services::os::name();
     ctx.label_left(
         icon.right() + theme.spacing.md,
@@ -899,26 +928,28 @@ fn paint_network(app: &App, ctx: &mut PaintCtx, lay: &Layout) {
     } else {
         colors.error
     };
-    ctx.scene
-        .fill_rounded_rect(status, theme.radius.medium, colors.card_bg);
-    ctx.scene
-        .stroke_rounded_rect(status, theme.radius.medium, 1.0, colors.border);
-    ctx.label_left(
-        status.x() + theme.spacing.md,
+    paint_inner_surface(ctx, status, theme.radius.medium);
+    let tile = Rect::from_xywh(status.x() + 12.0, status.center().y - 16.0, 32.0, 32.0);
+    IconTile::new(IconName::Wifi).neutral().paint(ctx, tile);
+    let text_x = tile.right() + 12.0;
+    ctx.label_left_fit(
+        text_x,
         status.center().y - 8.0,
         &app.network.status(&i18n),
         theme.typography.body.size,
         weight::MEDIUM,
         color,
+        (status.right() - 14.0 - text_x).max(0.0),
     );
     if let Some(interface) = &app.network.interface {
-        ctx.label_left(
-            status.x() + theme.spacing.md,
+        ctx.label_left_fit(
+            text_x,
             status.center().y + 12.0,
             &i18n.tr_args("Interface: {name}", &[("name", interface)]),
             theme.typography.caption.size,
             weight::NORMAL,
             colors.dim_text,
+            (status.right() - 14.0 - text_x).max(0.0),
         );
     }
     if let Some(rect) = lay.row(Hit::RetryNetwork) {
@@ -962,19 +993,28 @@ fn paint_requirements(app: &App, ctx: &mut PaintCtx, lay: &Layout) {
             Level::Warning => colors.warning,
             Level::Error => colors.error,
         };
-        ctx.scene
-            .fill_rounded_rect(*rect, theme.radius.small, colors.card_bg);
+        paint_inner_surface(ctx, *rect, theme.radius.medium);
+        ctx.scene.fill_rounded_rect(
+            Rect::from_xywh(
+                rect.x() + 7.0,
+                rect.y() + 10.0,
+                3.0,
+                (rect.height() - 20.0).max(0.0),
+            ),
+            1.5,
+            color,
+        );
         ctx.label_left(
-            rect.x() + theme.spacing.md,
-            rect.y() + 12.0,
+            rect.x() + 18.0,
+            rect.y() + 13.0,
             &check.title,
             theme.typography.body.size,
             weight::MEDIUM,
             colors.text,
         );
         ctx.label_left(
-            rect.x() + theme.spacing.md,
-            rect.y() + 30.0,
+            rect.x() + 18.0,
+            rect.y() + 31.0,
             &ellipsize(
                 ctx,
                 &check.detail,
@@ -1102,17 +1142,11 @@ fn paint_disk(app: &App, ctx: &mut PaintCtx, lay: &Layout) {
 fn paint_select_row(ctx: &mut PaintCtx, rect: Rect, value: &str, hovered: bool) {
     let theme = *ctx.theme;
     let colors = theme.colors;
-    ctx.scene.fill_rounded_rect(
-        rect,
-        theme.radius.small,
-        if hovered {
-            colors.shade
-        } else {
-            colors.card_bg
-        },
-    );
-    ctx.scene
-        .stroke_rounded_rect(rect, theme.radius.small, 1.0, colors.border);
+    paint_inner_surface(ctx, rect, theme.radius.medium);
+    if hovered {
+        ctx.scene
+            .fill_rounded_rect(rect, theme.radius.medium, hover_fill(&theme));
+    }
     let label = ellipsize(
         ctx,
         value,
@@ -1121,7 +1155,7 @@ fn paint_select_row(ctx: &mut PaintCtx, rect: Rect, value: &str, hovered: bool) 
         weight::MEDIUM,
     );
     ctx.label_left(
-        rect.x() + 12.0,
+        rect.x() + 14.0,
         rect.center().y,
         &label,
         theme.typography.body.size,
@@ -1165,6 +1199,15 @@ fn paint_account(app: &App, ctx: &mut PaintCtx, lay: &Layout) {
 }
 
 fn paint_summary(app: &App, ctx: &mut PaintCtx, lay: &Layout) {
+    if let (Some(first), Some(last)) = (lay.summary_rows.first(), lay.summary_rows.last()) {
+        let group = Rect::from_xywh(
+            first.2.x() - 8.0,
+            first.2.y() - 4.0,
+            first.2.width() + 16.0,
+            last.2.bottom() - first.2.y() + 8.0,
+        );
+        paint_inner_surface(ctx, group, ctx.theme.radius.medium);
+    }
     for (label, value, rect) in &lay.summary_rows {
         let label_width = rect.width() * 0.38;
         let value_width = rect.width() * 0.58;
@@ -1183,7 +1226,7 @@ fn paint_summary(app: &App, ctx: &mut PaintCtx, lay: &Layout) {
             weight::MEDIUM,
         );
         ctx.label_left(
-            rect.x(),
+            rect.x() + 8.0,
             rect.center().y,
             &label,
             ctx.theme.typography.body.size,
@@ -1191,7 +1234,7 @@ fn paint_summary(app: &App, ctx: &mut PaintCtx, lay: &Layout) {
             ctx.theme.colors.dim_text,
         );
         ctx.label_right(
-            rect.right() - 14.0,
+            rect.right() - 10.0,
             rect.center().y,
             &value,
             ctx.theme.typography.body.size,
@@ -1255,10 +1298,7 @@ fn paint_progress(app: &App, ctx: &mut PaintCtx, lay: &Layout) {
     if !app.show_log {
         return;
     }
-    ctx.scene
-        .fill_rounded_rect(log_area, theme.radius.medium, colors.card_bg);
-    ctx.scene
-        .stroke_rounded_rect(log_area, theme.radius.medium, 1.0, colors.border);
+    paint_inner_surface(ctx, log_area, theme.radius.medium);
     ctx.scene.push_clip(log_area.deflate(Insets::splat(10.0)));
     let line_h = theme.typography.caption.line_height;
     let visible = ((log_area.height() - 20.0) / line_h).floor().max(0.0) as usize;
@@ -1287,7 +1327,7 @@ fn paint_done(app: &App, ctx: &mut PaintCtx, lay: &Layout) {
     } else {
         (colors.error, IconName::Close)
     };
-    let area = lay.area;
+    let area = lay.card;
     let circle = Rect::from_xywh(area.center().x - 32.0, area.y() + 30.0, 64.0, 64.0);
     ctx.scene
         .fill_rounded_rect(circle, 32.0, color.scale_alpha(0.14));
@@ -1535,12 +1575,39 @@ fn paint_check_row(ctx: &mut PaintCtx, rect: Rect, label: &str, checked: bool, h
 }
 
 fn paint_banner(ctx: &mut PaintCtx, message: &str, area: Rect, i18n: &LunaI18n) {
+    let theme = *ctx.theme;
+    let colors = theme.colors;
     let width = (area.width().min(780.0) - 2.0 * PAD).max(160.0);
-    let banner = Rect::from_xywh(area.center().x - width / 2.0, area.y() + 10.0, width, 58.0);
-    Banner::new(i18n.tr("Notice"))
-        .kind(BannerKind::Error)
-        .description(message)
-        .paint(ctx, banner);
+    let banner = Rect::from_xywh(area.center().x - width / 2.0, area.y() + 10.0, width, 60.0);
+    paint_glass_card(ctx, banner, theme.radius.medium);
+    ctx.scene.stroke_rounded_rect(
+        banner,
+        theme.radius.medium,
+        1.0,
+        colors.error.scale_alpha(0.55),
+    );
+    let tile = Rect::from_xywh(banner.x() + 12.0, banner.center().y - 15.0, 30.0, 30.0);
+    IconTile::new(IconName::Info).neutral().paint(ctx, tile);
+    let text_x = tile.right() + 10.0;
+    let text_w = (banner.right() - 14.0 - text_x).max(40.0);
+    ctx.label_left_fit(
+        text_x,
+        banner.center().y - 11.0,
+        &i18n.tr("Notice"),
+        theme.typography.caption.size,
+        weight::BOLD,
+        colors.error,
+        text_w,
+    );
+    ctx.label_left_fit(
+        text_x,
+        banner.center().y + 10.0,
+        message,
+        theme.typography.caption.size,
+        weight::NORMAL,
+        colors.dim_text,
+        text_w,
+    );
 }
 
 /// Filtrowane listy używane zarówno w układzie, jak i w rysowaniu.
@@ -1561,7 +1628,8 @@ pub fn handle_events(
     text: &dyn TextLayout,
 ) {
     let lay = layout(app, size, theme, text);
-    app.scroll.configure(lay.viewport, lay.content_height);
+    let scroll_vp = edge_scrollbar_viewport(lay.viewport, Rect::from_size(size), theme);
+    app.scroll.configure(scroll_vp, lay.content_height);
     if let (Some(picker_layout), Some(picker)) = (&lay.picker, &mut app.picker) {
         picker
             .scroll
@@ -1572,6 +1640,8 @@ pub fn handle_events(
         match event {
             Event::PointerMotion { position, .. } => {
                 app.pointer = Some(*position);
+                app.scroll
+                    .set_hovered(scrollbar_hover_at(scroll_vp, *position, theme));
                 let mut dragging = false;
                 if let Some(picker) = &mut app.picker {
                     dragging = matches!(
@@ -1588,6 +1658,7 @@ pub fn handle_events(
             Event::PointerLeave => {
                 app.pointer = None;
                 app.hover = None;
+                app.scroll.set_hovered(false);
             }
             Event::Scroll(_) => {
                 let mut handled = false;

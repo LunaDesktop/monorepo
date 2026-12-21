@@ -45,7 +45,7 @@ impl Popover {
         self.open = open;
     }
 
-/// Toggles the state; returns the new state.
+    /// Toggles the state; returns the new state.
     pub fn toggle(&mut self) -> bool {
         self.open = !self.open;
         self.open
@@ -55,7 +55,7 @@ impl Popover {
         self.open = false;
     }
 
-/// Places the panel of size `size` at `anchor`, clamping to `viewport`.
+    /// Places the panel of size `size` at `anchor`, clamping to `viewport`.
     pub fn place(&self, anchor: Rect, size: Size, viewport: Rect, theme: &Theme) -> Rect {
         let margin = theme.spacing.sm;
         let gap = theme.spacing.xs.max(6.0);
@@ -72,18 +72,15 @@ impl Popover {
         Rect::from_xywh(x, y, size.width, size.height)
     }
 
-/// Whether a click at `p` should close the popover (outside the panel and outside the anchor).
+    /// Whether a click at `p` should close the popover (outside the panel and outside the anchor).
     pub fn dismiss_at(&self, panel: Rect, anchor: Rect, p: Point) -> bool {
         !panel.contains(p) && !anchor.contains(p)
     }
 
-/// Draws the panel chrome (card background + border).
+    /// Draws the panel chrome (card background + border).
     pub fn paint(&self, ctx: &mut PaintCtx, panel: Rect) {
         let theme = *ctx.theme;
-        ctx.scene
-            .fill_rounded_rect(panel, theme.radius.medium, theme.colors.card_bg);
-        ctx.scene
-            .stroke_rounded_rect(panel, theme.radius.medium, 1.0, theme.colors.border);
+        crate::glass::paint_frosted_panel(ctx, panel, theme.radius.medium);
     }
 }
 

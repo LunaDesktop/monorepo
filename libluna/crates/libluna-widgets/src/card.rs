@@ -44,10 +44,16 @@ impl Card {
     /// Draws the card; returns the content area.
     pub fn paint(&self, ctx: &mut PaintCtx, rect: Rect) -> Rect {
         let theme = *ctx.theme;
+        if crate::glass::enabled(&theme) {
+            crate::glass::paint_panel_shadow(ctx, rect, theme.radius.large);
+        }
         ctx.scene
             .fill_rounded_rect(rect, theme.radius.large, theme.colors.card_bg);
         ctx.scene
             .stroke_rounded_rect(rect, theme.radius.large, 1.0, theme.colors.border);
+        if crate::glass::enabled(&theme) {
+            crate::glass::paint_panel_edge(ctx, rect, theme.radius.large);
+        }
 
         let h = self.header_height(&theme);
         ctx.label_left(

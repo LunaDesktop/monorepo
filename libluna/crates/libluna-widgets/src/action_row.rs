@@ -13,6 +13,8 @@ use crate::ctx::PaintCtx;
 pub struct ActionRow {
     title: String,
     subtitle: Option<String>,
+    /// Extra space on the left (for a leading icon tile).
+    leading: f64,
 }
 
 impl ActionRow {
@@ -20,12 +22,23 @@ impl ActionRow {
         Self {
             title: title.into(),
             subtitle: None,
+            leading: 0.0,
         }
     }
 
     pub fn subtitle(mut self, subtitle: impl Into<String>) -> Self {
         self.subtitle = Some(subtitle.into());
         self
+    }
+
+    /// Reserves `width` logical pixels on the left for a leading graphic (icon tile, avatar…).
+    pub fn leading(mut self, width: f64) -> Self {
+        self.leading = width.max(0.0);
+        self
+    }
+
+    pub fn leading_width(&self) -> f64 {
+        self.leading
     }
 
     pub fn title(&self) -> &str {
@@ -51,7 +64,7 @@ impl ActionRow {
     pub fn paint(&self, ctx: &mut PaintCtx, rect: Rect, suffix_width: f64) -> Rect {
         let theme = *ctx.theme;
         let pad = theme.metrics.row.pad_x;
-        let x = rect.x() + pad;
+        let x = rect.x() + pad + self.leading;
         match &self.subtitle {
             Some(subtitle) => {
                 // Odstęp zależy od rozmiaru tekstu — przy skali dostępności (150 %)

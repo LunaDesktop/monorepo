@@ -1,0 +1,82 @@
+# Motyw „Pastel” — miękkie, pastelowe barwy w wariantach jasnym i ciemnym.
+#
+# Wygląd (kolory) zmienia się razem z trybem jasny/ciemny wybranym
+# w Ustawieniach → Wygląd → Tryb motywu. Geometria jest wspólna.
+::Name - Pastel
+::Description - Miękkie pastelowe kolory w wersji jasnej i ciemnej
+decorations: colorful
+
+spacing:
+-xs: 4
+-sm: 7
+-md: 12
+-lg: 18
+-xl: 24
+
+radius:
+-small: 7
+-medium: 11
+-large: 15
+
+metrics:
+-headerbar.height: 38
+-button.height: 34
+-switch.width: 44
+-switch.height: 24
+-card.header: 42
+
+[light]
+colors:
+-window_bg: #FAF6F9
+-view_bg: #FFFDFF
+-card_bg: #FFFFFF
+-headerbar_bg: #F1E6EE
+-sidebar_bg: #F4EBF4
+-text: #39313E
+-dim_text: #7F7387
+-accent: #A85C86
+-accent_fg: #FFFFFF
+-border: #E3D6E6
+-shade: #0000000F
+-error: #C75B6A
+-warning: #A8761F
+-success: #4E9474
+
+syntax:
+-keyword: #9A4F8C
+-type_name: #9A6A1F
+-function: #3C6BA8
+-string: #3E8060
+-number: #A85B3C
+-comment: #8A7E92
+-operator: #6A5A8C
+-constant: #A85B3C
+-variable: #39313E
+
+[dark]
+colors:
+-window_bg: #211D26
+-view_bg: #1B1820
+-card_bg: #2B2532
+-headerbar_bg: #2A2430
+-sidebar_bg: #26212C
+-text: #F4ECF5
+-dim_text: #B9AFC0
+-accent: #E39BC0
+-accent_fg: #2A1C26
+-border: #453B4F
+-shade: #FFFFFF16
+-error: #F08A96
+-warning: #F2CA7E
+-success: #8BD9B4
+
+syntax:
+-keyword: #D99AC8
+-type_name: #EBC17E
+-function: #9DB8EF
+-string: #A8D8B9
+-number: #F0A68A
+-comment: #8B8194
+-operator: #C3B3E6
+-constant: #F0A68A
+-variable: #F4ECF5

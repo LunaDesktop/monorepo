@@ -8,7 +8,7 @@
 use libluna_core::style::weight;
 use libluna_core::{Point, Rect, Theme};
 use libluna_i18n::LunaI18n;
-use libluna_widgets::{icon, IconName, PaintCtx};
+use libluna_widgets::{hover_fill, icon, IconName, PaintCtx};
 
 use crate::model::{format_mtime, human_size, DirView, Kind, SortKey};
 
@@ -125,12 +125,15 @@ pub fn paint_with_i18n(
     let c = columns(rect, theme);
     let rows = rows_rect(rect);
 
-    // Nagłówek
+    // Nagłówek — delikatny pasek w karcie panelu (bez ostrego pełnego tła).
     let header = Rect::from_xywh(rect.x(), rect.y(), rect.width(), HEADER_H);
-    ctx.scene.fill_rect(header, colors.headerbar_bg);
-    ctx.scene.fill_rect(
-        Rect::from_xywh(header.x(), header.bottom() - 1.0, header.width(), 1.0),
-        colors.border,
+    ctx.scene
+        .fill_rounded_rect(header, theme.radius.small, colors.shade.scale_alpha(0.45));
+    ctx.scene.stroke_rounded_rect(
+        header,
+        theme.radius.small,
+        1.0,
+        colors.border.scale_alpha(0.45),
     );
     let caption = theme.typography.caption.size;
     let arrow = if dir.ascending() { "▲" } else { "▼" };
@@ -147,7 +150,7 @@ pub fn paint_with_i18n(
             i18n.tr(label).to_owned()
         };
         let color = if dir.sort_key() == key {
-            colors.text
+            colors.accent
         } else {
             colors.dim_text
         };
@@ -162,29 +165,45 @@ pub fn paint_with_i18n(
                 color,
             );
         } else {
-            ctx.label_left(area.x() + 10.0, cy, &text, caption, weight::MEDIUM, color);
+            ctx.label_left(area.x() + 12.0, cy, &text, caption, weight::MEDIUM, color);
         }
     }
 
     // Wiersze (wirtualizacja)
     ctx.scene.push_clip(rows);
     let row_h = theme.metrics.itemview.row_h;
-    let icon_side = (theme.metrics.itemview.icon * 0.64).clamp(12.0, (row_h - 8.0).max(12.0));
+    let icon_side = (theme.metrics.itemview.icon * 0.9).clamp(16.0, (row_h - 10.0).max(16.0));
     let first = ((0.0f64).max(scroll / row_h)).floor() as usize;
     let visible = (rows.height() / row_h).ceil() as usize + 2;
     let visible_indices = dir.visible();
     for i in first..(first + visible).min(visible_indices.len()) {
         let entry = &dir.entries[visible_indices[i]];
         let r = row_rect(rows, i, scroll, theme);
-        if selection.binary_search(&i).is_ok() {
-            ctx.scene
-                .fill_rounded_rect(r, theme.radius.small, colors.shade.scale_alpha(1.8));
+        let selected = selection.binary_search(&i).is_ok();
+        let highlight = Rect::from_xywh(
+            r.x() + 4.0,
+            r.y() + 2.0,
+            (r.width() - 8.0).max(0.0),
+            (r.height() - 4.0).max(0.0),
+        );
+        if selected {
+            ctx.scene.fill_rounded_rect(
+                highlight,
+                theme.radius.small,
+                colors.accent.scale_alpha(0.18),
+            );
+            ctx.scene.stroke_rounded_rect(
+                highlight,
+                theme.radius.small,
+                1.0,
+                colors.accent.scale_alpha(0.35),
+            );
         } else if hovered == Some(i) {
             ctx.scene
-                .fill_rounded_rect(r, theme.radius.small, colors.shade);
+                .fill_rounded_rect(highlight, theme.radius.small, hover_fill(theme));
         }
         let icon_box = Rect::from_xywh(
-            r.x() + 10.0,
+            r.x() + 12.0,
             r.center().y - icon_side / 2.0,
             icon_side,
             icon_side,
@@ -200,7 +219,11 @@ pub fn paint_with_i18n(
             r.center().y,
             &entry.name,
             theme.typography.body.size,
-            weight::NORMAL,
+            if selected {
+                weight::MEDIUM
+            } else {
+                weight::NORMAL
+            },
             name_color,
         );
         if !entry.is_dir {
@@ -214,7 +237,7 @@ pub fn paint_with_i18n(
             );
         }
         ctx.label_left(
-            c.kind.x() + 10.0,
+            c.kind.x() + 12.0,
             r.center().y,
             &entry.kind.label_in(i18n),
             theme.typography.caption.size,
@@ -222,7 +245,7 @@ pub fn paint_with_i18n(
             colors.dim_text,
         );
         ctx.label_left(
-            c.modified.x() + 10.0,
+            c.modified.x() + 12.0,
             r.center().y,
             &format_mtime(entry.modified),
             theme.typography.caption.size,
@@ -233,7 +256,7 @@ pub fn paint_with_i18n(
     ctx.scene.pop_clip();
 }
 
-fn draw_kind(
+pub(crate) fn draw_kind(
     ctx: &mut PaintCtx,
     kind: Kind,
     rect: Rect,

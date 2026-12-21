@@ -18,3 +18,6 @@ Clear history = Verlauf löschen
 No calculations yet = Noch keine Berechnungen
 Standard and scientific calculator for the Luna desktop. = Standard- und Wissenschaftsrechner für die Luna-Arbeitsumgebung.
 All calculations run locally. No history is saved and no network requests are made. = Alle Berechnungen laufen lokal. Es wird kein Verlauf gespeichert und es werden keine Netzwerkanfragen gestellt.
+Click an entry to insert its result = Klicke einen Eintrag, um das Ergebnis einzufügen
+Angle unit and start mode = Winkeleinheit und Startmodus
+All calculations run locally. History stays on this device and no network requests are made. = Alle Berechnungen laufen lokal. Der Verlauf bleibt auf diesem Gerät und es werden keine Netzwerkanfragen gestellt.

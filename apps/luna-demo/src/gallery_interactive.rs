@@ -1,24 +1,37 @@
 //! Interaktywne przykłady widgetów w dokumentacji.
 //!
 //! Każdy wpis z [`Kind`] ma prawdziwy, działający przykład: kliknięcia i klawisze
-//! zmieniają stan, który rysowany jest przez widgety z `libluna-widgets`. Wpisy
-//! [`Kind::Static`] są nadal rysowane na żywo z [`crate::gallery_previews`] — po
-//! prostu nie mają stanu, który można zmienić.
+//! zmieniają stan, który rysowany jest przez widgety z `libluna-widgets`. Wszystkie
+//! wpisy katalogu mają interaktywny przykład; [`Kind::Static`] jest tylko awaryjnym
+//! trybem dla przyszłych podglądów bez stanu (rysowanych z [`crate::gallery_previews`]).
 
+use std::sync::{Arc, OnceLock};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use libluna_core::civil::CivilDate;
 use libluna_core::style::weight;
-use libluna_core::{ButtonState, KeyEvent, Point, Rect, Theme};
-use libluna_render::TextLayout;
+use libluna_core::{ButtonState, Insets, KeyEvent, Point, Rect, Size, Theme};
 #[cfg(test)]
 use libluna_render::TextEngine;
+use libluna_render::{ImageData, TextLayout};
 use libluna_widgets::{
-    Assistant, Banner, BannerKind, Button, ButtonVariant, Calendar, CheckButton, ColorButton,
-    ColorChooser, Column, ColumnView, ControlsSide, DropDown, EmojiChooser, Entry, Expander,
-    FlowBox, HeaderBar, InfoBar, InfoBarKind, Item, ItemView, LevelBar, LinkButton, MediaControls,
+    hero_layout, paint_frosted_panel, paint_glass_card, paint_hero_disc, paint_hero_info,
+    paint_hero_panel, paint_hero_visual_card, paint_icon, paint_soft_glow, ActionBar, ActionRow,
+    Adjustment, AppearancePreview, AppearanceTile, AspectFrame, Assistant, Avatar, Badge,
+    BadgeTone, Banner, BannerKind, BinAlign, BreakpointBin, Button, ButtonVariant, Calendar, Card,
+    CheckButton, Clamp, CodeBlock, ColorButton, ColorChooser, ColorSwatches, Column, ColumnView,
+    ContentFit, ControlsSide, DropDown, EditableLabel, EmojiChooser, Entry, Expander, FlowBox,
+    Frame, Grid, HeaderBar, IconButton, IconName, IconTile, IconTileStyle, Image, ImageIcon,
+    InfoBar, InfoBarKind, Item, ItemView, Label, LabelAlign, LevelBar, LinkButton, MediaControls,
     Menu, MenuButton, MenuEntry, NavEntry, NavList, NavigationRail, NavigationSplitView,
-    NavigationView, Orientation, OverlaySplitView, Pager, PaintCtx, Paned, PasswordEntry, PathBar,
-    PopoverMenuBar, ProgressBar, RadioGroup, SearchBar, SearchEntry, Sidebar, Slider, SpinButton,
-    Stack, StatusIcon, StatusPage, Stepper, StepperSide, Switch, TabBar, TextInput, TextView,
-    TitleAlign, ToggleButton, ToggleGroup, ViewMode, ViewSwitcher, WindowControl,
+    NavigationView, Notification, NotificationKind, Orientation, Overlay, OverlaySplitView,
+    PageHeader, Pager, PaintCtx, Paned, PasswordEntry, PathBar, Picture, Popover, PopoverMenuBar,
+    PopoverPlacement, PreferencesGroup, PreferencesPage, ProgressBar, RadioGroup, Revealer, Row,
+    ScrollView, Scrollbar, SearchBar, SearchEntry, SectionHeading, Separator, ShortcutLabel,
+    Sidebar, Slider, SpinButton, Spinner, Stack, StatusIcon, StatusPage, Statusbar, Stepper,
+    StepperSide, Surface, Switch, TabBar, TabView, TextInput, TextView, TitleAlign, ToggleButton,
+    ToggleGroup, Toolbar, ToolbarState, ToolbarView, Tooltip, ViewMode, ViewSwitcher,
+    WindowControl, WindowTitle, WrapBox,
 };
 
 /// Co robi dany widget w trybie interaktywnym.
@@ -68,6 +81,52 @@ pub enum Kind {
     StatusPage,
     HeaderBar,
     Assistant,
+    IconButton,
+    ColorSwatches,
+    AppearanceTile,
+    Label,
+    Separator,
+    Image,
+    Avatar,
+    Badge,
+    Spinner,
+    ShortcutLabel,
+    Tooltip,
+    Icons,
+    SurfaceGlass,
+    Hero,
+    IconTile,
+    PageHeader,
+    Toolbar,
+    SoftGlow,
+    SectionHeading,
+    CodeBlock,
+    EditableLabel,
+    TabView,
+    Sidebar,
+    Card,
+    PreferencesGroup,
+    PreferencesPage,
+    ActionRow,
+    RowList,
+    GridLayout,
+    FrameLayout,
+    WrapLayout,
+    ToolbarViewLayout,
+    ScrollViewDemo,
+    ScrollbarDemo,
+    Picture,
+    ToastDemo,
+    StatusbarDemo,
+    NotificationDemo,
+    PopoverDemo,
+    WindowTitleDemo,
+    DialogDemo,
+    AlertDemo,
+    AboutDemo,
+    ShortcutsDemo,
+    PreferencesDemo,
+    BottomSheetDemo,
     /// Tylko podgląd (prawdziwy widget, ale bez stanu).
     Static,
 }
@@ -119,6 +178,52 @@ pub fn kind(name: &str) -> Kind {
         "StatusPage" => Kind::StatusPage,
         "HeaderBar" => Kind::HeaderBar,
         "Assistant" => Kind::Assistant,
+        "IconButton" => Kind::IconButton,
+        "ColorSwatches" => Kind::ColorSwatches,
+        "AppearanceTile" => Kind::AppearanceTile,
+        "Label" => Kind::Label,
+        "Separator" => Kind::Separator,
+        "Image" => Kind::Image,
+        "Avatar" => Kind::Avatar,
+        "Badge" => Kind::Badge,
+        "Spinner" => Kind::Spinner,
+        "ShortcutLabel" => Kind::ShortcutLabel,
+        "Tooltip" => Kind::Tooltip,
+        "IconName / paint_icon" => Kind::Icons,
+        "Surface / Glass" => Kind::SurfaceGlass,
+        "Hero (karta statusu)" => Kind::Hero,
+        "IconTile" => Kind::IconTile,
+        "PageHeader" => Kind::PageHeader,
+        "Toolbar" => Kind::Toolbar,
+        "Poświata (paint_soft_glow)" => Kind::SoftGlow,
+        "SectionHeading" => Kind::SectionHeading,
+        "CodeBlock" => Kind::CodeBlock,
+        "EditableLabel" => Kind::EditableLabel,
+        "TabView" => Kind::TabView,
+        "Sidebar" => Kind::Sidebar,
+        "Card" => Kind::Card,
+        "PreferencesGroup" => Kind::PreferencesGroup,
+        "PreferencesPage" => Kind::PreferencesPage,
+        "ActionRow" => Kind::ActionRow,
+        "Row" => Kind::RowList,
+        "Grid / Fixed / CenterBox / Bin" => Kind::GridLayout,
+        "Clamp / AspectFrame / Frame / Overlay / Revealer" => Kind::FrameLayout,
+        "WrapBox / BreakpointBin / ButtonContent" => Kind::WrapLayout,
+        "ToolbarView / Viewport / WindowHandle / ActionBar" => Kind::ToolbarViewLayout,
+        "ScrollView" => Kind::ScrollViewDemo,
+        "Scrollbar / Adjustment" => Kind::ScrollbarDemo,
+        "Picture" => Kind::Picture,
+        "Toast" => Kind::ToastDemo,
+        "Statusbar" => Kind::StatusbarDemo,
+        "Notification" => Kind::NotificationDemo,
+        "Popover" => Kind::PopoverDemo,
+        "WindowTitle" => Kind::WindowTitleDemo,
+        "Dialog" => Kind::DialogDemo,
+        "AlertDialog" => Kind::AlertDemo,
+        "AboutDialog" => Kind::AboutDemo,
+        "ShortcutsDialog" => Kind::ShortcutsDemo,
+        "PreferencesDialog" => Kind::PreferencesDemo,
+        "BottomSheet" => Kind::BottomSheetDemo,
         _ => Kind::Static,
     }
 }
@@ -126,6 +231,31 @@ pub fn kind(name: &str) -> Kind {
 /// Czy widget ma działający, klikalny przykład.
 pub fn supports(name: &str) -> bool {
     kind(name) != Kind::Static
+}
+
+/// Advances time-based examples (spinner, progress bar). Returns `true` when another frame
+/// should be requested by the application loop.
+pub fn animate(name: &str, st: &mut ExampleState, dt: f64) -> bool {
+    let dt = dt.clamp(0.0, 0.1);
+    match kind(name) {
+        Kind::Spinner => {
+            st.spinner_pos = (st.spinner_pos + dt * 0.45).rem_euclid(1.0);
+            true
+        }
+        Kind::Progress => {
+            st.level = (st.level + dt * 0.22).rem_euclid(1.0);
+            true
+        }
+        _ => false,
+    }
+}
+
+fn today_civil() -> CivilDate {
+    let days = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| (d.as_secs() / 86_400) as i64)
+        .unwrap_or(0);
+    CivilDate::from_unix_days(days)
 }
 
 /// Które pole tekstowe ma fokus w przykładzie.
@@ -200,6 +330,20 @@ pub struct ExampleState {
     pub header_hover: Option<WindowControl>,
     pub header_view: usize,
     pub assistant: Assistant,
+    pub icon_active: bool,
+    pub swatch: usize,
+    pub appearance: usize,
+    pub variant: usize,
+    pub flag: bool,
+    pub spinner_pos: f64,
+    pub scroll_value: f64,
+    pub editable: EditableLabel,
+    pub demo_scroll: ScrollView,
+    pub switches: [bool; 3],
+    pub demo_scrollbar: Scrollbar,
+    pub pref_lang: usize,
+    pub split_selected: usize,
+    pub notification_open: bool,
 }
 
 impl Default for ExampleState {
@@ -218,6 +362,9 @@ impl Default for ExampleState {
         item_view.set_selected(Some(1));
         let mut note = TextView::new("Napisz notatkę…");
         note.insert_str("Notatka\nDruga linia");
+        let today = today_civil();
+        let mut demo_scrollbar = Scrollbar::new(Orientation::Vertical);
+        demo_scrollbar.set_adjustment(Adjustment::new(0.0, 100.0, 20.0));
         Self {
             switch_on: true,
             checked: false,
@@ -236,9 +383,9 @@ impl Default for ExampleState {
             media_playing: true,
             media_pos: 0.25,
             color: 0,
-            calendar_year: 2026,
-            calendar_month: 10,
-            calendar_day: 8,
+            calendar_year: today.year,
+            calendar_month: today.month,
+            calendar_day: today.day,
             pager: Pager::new(5),
             clicks: 0,
             last: String::new(),
@@ -274,6 +421,20 @@ impl Default for ExampleState {
             header_hover: None,
             header_view: 0,
             assistant: Assistant::new(["Powitanie", "Szczegóły", "Gotowe"]),
+            icon_active: false,
+            swatch: 4,
+            appearance: 1,
+            variant: 0,
+            flag: false,
+            spinner_pos: 0.25,
+            scroll_value: 0.0,
+            editable: EditableLabel::new("Kliknij, aby edytować"),
+            demo_scroll: ScrollView::new(),
+            switches: [true, false, false],
+            demo_scrollbar,
+            pref_lang: 0,
+            split_selected: 0,
+            notification_open: true,
         }
     }
 }
@@ -334,7 +495,7 @@ pub fn paint(name: &str, ctx: &mut PaintCtx, rect: Rect, st: &ExampleState) -> b
             );
         }
         Kind::Slider => paint_slider(ctx, rect, st.slider),
-        Kind::Switch => paint_switch(ctx, rect, st.switch_on),
+        Kind::Switch => paint_switch(ctx, rect, st),
         Kind::Check => paint_check(ctx, rect, st.checked),
         Kind::Radio => paint_radio(ctx, rect, st.radio),
         Kind::DropDown => paint_dropdown(ctx, rect, st),
@@ -368,6 +529,52 @@ pub fn paint(name: &str, ctx: &mut PaintCtx, rect: Rect, st: &ExampleState) -> b
         Kind::StatusPage => paint_status_page(ctx, rect, st),
         Kind::HeaderBar => paint_header_bar(ctx, rect, st),
         Kind::Assistant => paint_assistant(ctx, rect, st),
+        Kind::IconButton => paint_icon_button(ctx, rect, st),
+        Kind::ColorSwatches => paint_color_swatches(ctx, rect, st),
+        Kind::AppearanceTile => paint_appearance_tile(ctx, rect, st),
+        Kind::Label => paint_label(ctx, rect, st),
+        Kind::Separator => paint_separator(ctx, rect, st),
+        Kind::Image => paint_image(ctx, rect, st),
+        Kind::Avatar => paint_avatar(ctx, rect, st),
+        Kind::Badge => paint_badge(ctx, rect, st),
+        Kind::Spinner => paint_spinner(ctx, rect, st),
+        Kind::ShortcutLabel => paint_shortcut_label(ctx, rect, st),
+        Kind::Tooltip => paint_tooltip(ctx, rect, st),
+        Kind::Icons => paint_icons(ctx, rect, st),
+        Kind::SurfaceGlass => paint_surface_glass(ctx, rect, st),
+        Kind::Hero => paint_hero_example(ctx, rect, st),
+        Kind::IconTile => paint_icon_tile_demo(ctx, rect, st),
+        Kind::PageHeader => paint_page_header_demo(ctx, rect, st),
+        Kind::Toolbar => paint_toolbar_demo(ctx, rect, st),
+        Kind::SoftGlow => paint_soft_glow_demo(ctx, rect, st),
+        Kind::SectionHeading => paint_section_heading_demo(ctx, rect, st),
+        Kind::CodeBlock => paint_code_block_demo(ctx, rect, st),
+        Kind::EditableLabel => paint_editable_label_demo(ctx, rect, st),
+        Kind::TabView => paint_tab_view_demo(ctx, rect, st),
+        Kind::Sidebar => paint_sidebar_demo(ctx, rect, st),
+        Kind::Card => paint_card_demo(ctx, rect, st),
+        Kind::PreferencesGroup => paint_preferences_group_demo(ctx, rect, st),
+        Kind::PreferencesPage => paint_preferences_page_demo(ctx, rect, st),
+        Kind::ActionRow => paint_action_row_demo(ctx, rect, st),
+        Kind::RowList => paint_row_demo(ctx, rect, st),
+        Kind::GridLayout => paint_grid_layout_demo(ctx, rect, st),
+        Kind::FrameLayout => paint_frame_layout_demo(ctx, rect, st),
+        Kind::WrapLayout => paint_wrap_layout_demo(ctx, rect, st),
+        Kind::ToolbarViewLayout => paint_toolbar_view_demo(ctx, rect, st),
+        Kind::ScrollViewDemo => paint_scroll_view_demo(ctx, rect, st),
+        Kind::ScrollbarDemo => paint_scrollbar_demo(ctx, rect, st),
+        Kind::Picture => paint_picture_demo(ctx, rect, st),
+        Kind::ToastDemo => paint_toast_demo(ctx, rect, st),
+        Kind::StatusbarDemo => paint_statusbar_demo(ctx, rect, st),
+        Kind::NotificationDemo => paint_notification_demo(ctx, rect, st),
+        Kind::PopoverDemo => paint_popover_demo(ctx, rect, st),
+        Kind::WindowTitleDemo => paint_window_title_demo(ctx, rect, st),
+        Kind::DialogDemo => paint_dialog_demo(ctx, rect, st),
+        Kind::AlertDemo => paint_alert_demo(ctx, rect, st),
+        Kind::AboutDemo => paint_about_demo(ctx, rect, st),
+        Kind::ShortcutsDemo => paint_shortcuts_demo(ctx, rect, st),
+        Kind::PreferencesDemo => paint_preferences_demo(ctx, rect, st),
+        Kind::BottomSheetDemo => paint_bottom_sheet_demo(ctx, rect, st),
         Kind::Static => return false,
     }
     true
@@ -536,19 +743,35 @@ fn paint_slider(ctx: &mut PaintCtx, rect: Rect, value: f64) {
     hint(ctx, rect, &format!("Wartość: {:.0}%", value * 100.0));
 }
 
-fn paint_switch(ctx: &mut PaintCtx, rect: Rect, on: bool) {
+fn switch_demo_rows(rect: Rect) -> [Rect; 3] {
+    let w = (rect.width() - 80.0).clamp(220.0, 360.0);
+    let h = 38.0;
+    let x = rect.center().x - w / 2.0;
+    let y = rect.center().y - 1.5 * h - 12.0;
+    std::array::from_fn(|index| Rect::from_xywh(x, y + index as f64 * h, w, h))
+}
+
+fn paint_switch(ctx: &mut PaintCtx, rect: Rect, st: &ExampleState) {
     let theme = *ctx.theme;
-    let (w, h) = Switch::new(on).size(&theme);
-    let r = Rect::from_xywh(rect.center().x - w / 2.0, rect.center().y - h / 2.0, w, h);
-    Switch::new(on).paint(ctx, r);
+    let labels = ["Motyw ciemny", "Powiadomienia", "Tryb samolotowy"];
+    let rows = switch_demo_rows(rect);
+    for (index, row) in rows.iter().enumerate() {
+        let (w, h) = Switch::new(st.switches[index]).size(&theme);
+        ctx.label_left(
+            row.x() + 6.0,
+            row.center().y,
+            labels[index],
+            theme.typography.body.size,
+            weight::NORMAL,
+            theme.colors.text,
+        );
+        let sw = Rect::from_xywh(row.right() - w - 6.0, row.center().y - h / 2.0, w, h);
+        Switch::new(st.switches[index]).paint(ctx, sw);
+    }
     hint(
         ctx,
         rect,
-        if on {
-            "Włączone — kliknij, aby wyłączyć"
-        } else {
-            "Wyłączone — kliknij, aby włączyć"
-        },
+        status_hint(st, "Kliknij dowolny przełącznik, aby zmienić opcję"),
     );
 }
 
@@ -629,15 +852,42 @@ fn paint_toggle_group(ctx: &mut PaintCtx, rect: Rect, st: &ExampleState) {
     );
 }
 
+fn calendar_rect(rect: Rect) -> Rect {
+    let w = 320.0_f64.min((rect.width() - 40.0).max(180.0));
+    let h = (rect.height() - 60.0).clamp(180.0, 300.0);
+    Rect::from_xywh(rect.center().x - w / 2.0, rect.y() + 24.0, w, h)
+}
+
+fn calendar_arrows(rect: Rect, theme: &Theme) -> (Rect, Rect) {
+    let r = calendar_rect(rect);
+    let title_h = Calendar::new(2000, 1).title_height(theme);
+    let prev = Rect::from_xywh(r.right() - 70.0, r.y(), 28.0, title_h);
+    let next = Rect::from_xywh(r.right() - 38.0, r.y(), 28.0, title_h);
+    (prev, next)
+}
+
 fn paint_calendar(ctx: &mut PaintCtx, rect: Rect, st: &ExampleState) {
+    let theme = *ctx.theme;
     let mut cal = Calendar::new(st.calendar_year, st.calendar_month);
     cal.set_selected(st.calendar_day);
-    let w = 320.0_f64.min(rect.width() - 40.0);
-    let h = (rect.height() - 60.0).clamp(180.0, 300.0);
-    let r = Rect::from_xywh(rect.center().x - w / 2.0, rect.y() + 24.0, w, h);
+    let today = today_civil();
+    if today.year == st.calendar_year && today.month == st.calendar_month {
+        cal.set_today(Some(today.day));
+    }
+    let r = calendar_rect(rect);
     let title = format!("{} {}", month_name(st.calendar_month), st.calendar_year);
     cal.paint(ctx, r, &title, &weekdays());
-    hint(ctx, rect, "Kliknij dzień, strzałki ‹ › zmieniają miesiąc");
+    let (prev, next) = calendar_arrows(rect, &theme);
+    IconButton::new(IconName::ChevronLeft).paint(ctx, prev);
+    IconButton::new(IconName::ChevronRight).paint(ctx, next);
+    let default_hint = format!(
+        "Dzisiaj: {} · wybrano {:04}-{:02}-{:02} · kliknij dzień lub ‹ ›",
+        today.to_iso(),
+        st.calendar_year,
+        st.calendar_month,
+        st.calendar_day
+    );
+    hint(ctx, rect, status_hint(st, &default_hint));
 }
 
 fn paint_color_chooser(ctx: &mut PaintCtx, rect: Rect, st: &ExampleState) {
@@ -705,29 +955,96 @@ fn paint_view_switcher(ctx: &mut PaintCtx, rect: Rect, st: &ExampleState) {
     );
 }
 
+fn nav_list_layout(rect: Rect) -> (Rect, Rect) {
+    let area = inner(rect);
+    let nav_w = (area.width() * 0.36).clamp(150.0, 220.0).min(area.width());
+    let nav = Rect::from_xywh(area.x(), area.y(), nav_w, area.height());
+    let gap = 12.0;
+    let detail = Rect::from_xywh(
+        nav.right() + gap,
+        area.y(),
+        (area.right() - nav.right() - gap).max(0.0),
+        area.height(),
+    );
+    (nav, detail)
+}
+
+fn nav_rail_layout(rect: Rect, theme: &Theme) -> (Rect, Rect) {
+    let area = inner(rect);
+    let rail = NavigationRail::new(NAV_RAIL_ITEMS);
+    let w = rail.width(theme);
+    let rail_rect = Rect::from_xywh(area.x(), area.y(), w, area.height());
+    let gap = 12.0;
+    let content = Rect::from_xywh(
+        rail_rect.right() + gap,
+        area.y(),
+        (area.right() - rail_rect.right() - gap).max(0.0),
+        area.height(),
+    );
+    (rail_rect, content)
+}
+
+const NAV_RAIL_ITEMS: [&str; 4] = ["Poczta", "Kalendarz", "Pliki", "Ustawienia"];
+
+fn paint_nav_detail(ctx: &mut PaintCtx, area: Rect, title: &str, lines: &[&str]) {
+    if area.width() < 2.0 || area.height() < 2.0 {
+        return;
+    }
+    let theme = *ctx.theme;
+    paint_glass_card(ctx, area, theme.radius.medium);
+    ctx.label_left(
+        area.x() + 14.0,
+        area.y() + 22.0,
+        title,
+        theme.typography.body.size,
+        weight::BOLD,
+        theme.colors.text,
+    );
+    for (index, line) in lines.iter().enumerate() {
+        let y = area.y() + 46.0 + index as f64 * 30.0;
+        if y + 24.0 > area.bottom() - 8.0 {
+            break;
+        }
+        let row = Rect::from_xywh(area.x() + 10.0, y, (area.width() - 20.0).max(0.0), 24.0);
+        ctx.scene.fill_rounded_rect(
+            row,
+            theme.radius.small,
+            if index % 2 == 0 {
+                theme.colors.shade.scale_alpha(0.55)
+            } else {
+                theme.colors.card_bg
+            },
+        );
+        ctx.label_left(
+            row.x() + 10.0,
+            row.center().y,
+            line,
+            theme.typography.caption.size,
+            weight::NORMAL,
+            theme.colors.text,
+        );
+    }
+}
+
 fn paint_nav_list(ctx: &mut PaintCtx, rect: Rect, st: &ExampleState) {
+    let (nav_rect, detail_rect) = nav_list_layout(rect);
     let mut nav = demo_nav();
     nav.set_selected(st.nav_selected);
-    let r = Rect::from_xywh(
-        rect.x() + 12.0,
-        rect.y() + 8.0,
-        220.0,
-        (rect.height() - 16.0).max(0.0),
-    );
-    nav.paint(ctx, r);
+    nav.paint(ctx, nav_rect);
+    let (title, lines) = nav_page_for_entry(st.nav_selected);
+    paint_nav_detail(ctx, detail_rect, title, lines);
     let selected = nav.selected_label().unwrap_or("—");
-    hint(ctx, rect, &format!("Wybrano: {selected}"));
+    hint(ctx, rect, &format!("Wybrano: {selected} · dane po prawej"));
 }
 
 fn paint_nav_rail(ctx: &mut PaintCtx, rect: Rect, st: &ExampleState) {
     let theme = *ctx.theme;
-    let mut rail = NavigationRail::new(["Dom", "Pliki", "Media", "Ustawienia"]);
+    let (rail_rect, content) = nav_rail_layout(rect, &theme);
+    let mut rail = NavigationRail::new(NAV_RAIL_ITEMS);
     rail.set_selected(st.rail_selected);
-    let w = rail.width(&theme);
-    rail.paint(
-        ctx,
-        Rect::from_xywh(rect.x() + 16.0, rect.y() + 8.0, w, rect.height() - 16.0),
-    );
+    rail.paint(ctx, rail_rect);
+    let (title, lines) = nav_page_for_rail(st.rail_selected);
+    paint_nav_detail(ctx, content, title, lines);
     hint(
         ctx,
         rect,
@@ -780,22 +1097,75 @@ fn paint_pager(ctx: &mut PaintCtx, rect: Rect, st: &ExampleState) {
 
 fn paint_navigation_view(ctx: &mut PaintCtx, rect: Rect, st: &ExampleState) {
     let theme = *ctx.theme;
-    let area = Rect::from_xywh(
-        rect.x() + 12.0,
-        rect.y() + 6.0,
-        rect.width() - 24.0,
-        rect.height() - 12.0,
-    );
+    let area = inner(rect);
     st.nav_view.paint(ctx, area);
+    let bar = st.nav_view.bar_rect(area, &theme);
     let content = st.nav_view.content_rect(area, &theme);
-    ctx.label_center(
-        content.center().x,
-        content.center().y,
-        &format!("Poziom {}", st.nav_view.depth()),
+    let level = st.nav_view.depth().min(2);
+    let titles = NAV_VIEW_TITLES;
+    let title_x = if st.nav_view.can_pop() {
+        bar.x() + 46.0
+    } else {
+        bar.x() + 14.0
+    };
+    ctx.label_left(
+        title_x,
+        bar.center().y,
+        titles[level],
         theme.typography.body.size,
-        weight::MEDIUM,
+        weight::BOLD,
         theme.colors.text,
     );
+    match level {
+        0 => paint_nav_detail(
+            ctx,
+            content.deflate(Insets::splat(8.0)),
+            "Skrzynki",
+            &["Odebrane · 12", "Wysłane · 4", "Szkice · 2", "Kosz · 0"],
+        ),
+        1 => paint_nav_detail(
+            ctx,
+            content.deflate(Insets::splat(8.0)),
+            "Odebrane",
+            &[
+                "Anna Nowak — Spotkanie o 14:00",
+                "Luna Team — Nowa wersja",
+                "PaganOS — Podsumowanie",
+            ],
+        ),
+        _ => {
+            paint_glass_card(
+                ctx,
+                content.deflate(Insets::splat(8.0)),
+                theme.radius.medium,
+            );
+            let body = content.deflate(Insets::splat(20.0));
+            ctx.label_left(
+                body.x(),
+                body.y() + 16.0,
+                "Anna Nowak",
+                theme.typography.body.size,
+                weight::BOLD,
+                theme.colors.text,
+            );
+            ctx.label_left(
+                body.x(),
+                body.y() + 42.0,
+                "Temat: Spotkanie zespołu",
+                theme.typography.caption.size,
+                weight::MEDIUM,
+                theme.colors.accent,
+            );
+            ctx.label_left(
+                body.x(),
+                body.y() + 68.0,
+                "Dzień dobry, potwierdzam termin o 14:00.",
+                theme.typography.caption.size,
+                weight::NORMAL,
+                theme.colors.dim_text,
+            );
+        }
+    }
     hint(
         ctx,
         rect,
@@ -809,62 +1179,56 @@ fn paint_navigation_view(ctx: &mut PaintCtx, rect: Rect, st: &ExampleState) {
 
 fn paint_navigation_split(ctx: &mut PaintCtx, rect: Rect, st: &ExampleState) {
     let theme = *ctx.theme;
-    let mut view = NavigationSplitView::new().sidebar_width(140.0);
+    let mut view = NavigationSplitView::new().sidebar_width(170.0);
     view.set_show_sidebar(st.split_sidebar);
-    let area = Rect::from_xywh(
-        rect.x() + 12.0,
-        rect.y() + 6.0,
-        rect.width() - 24.0,
-        rect.height() - 12.0,
-    );
+    let area = inner(rect);
     if let Some(side) = view.sidebar_rect(area) {
         Sidebar::new().paint(ctx, side);
         let mut nav = demo_nav();
-        nav.set_selected(Some(0));
-        nav.paint(
-            ctx,
-            Rect::from_xywh(
-                side.x() + 6.0,
-                side.y() + 6.0,
-                (side.width() - 12.0).max(0.0),
-                (side.height() - 12.0).max(0.0),
-            ),
-        );
+        nav.set_selected(split_nav_entry(st.split_selected));
+        nav.paint(ctx, side.deflate(Insets::new(4.0, 6.0, 4.0, 6.0)));
     }
     let content = view.content_rect(area);
     ctx.scene.fill_rect(content, theme.colors.view_bg);
-    ctx.label_center(
-        content.center().x,
-        content.center().y,
-        "Treść",
-        theme.typography.body.size,
-        weight::NORMAL,
-        theme.colors.text,
-    );
     if let Some(toggle) = split_toggle(content) {
         paint_toggle_button(ctx, toggle, st.split_sidebar);
     }
+    let (title, lines) = nav_page_for_entry(split_nav_entry(st.split_selected));
+    let body = Rect::from_xywh(
+        content.x() + 10.0,
+        content.y() + 44.0,
+        (content.width() - 20.0).max(0.0),
+        (content.height() - 52.0).max(0.0),
+    );
+    paint_nav_detail(ctx, body, title, lines);
     hint(
         ctx,
         rect,
-        "Kliknij przycisk menu, aby schować lub pokazać panel boczny",
+        "Kliknij menu, aby schować panel; kliknij pozycję w panelu",
     );
 }
 
 fn paint_overlay_split(ctx: &mut PaintCtx, rect: Rect, st: &ExampleState) {
     let theme = *ctx.theme;
-    let mut view = OverlaySplitView::new();
+    let mut view = OverlaySplitView::new().sidebar_width(170.0);
     view.set_open(st.overlay_open);
-    let area = Rect::from_xywh(
-        rect.x() + 12.0,
-        rect.y() + 6.0,
-        rect.width() - 24.0,
-        rect.height() - 12.0,
-    );
+    let area = inner(rect);
     ctx.scene.fill_rect(area, theme.colors.view_bg);
+    let (title, lines) = nav_page_for_entry(split_nav_entry(st.split_selected));
+    let body = Rect::from_xywh(
+        area.x() + 10.0,
+        area.y() + 44.0,
+        (area.width() - 20.0).max(0.0),
+        (area.height() - 52.0).max(0.0),
+    );
+    paint_nav_detail(ctx, body, title, lines);
     if st.overlay_open {
         view.paint_scrim(ctx, area);
-        Sidebar::new().paint(ctx, view.sidebar_rect(area));
+        let side = view.sidebar_rect(area);
+        Sidebar::new().paint(ctx, side);
+        let mut nav = demo_nav();
+        nav.set_selected(split_nav_entry(st.split_selected));
+        nav.paint(ctx, side.deflate(Insets::new(4.0, 6.0, 4.0, 6.0)));
     }
     if let Some(toggle) = split_toggle(area) {
         paint_toggle_button(ctx, toggle, st.overlay_open);
@@ -950,17 +1314,16 @@ fn paint_expander(ctx: &mut PaintCtx, rect: Rect, expanded: bool) {
     hint(ctx, rect, "Kliknij nagłówek, aby zwinąć lub rozwinąć");
 }
 
+fn flow_box_area(rect: Rect) -> Rect {
+    inner(rect)
+}
+
 fn paint_flow_box(ctx: &mut PaintCtx, rect: Rect, st: &ExampleState) {
     let theme = *ctx.theme;
     let mut flow = FlowBox::new(44.0);
     flow.set_count(10);
     flow.set_selected(st.flow_selected);
-    let area = Rect::from_xywh(
-        rect.x() + 12.0,
-        rect.y() + 8.0,
-        rect.width() - 24.0,
-        rect.height() - 16.0,
-    );
+    let area = flow_box_area(rect);
     flow.paint(ctx, area);
     for (i, cell) in flow.cells(area).iter().enumerate() {
         let bg = if st.flow_selected == Some(i) {
@@ -990,12 +1353,7 @@ fn paint_flow_box(ctx: &mut PaintCtx, rect: Rect, st: &ExampleState) {
 
 fn paint_paned(ctx: &mut PaintCtx, rect: Rect, st: &ExampleState) {
     let theme = *ctx.theme;
-    let area = Rect::from_xywh(
-        rect.x() + 12.0,
-        rect.y() + 8.0,
-        rect.width() - 24.0,
-        rect.height() - 16.0,
-    );
+    let area = inner(rect);
     let (a, b) = st.paned.panes(area, &theme);
     ctx.scene.fill_rect(a, theme.colors.shade);
     ctx.scene.fill_rect(b, theme.colors.card_bg);
@@ -1021,12 +1379,7 @@ fn paint_paned(ctx: &mut PaintCtx, rect: Rect, st: &ExampleState) {
 
 fn paint_stack(ctx: &mut PaintCtx, rect: Rect, st: &ExampleState) {
     let theme = *ctx.theme;
-    let area = Rect::from_xywh(
-        rect.x() + 12.0,
-        rect.y() + 8.0,
-        rect.width() - 24.0,
-        rect.height() - 16.0,
-    );
+    let area = inner(rect);
     let (outgoing, incoming) = st.stack.frames(area);
     ctx.scene.fill_rounded_rect(
         outgoing.rect,
@@ -1053,15 +1406,7 @@ fn paint_stack(ctx: &mut PaintCtx, rect: Rect, st: &ExampleState) {
 }
 
 fn paint_item_view(ctx: &mut PaintCtx, rect: Rect, st: &ExampleState) {
-    st.item_view.paint(
-        ctx,
-        Rect::from_xywh(
-            rect.x() + 12.0,
-            rect.y() + 6.0,
-            rect.width() - 24.0,
-            rect.height() - 12.0,
-        ),
-    );
+    st.item_view.paint(ctx, inner(rect));
     hint(
         ctx,
         rect,
@@ -1075,14 +1420,8 @@ fn paint_item_view(ctx: &mut PaintCtx, rect: Rect, st: &ExampleState) {
 
 fn paint_column_view(ctx: &mut PaintCtx, rect: Rect, st: &ExampleState) {
     let theme = *ctx.theme;
-    let mut table = demo_table();
-    table.set_selected(st.column_selected);
-    let area = Rect::from_xywh(
-        rect.x() + 12.0,
-        rect.y() + 4.0,
-        rect.width() - 24.0,
-        rect.height() - 8.0,
-    );
+    let table = demo_table();
+    let area = inner(rect);
     table.paint(ctx, area);
     for (i, name) in ["Projekty", "Raport.pdf", "Notatki.txt", "Budżet.xlsx"]
         .iter()
@@ -1195,12 +1534,7 @@ fn paint_status_page(ctx: &mut PaintCtx, rect: Rect, st: &ExampleState) {
         .icon(StatusIcon::Search)
         .description("Zmień frazę i spróbuj ponownie")
         .action("Wyczyść");
-    let area = Rect::from_xywh(
-        rect.x() + 12.0,
-        rect.y() + 4.0,
-        rect.width() - 24.0,
-        rect.height() - 8.0,
-    );
+    let area = inner(rect);
     page.paint(ctx, area);
     hint(
         ctx,
@@ -1299,12 +1633,7 @@ fn window_control_label(control: WindowControl) -> &'static str {
 
 fn paint_assistant(ctx: &mut PaintCtx, rect: Rect, st: &ExampleState) {
     let theme = *ctx.theme;
-    let area = Rect::from_xywh(
-        rect.x() + 12.0,
-        rect.y() + 4.0,
-        rect.width() - 24.0,
-        rect.height() - 8.0,
-    );
+    let area = inner(rect);
     st.assistant.paint(ctx, area, "Anuluj", "Dalej");
     let content = st.assistant.content_rect(area, &theme);
     ctx.label_center(
@@ -1320,6 +1649,1803 @@ fn paint_assistant(ctx: &mut PaintCtx, rect: Rect, st: &ExampleState) {
         theme.colors.text,
     );
     hint(ctx, rect, "Kliknij „Dalej” lub „Anuluj” w stopce");
+}
+
+fn status_hint<'a>(st: &'a ExampleState, fallback: &'a str) -> &'a str {
+    if st.last.is_empty() {
+        fallback
+    } else {
+        &st.last
+    }
+}
+
+fn demo_panel(ctx: &mut PaintCtx, rect: Rect, title: &str) -> Rect {
+    let theme = *ctx.theme;
+    let w = (rect.width() - 80.0)
+        .clamp(220.0, 420.0)
+        .min((rect.width() - 24.0).max(160.0));
+    let h = (rect.height() - 80.0)
+        .clamp(150.0, 236.0)
+        .min((rect.height() - 24.0).max(120.0));
+    let panel = Rect::from_xywh(
+        rect.center().x - w / 2.0,
+        rect.center().y - h / 2.0 - 6.0,
+        w,
+        h,
+    );
+    paint_frosted_panel(ctx, panel, theme.radius.large);
+    ctx.label_left(
+        panel.x() + theme.spacing.md,
+        panel.y() + 22.0,
+        title,
+        theme.typography.body.size,
+        weight::BOLD,
+        theme.colors.text,
+    );
+    panel
+}
+
+fn demo_gradient() -> Arc<ImageData> {
+    static IMAGE: OnceLock<Arc<ImageData>> = OnceLock::new();
+    IMAGE
+        .get_or_init(|| {
+            let (w, h) = (160u32, 100u32);
+            let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+            for y in 0..h {
+                for x in 0..w {
+                    let r = (x * 255 / w.max(1)) as u8;
+                    let g = (y * 255 / h.max(1)) as u8;
+                    rgba.extend_from_slice(&[r, g, 200, 255]);
+                }
+            }
+            Arc::new(ImageData::new(w, h, rgba))
+        })
+        .clone()
+}
+
+fn paint_label(ctx: &mut PaintCtx, rect: Rect, st: &ExampleState) {
+    let modes = [
+        ("Normalna etykieta", false, false, LabelAlign::Start),
+        ("Pogrubiona etykieta", true, false, LabelAlign::Start),
+        ("Wyciszona etykieta", false, true, LabelAlign::Start),
+        ("Etykieta do prawej", false, false, LabelAlign::End),
+        ("Etykieta wyśrodkowana", true, false, LabelAlign::Center),
+    ];
+    let (text, bold, dim, align) = modes[st.variant % modes.len()];
+    let area = inner(rect);
+    let r = Rect::from_xywh(area.x(), area.center().y - 28.0, area.width(), 24.0);
+    Label::new(text)
+        .bold(bold)
+        .dim(dim)
+        .align(align)
+        .paint(ctx, r);
+    hint(
+        ctx,
+        rect,
+        status_hint(st, "Kliknij, aby zmienić styl etykiety"),
+    );
+}
+
+fn paint_separator(ctx: &mut PaintCtx, rect: Rect, st: &ExampleState) {
+    let area = inner(rect);
+    if st.flag {
+        let r = Rect::from_xywh(
+            area.center().x - 1.0,
+            area.y() + 20.0,
+            2.0,
+            area.height() - 60.0,
+        );
+        Separator::vertical().paint(ctx, r);
+    } else {
+        let r = Rect::from_xywh(area.x(), area.center().y - 20.0, area.width(), 2.0);
+        Separator::horizontal().paint(ctx, r);
+    }
+    hint(
+        ctx,
+        rect,
+        status_hint(st, "Kliknij, aby przełączyć orientację separatora"),
+    );
+}
+
+fn paint_image(ctx: &mut PaintCtx, rect: Rect, st: &ExampleState) {
+    let theme = *ctx.theme;
+    let icons = [
+        ImageIcon::Folder,
+        ImageIcon::File,
+        ImageIcon::Search,
+        ImageIcon::Close,
+        ImageIcon::Burger,
+    ];
+    let icon = icons[st.variant % icons.len()];
+    let side = 48.0;
+    let r = Rect::from_xywh(
+        rect.center().x - side / 2.0,
+        rect.center().y - side / 2.0 - 12.0,
+        side,
+        side,
+    );
+    Image::new(icon).size(side).paint(ctx, r);
+    ctx.label_center(
+        r.center().x,
+        r.bottom() + 14.0,
+        match icon {
+            ImageIcon::Folder => "Folder",
+            ImageIcon::File => "Plik",
+            ImageIcon::Search => "Szukaj",
+            ImageIcon::Close => "Zamknij",
+            ImageIcon::Burger => "Menu",
+        },
+        theme.typography.caption.size,
+        weight::NORMAL,
+        theme.colors.dim_text,
+    );
+    hint(
+        ctx,
+        rect,
+        status_hint(st, "Kliknij, aby zmienić ikonę obrazu"),
+    );
+}
+
+fn paint_avatar(ctx: &mut PaintCtx, rect: Rect, st: &ExampleState) {
+    let initials = ["LU", "AL", "MK", "JD"];
+    let side = 64.0;
+    let r = Rect::from_xywh(
+        rect.center().x - side / 2.0,
+        rect.center().y - side / 2.0 - 12.0,
+        side,
+        side,
+    );
+    Avatar::new(initials[st.variant % initials.len()]).paint(ctx, r);
+    hint(
+        ctx,
+        rect,
+        status_hint(st, "Kliknij, aby zmienić inicjały awatara"),
+    );
+}
+
+fn paint_badge(ctx: &mut PaintCtx, rect: Rect, st: &ExampleState) {
+    let theme = *ctx.theme;
+    let options = [
+        ("Gotowe", BadgeTone::Success),
+        ("Akcent", BadgeTone::Accent),
+        ("Ostrzeżenie", BadgeTone::Warning),
+        ("Błąd", BadgeTone::Error),
+        ("Neutralne", BadgeTone::Neutral),
+    ];
+    let (label, tone) = options[st.variant % options.len()];
+    let badge = Badge::new(label).tone(tone).dot(st.flag);
+    let h = badge.height(&theme);
+    let w = badge.width(ctx.text, &theme);
+    let r = Rect::from_xywh(
+        rect.center().x - w / 2.0,
+        rect.center().y - h / 2.0 - 12.0,
+        w,
+        h,
+    );
+    badge.paint(ctx, r);
+    hint(
+        ctx,
+        rect,
+        status_hint(st, "Kliknij, aby zmienić ton odznaki"),
+    );
+}
+
+fn paint_spinner(ctx: &mut PaintCtx, rect: Rect, st: &ExampleState) {
+    let theme = *ctx.theme;
+    let mut spinner = Spinner::new();
+    spinner.set_progress(st.spinner_pos);
+    let side = spinner.size(&theme);
+    let r = Rect::from_xywh(
+        rect.center().x - side / 2.0,
+        rect.center().y - side / 2.0 - 12.0,
+        side,
+        side,
+    );
+    spinner.paint(ctx, r);
+    ctx.label_center(
+        r.center().x,
+        r.bottom() + 14.0,
+        &format!("{}%", (st.spinner_pos * 100.0).round() as i32),
+        theme.typography.caption.size,
+        weight::NORMAL,
+        theme.colors.dim_text,
+    );
+    hint(
+        ctx,
+        rect,
+        status_hint(st, "Kliknij, aby przesunąć fazę wskaźnika"),
+    );
+}
+
+fn paint_shortcut_label(ctx: &mut PaintCtx, rect: Rect, st: &ExampleState) {
+    let theme = *ctx.theme;
+    let combos: [&[&str]; 4] = [
+        &["Ctrl", "N"],
+        &["Ctrl", "Shift", "T"],
+        &["Super", "L"],
+        &["Alt", "Tab"],
+    ];
+    let combo = combos[st.variant % combos.len()];
+    let label = ShortcutLabel::new(combo.iter().copied());
+    let h = label.height(&theme);
+    let w = label.width(&theme, ctx.text);
+    let r = Rect::from_xywh(
+        rect.center().x - w / 2.0,
+        rect.center().y - h / 2.0 - 12.0,
+        w,
+        h,
+    );
+    label.paint(ctx, r);
+    hint(
+        ctx,
+        rect,
+        status_hint(st, "Kliknij, aby zmienić skrót klawiszowy"),
+    );
+}
+
+fn paint_tooltip(ctx: &mut PaintCtx, rect: Rect, st: &ExampleState) {
+    let messages = ["Odśwież listę", "Otwórz ustawienia", "Usuń element"];
+    let message = messages[st.variant % messages.len()];
+    let h = Button::new("Przycisk").height(ctx.theme);
+    let anchor = Rect::from_xywh(
+        rect.center().x - 60.0,
+        rect.center().y - h / 2.0 + 12.0,
+        120.0,
+        h,
+    );
+    Button::new("Przycisk").paint(ctx, anchor);
+    let tooltip = Tooltip::new(message);
+    let tip = tooltip.rect(anchor, ctx.theme, ctx.text);
+    tooltip.paint(ctx, tip);
+    hint(
+        ctx,
+        rect,
+        status_hint(st, "Kliknij, aby zmienić treść dymka"),
+    );
+}
+
+fn paint_icons(ctx: &mut PaintCtx, rect: Rect, st: &ExampleState) {
+    let theme = *ctx.theme;
+    let icons = [
+        IconName::Files,
+        IconName::Search,
+        IconName::Settings,
+        IconName::Moon,
+        IconName::Star,
+        IconName::Palette,
+    ];
+    let gap = 14.0;
+    let side = 28.0;
+    let total = icons.len() as f64 * side + (icons.len() - 1) as f64 * gap;
+    let mut x = rect.center().x - total / 2.0;
+    let y = rect.center().y - side / 2.0 - 12.0;
+    for (index, icon) in icons.into_iter().enumerate() {
+        let selected = index == st.variant % icons.len();
+        let icon_rect = Rect::from_xywh(x, y, side, side);
+        if selected {
+            paint_glass_card(
+                ctx,
+                icon_rect.inflate(Insets::splat(5.0)),
+                theme.radius.small,
+            );
+        }
+        paint_icon(
+            ctx,
+            icon,
+            icon_rect,
+            if selected {
+                theme.colors.accent
+            } else {
+                theme.colors.text
+            },
+        );
+        x += side + gap;
+    }
+    hint(ctx, rect, status_hint(st, "Kliknij, aby wybrać ikonę"));
+}
+
+fn paint_surface_glass(ctx: &mut PaintCtx, rect: Rect, st: &ExampleState) {
+    let theme = *ctx.theme;
+    let area = inner(rect);
+    let gap = 8.0;
+    let w = ((area.width() - gap * 2.0) / 3.0).max(0.0);
+    let h = (area.height() - 30.0).clamp(70.0, 150.0);
+    let y = rect.center().y - h / 2.0 - 8.0;
+    let cards = [
+        ("Surface", "karta motywu"),
+        ("Glass card", "półprzezroczysta"),
+        ("Frosted", "panel z cieniem"),
+    ];
+    for (index, (label, sub)) in cards.into_iter().enumerate() {
+        let r = Rect::from_xywh(area.x() + index as f64 * (w + gap), y, w, h);
+        match index {
+            0 => Surface::card().paint(ctx, r),
+            1 => paint_glass_card(ctx, r, theme.radius.medium),
+            _ => paint_frosted_panel(ctx, r, theme.radius.medium),
+        }
+        if index == st.variant % cards.len() {
+            ctx.scene
+                .stroke_rounded_rect(r, theme.radius.medium, 2.0, theme.colors.accent);
+        }
+        ctx.label_center(
+            r.center().x,
+            r.center().y - 8.0,
+            label,
+            theme.typography.caption.size,
+            weight::MEDIUM,
+            theme.colors.text,
+        );
+        ctx.label_center(
+            r.center().x,
+            r.center().y + 10.0,
+            sub,
+            theme.typography.caption.size - 1.0,
+            weight::NORMAL,
+            theme.colors.dim_text,
+        );
+    }
+    hint(
+        ctx,
+        rect,
+        status_hint(st, "Kliknij, aby wybrać powierzchnię"),
+    );
+}
+
+fn paint_hero_example(ctx: &mut PaintCtx, rect: Rect, st: &ExampleState) {
+    let theme = *ctx.theme;
+    let area = inner(rect);
+    let muted = st.flag;
+    let action = if muted { "Włącz" } else { "Wycisz" };
+    let lay = hero_layout(area, &theme, ctx.text, Some(action));
+    paint_hero_panel(ctx, area);
+    paint_hero_visual_card(ctx, lay.visual, &theme);
+    let radius = (lay.visual.width().min(lay.visual.height()) * 0.28).clamp(18.0, 40.0);
+    let center = Point::new(
+        lay.visual.center().x,
+        lay.visual.y() + lay.visual.height() * 0.45,
+    );
+    paint_hero_disc(
+        ctx,
+        center,
+        radius,
+        IconName::Volume,
+        !muted,
+        Some(if muted { 0.0 } else { 0.62 }),
+        &theme,
+    );
+    let chips = [
+        (
+            if muted {
+                "0%".to_owned()
+            } else {
+                "62%".to_owned()
+            },
+            true,
+        ),
+        ("Wyjście".to_owned(), false),
+    ];
+    paint_hero_info(
+        ctx,
+        &lay,
+        Some(Point::new(rect.x(), rect.y())),
+        "DŹWIĘK",
+        "Głośnik",
+        if muted {
+            "Wyciszony"
+        } else {
+            "Wbudowane wyjście audio"
+        },
+        &chips,
+        Some(action),
+    );
+    hint(
+        ctx,
+        rect,
+        status_hint(st, "Kliknij hero, aby wyciszyć lub włączyć dźwięk"),
+    );
+}
+
+fn paint_icon_tile_demo(ctx: &mut PaintCtx, rect: Rect, st: &ExampleState) {
+    let theme = *ctx.theme;
+    let styles = [
+        (IconTileStyle::Neutral, "neutral"),
+        (IconTileStyle::Accent, "accent"),
+        (IconTileStyle::Filled, "filled"),
+        (IconTileStyle::Plain, "plain"),
+    ];
+    let side = 44.0;
+    let gap = 22.0;
+    let total = styles.len() as f64 * side + (styles.len() - 1) as f64 * gap;
+    let x = rect.center().x - total / 2.0;
+    let y = rect.center().y - side / 2.0 - 12.0;
+    for (index, (style, label)) in styles.into_iter().enumerate() {
+        let r = Rect::from_xywh(x + index as f64 * (side + gap), y, side, side);
+        IconTile::new(IconName::Palette).style(style).paint(ctx, r);
+        if index == st.variant % styles.len() {
+            ctx.scene.stroke_rounded_rect(
+                r.inflate(Insets::splat(3.0)),
+                theme.radius.medium,
+                2.0,
+                theme.colors.accent,
+            );
+        }
+        ctx.label_center(
+            r.center().x,
+            r.bottom() + 14.0,
+            label,
+            theme.typography.caption.size,
+            weight::NORMAL,
+            theme.colors.dim_text,
+        );
+    }
+    hint(
+        ctx,
+        rect,
+        status_hint(st, "Kliknij, aby wybrać styl kafelka"),
+    );
+}
+
+fn paint_page_header_demo(ctx: &mut PaintCtx, rect: Rect, st: &ExampleState) {
+    let themes = [
+        (
+            IconName::Palette,
+            "Wygląd i ikony",
+            "Dostosuj wygląd środowiska Luna.",
+        ),
+        (
+            IconName::Settings,
+            "System",
+            "Konfiguracja systemu i aktualizacji.",
+        ),
+        (
+            IconName::Moon,
+            "Ekran blokady",
+            "Wygląd ekranu blokady i logowania.",
+        ),
+    ];
+    let (icon, title, subtitle) = themes[st.variant % themes.len()];
+    let area = inner(rect);
+    let header_rect = Rect::from_xywh(area.x(), area.y(), area.width(), 74.0);
+    PageHeader::new(icon, title)
+        .subtitle(subtitle)
+        .paint(ctx, header_rect);
+    hint(
+        ctx,
+        rect,
+        status_hint(st, "Kliknij, aby zmienić nagłówek strony"),
+    );
+}
+
+fn demo_toolbar(st: &ExampleState) -> Toolbar {
+    Toolbar::new()
+        .back(st.flag)
+        .icon(IconName::Settings)
+        .title(if st.flag { "Dokumenty" } else { "Ustawienia" })
+        .button(0, IconName::Search)
+        .button(1, IconName::Info)
+}
+
+fn paint_toolbar_demo(ctx: &mut PaintCtx, rect: Rect, st: &ExampleState) {
+    let theme = *ctx.theme;
+    let area = inner(rect);
+    let bar = Rect::from_xywh(area.x(), area.center().y - 22.0, area.width(), 44.0);
+    paint_frosted_panel(ctx, bar, theme.radius.medium);
+    demo_toolbar(st).paint(ctx, bar, ToolbarState::pointer(None));
+    hint(
+        ctx,
+        rect,
+        status_hint(st, "Kliknij strzałkę lub ikonę akcji w pasku"),
+    );
+}
+
+fn paint_soft_glow_demo(ctx: &mut PaintCtx, rect: Rect, st: &ExampleState) {
+    let theme = *ctx.theme;
+    let area = inner(rect);
+    paint_glass_card(ctx, area, theme.radius.medium);
+    ctx.label_left(
+        area.x() + 16.0,
+        area.y() + 20.0,
+        "Miękka poświata (paint_soft_glow)",
+        theme.typography.heading.size,
+        weight::BOLD,
+        theme.colors.text,
+    );
+    ctx.scene.push_clip_rounded(area, theme.radius.medium);
+    let alpha = 0.08 + (st.variant % 4) as f32 * 0.05;
+    let labels = ["akcent", "sukces", "ostrzeżenie"];
+    let colors = [
+        theme.colors.accent,
+        theme.colors.success,
+        theme.colors.warning,
+    ];
+    for (index, color) in colors.into_iter().enumerate() {
+        let cx = area.x() + area.width() * (0.22 + index as f64 * 0.28);
+        let center = Point::new(cx, area.center().y - 4.0);
+        paint_soft_glow(ctx, center, area.height() * 0.38, color, alpha);
+        ctx.label_center(
+            cx,
+            area.bottom() - 22.0,
+            labels[index],
+            theme.typography.caption.size,
+            weight::MEDIUM,
+            color,
+        );
+    }
+    ctx.scene.pop_clip();
+    hint(
+        ctx,
+        rect,
+        status_hint(st, "Kliknij, aby zmienić intensywność poświaty"),
+    );
+}
+
+fn paint_section_heading_demo(ctx: &mut PaintCtx, rect: Rect, st: &ExampleState) {
+    let theme = *ctx.theme;
+    let area = inner(rect);
+    paint_glass_card(ctx, area, theme.radius.medium);
+    let first = Rect::from_xywh(area.x() + 16.0, area.y() + 22.0, area.width() - 32.0, 32.0);
+    let mut heading = SectionHeading::new("Jak użyć");
+    if st.flag {
+        heading = heading.subtitle("model immediate");
+    }
+    heading.paint(ctx, first);
+    let second = Rect::from_xywh(
+        area.x() + 16.0,
+        first.bottom() + 18.0,
+        area.width() - 32.0,
+        32.0,
+    );
+    SectionHeading::new("Bardzo długi tytuł sekcji, który zostaje skrócony wielokropkiem")
+        .subtitle("po prawej")
+        .paint(ctx, second);
+    ctx.label_left(
+        area.x() + 16.0,
+        second.bottom() + 26.0,
+        "Pasek akcentu po lewej · tytuł obok · opcjonalny podtytuł wyrównany do prawej",
+        theme.typography.caption.size,
+        weight::NORMAL,
+        theme.colors.dim_text,
+    );
+    ctx.label_left(
+        area.x() + 16.0,
+        second.bottom() + 48.0,
+        "Długi tytuł jest automatycznie skracany do dostępnej szerokości.",
+        theme.typography.caption.size,
+        weight::NORMAL,
+        theme.colors.dim_text,
+    );
+    hint(
+        ctx,
+        rect,
+        status_hint(st, "Kliknij, aby przełączyć podtytuł sekcji"),
+    );
+}
+
+fn paint_code_block_demo(ctx: &mut PaintCtx, rect: Rect, st: &ExampleState) {
+    let theme = *ctx.theme;
+    let area = inner(rect);
+    let block = CodeBlock::new(
+        "let mut button = IconButton::new(IconName::Settings);\n\
+         button.set_hovered(hovered);\n\
+         button.paint(ctx, rect);\n\
+         if button.click_at(rect, pos) { open(); }",
+    )
+    .line_numbers(st.flag);
+    let h = block.height(&theme).min(area.height());
+    let r = Rect::from_xywh(area.x(), area.center().y - h / 2.0, area.width(), h);
+    block.paint(ctx, r);
+    hint(
+        ctx,
+        rect,
+        status_hint(st, "Kliknij, aby włączyć lub wyłączyć numery linii"),
+    );
+}
+
+fn paint_editable_label_demo(ctx: &mut PaintCtx, rect: Rect, st: &ExampleState) {
+    let area = inner(rect);
+    let w = (area.width() - 40.0).clamp(180.0, 360.0);
+    let r = Rect::from_xywh(area.center().x - w / 2.0, area.center().y - 20.0, w, 40.0);
+    st.editable.paint(ctx, r);
+    hint(
+        ctx,
+        rect,
+        if st.editable.is_editing() {
+            "Pisanie działa — Enter zapisuje, Esc anuluje"
+        } else {
+            "Kliknij etykietę, aby rozpocząć edycję"
+        },
+    );
+}
+
+fn paint_tab_view_demo(ctx: &mut PaintCtx, rect: Rect, st: &ExampleState) {
+    let theme = *ctx.theme;
+    let area = inner(rect);
+    let mut view = TabView::new();
+    view.add_titled("Ogólne");
+    view.add_titled("Zaawansowane");
+    view.add_titled("O aplikacji");
+    view.select(st.variant % view.len());
+    let bar_rect = Rect::from_xywh(area.x(), area.y(), area.width(), theme.metrics.tabs.height);
+    view.tab_bar().paint(ctx, bar_rect);
+    let content = Rect::from_xywh(
+        area.x(),
+        bar_rect.bottom() + 8.0,
+        area.width(),
+        (area.bottom() - bar_rect.bottom() - 8.0).max(0.0),
+    );
+    Surface::card().paint(ctx, content);
+    let title = view.selected_title().unwrap_or("Ogólne");
+    ctx.label_center(
+        content.center().x,
+        content.center().y,
+        title,
+        theme.typography.heading.size,
+        weight::BOLD,
+        theme.colors.text,
+    );
+    hint(
+        ctx,
+        rect,
+        status_hint(st, "Kliknij zakładkę, aby zmienić stronę"),
+    );
+}
+
+fn sidebar_demo_rects(rect: Rect, _theme: &Theme) -> (Rect, Rect) {
+    let area = inner(rect);
+    let side_w = (area.width() * 0.30).clamp(96.0, 170.0);
+    let side = Rect::from_xywh(area.x(), area.y(), side_w, area.height() - 24.0);
+    let content = Rect::from_xywh(
+        side.right() + 10.0,
+        side.y(),
+        (area.right() - side.right() - 10.0).max(0.0),
+        side.height(),
+    );
+    (side, content)
+}
+
+fn paint_sidebar_demo(ctx: &mut PaintCtx, rect: Rect, st: &ExampleState) {
+    let theme = *ctx.theme;
+    let (side, content) = sidebar_demo_rects(rect, &theme);
+    Sidebar::new().paint(ctx, side);
+    let inner_side = Sidebar::new().content_rect(side, &theme);
+    let items = ["Poczta", "Kalendarz", "Pliki"];
+    let row_h = 30.0;
+    for (index, label) in items.iter().enumerate() {
+        let row = Rect::from_xywh(
+            inner_side.x() + 6.0,
+            inner_side.y() + 12.0 + index as f64 * row_h,
+            (inner_side.width() - 12.0).max(0.0),
+            row_h - 4.0,
+        );
+        if index == st.variant % items.len() {
+            ctx.scene.fill_rounded_rect(
+                row,
+                theme.radius.small,
+                theme.colors.accent.scale_alpha(0.18),
+            );
+        }
+        ctx.label_left(
+            row.x() + 8.0,
+            row.center().y,
+            label,
+            theme.typography.body.size,
+            weight::NORMAL,
+            theme.colors.text,
+        );
+    }
+    Surface::card().paint(ctx, content);
+    ctx.label_center(
+        content.center().x,
+        content.center().y,
+        items[st.variant % items.len()],
+        theme.typography.heading.size,
+        weight::BOLD,
+        theme.colors.text,
+    );
+    hint(
+        ctx,
+        rect,
+        status_hint(st, "Kliknij, aby zmienić sekcję sidebaru"),
+    );
+}
+
+fn paint_card_demo(ctx: &mut PaintCtx, rect: Rect, st: &ExampleState) {
+    let theme = *ctx.theme;
+    let titles = ["Wygląd", "Sieć", "O systemie"];
+    let area = Rect::from_xywh(
+        rect.x() + 16.0,
+        rect.y() + 14.0,
+        (rect.width() - 32.0).max(0.0),
+        (rect.height() - 50.0).max(0.0),
+    );
+    let title = titles[st.variant % titles.len()];
+    let content = Card::new(title).paint(ctx, area);
+    ctx.label_left(
+        content.x() + theme.metrics.card.pad,
+        content.center().y,
+        "Treść karty — kliknij, aby zmienić tytuł",
+        theme.typography.caption.size,
+        weight::NORMAL,
+        theme.colors.dim_text,
+    );
+    hint(
+        ctx,
+        rect,
+        status_hint(st, "Kliknij, aby zmienić tytuł karty"),
+    );
+}
+
+const PREF_DEMO_LANGS: [&str; 3] = ["Polski", "English", "Deutsch"];
+const PREF_DEMO_ROW_H: f64 = 44.0;
+
+fn preferences_demo_area(rect: Rect) -> Rect {
+    Rect::from_xywh(
+        rect.x() + 16.0,
+        rect.y() + 10.0,
+        (rect.width() - 32.0).max(0.0),
+        (rect.height() - 48.0).max(0.0),
+    )
+}
+
+fn preferences_demo_content(rect: Rect, theme: &Theme) -> Rect {
+    let area = preferences_demo_area(rect);
+    let header = PreferencesGroup::new("Sieć").header_height(theme);
+    Rect::from_xywh(
+        area.x(),
+        area.y() + header,
+        area.width(),
+        (area.height() - header).max(0.0),
+    )
+}
+
+fn preferences_demo_row_rect(content: Rect, index: usize) -> Rect {
+    PreferencesGroup::row_rect(
+        content.deflate(Insets::new(4.0, 4.0, 4.0, 4.0)),
+        index,
+        PREF_DEMO_ROW_H,
+    )
+}
+
+fn preferences_demo_rows(st: &ExampleState) -> [Row; 3] {
+    [
+        Row::switch("Wi-Fi", st.toggle_on).subtitle("Połączono z Luna-5G"),
+        Row::combo(
+            "Język",
+            PREF_DEMO_LANGS[st.pref_lang % PREF_DEMO_LANGS.len()],
+        ),
+        Row::nav("Zaawansowane"),
+    ]
+}
+
+fn paint_preferences_group_demo(ctx: &mut PaintCtx, rect: Rect, st: &ExampleState) {
+    let area = preferences_demo_area(rect);
+    let group = PreferencesGroup::new("Sieć");
+    let content = group.paint(ctx, area);
+    for (index, row) in preferences_demo_rows(st).iter().enumerate() {
+        row.paint(ctx, preferences_demo_row_rect(content, index));
+    }
+    hint(
+        ctx,
+        rect,
+        status_hint(st, "Kliknij wiersz: Wi-Fi, język lub zaawansowane"),
+    );
+}
+
+fn paint_preferences_page_demo(ctx: &mut PaintCtx, rect: Rect, st: &ExampleState) {
+    let theme = *ctx.theme;
+    let area = Rect::from_xywh(
+        rect.x() + 16.0,
+        rect.y() + 8.0,
+        (rect.width() - 32.0).max(0.0),
+        (rect.height() - 36.0).max(0.0),
+    );
+    let page = PreferencesPage::new()
+        .add(PreferencesGroup::new("Wygląd"), 2)
+        .add(PreferencesGroup::new("System"), 2);
+    let row_h = 38.0;
+    let contents = page.paint(ctx, area, row_h);
+    let labels = ["Motyw", "Akcent", "Aktualizacje", "Informacje"];
+    let mut index = 0usize;
+    for content in contents {
+        for row_index in 0..2 {
+            let row = PreferencesGroup::row_rect(content, row_index, row_h);
+            if index == st.variant % labels.len() {
+                ctx.scene.fill_rounded_rect(
+                    row,
+                    theme.radius.small,
+                    theme.colors.accent.scale_alpha(0.16),
+                );
+            }
+            ctx.label_left(
+                row.x() + theme.spacing.md,
+                row.center().y,
+                labels[index],
+                theme.typography.body.size,
+                weight::NORMAL,
+                theme.colors.text,
+            );
+            index += 1;
+        }
+    }
+    hint(
+        ctx,
+        rect,
+        status_hint(st, "Kliknij, aby wybrać wiersz ustawień"),
+    );
+}
+
+fn paint_action_row_demo(ctx: &mut PaintCtx, rect: Rect, st: &ExampleState) {
+    let theme = *ctx.theme;
+    let area = inner(rect);
+    let row = Rect::from_xywh(area.x(), area.center().y - 28.0, area.width(), 56.0);
+    let suffix_w = theme.metrics.switch.width;
+    let action = ActionRow::new("Tryb ciemny").subtitle("Automatycznie według systemu");
+    let suffix = action.paint(ctx, row, suffix_w);
+    Switch::new(st.toggle_on).paint(
+        ctx,
+        Rect::from_xywh(
+            suffix.right() - suffix_w,
+            suffix.center().y - theme.metrics.switch.height / 2.0,
+            suffix_w,
+            theme.metrics.switch.height,
+        ),
+    );
+    hint(
+        ctx,
+        rect,
+        status_hint(st, "Kliknij, aby przełączyć przełącznik"),
+    );
+}
+
+const ROW_DEMO_H: f64 = 56.0;
+
+fn row_demo_list_rect(rect: Rect) -> Rect {
+    let area = inner(rect);
+    let h = ROW_DEMO_H * 3.0;
+    let w = (area.width() - 40.0).clamp(280.0, 560.0).min(area.width());
+    Rect::from_xywh(area.center().x - w / 2.0, area.center().y - h / 2.0, w, h)
+}
+
+fn row_demo_rows(st: &ExampleState) -> [Row; 3] {
+    [
+        Row::switch("Wi-Fi", st.toggle_on).subtitle("Połączono z Luna-5G"),
+        Row::combo(
+            "Język",
+            PREF_DEMO_LANGS[st.pref_lang % PREF_DEMO_LANGS.len()],
+        ),
+        Row::nav("O nas"),
+    ]
+}
+
+fn paint_row_demo(ctx: &mut PaintCtx, rect: Rect, st: &ExampleState) {
+    let theme = *ctx.theme;
+    let list = row_demo_list_rect(rect);
+    paint_glass_card(ctx, list, theme.radius.medium);
+    for (index, row) in row_demo_rows(st).iter().enumerate() {
+        if index > 0 {
+            let y = list.y() + index as f64 * ROW_DEMO_H;
+            ctx.scene.fill_rect(
+                Rect::from_xywh(list.x() + 14.0, y, (list.width() - 28.0).max(0.0), 1.0),
+                theme.colors.border,
+            );
+        }
+        row.paint(ctx, PreferencesGroup::row_rect(list, index, ROW_DEMO_H));
+    }
+    hint(
+        ctx,
+        rect,
+        status_hint(st, "Kliknij wiersz: Wi-Fi, język lub „O nas”"),
+    );
+}
+
+fn paint_grid_layout_demo(ctx: &mut PaintCtx, rect: Rect, st: &ExampleState) {
+    let theme = *ctx.theme;
+    let area = inner(rect);
+    let grid = Grid::new(2, 3);
+    let cells = grid.cells(area, &theme);
+    let selected = st.variant % cells.len().max(1);
+    for (index, cell) in cells.iter().enumerate() {
+        paint_glass_card(ctx, *cell, theme.radius.small);
+        if index == selected {
+            ctx.scene
+                .stroke_rounded_rect(*cell, theme.radius.small, 1.5, theme.colors.accent);
+        }
+        ctx.label_center(
+            cell.center().x,
+            cell.center().y,
+            &format!("{}×{}", index / 3 + 1, index % 3 + 1),
+            theme.typography.caption.size,
+            weight::MEDIUM,
+            if index == selected {
+                theme.colors.accent
+            } else {
+                theme.colors.dim_text
+            },
+        );
+    }
+    hint(ctx, rect, status_hint(st, "Kliknij komórkę siatki"));
+}
+
+fn paint_frame_layout_demo(ctx: &mut PaintCtx, rect: Rect, st: &ExampleState) {
+    let theme = *ctx.theme;
+    let area = inner(rect);
+    let column = Clamp::new(360.0).content_rect(area);
+    if column.x() - area.x() > 4.0 {
+        ctx.label_center(
+            area.x() + (column.x() - area.x()) / 2.0,
+            area.center().y,
+            "poza Clamp",
+            theme.typography.caption.size,
+            weight::NORMAL,
+            theme.colors.dim_text.scale_alpha(0.8),
+        );
+    }
+    if area.right() - column.right() > 4.0 {
+        ctx.label_center(
+            column.right() + (area.right() - column.right()) / 2.0,
+            area.center().y,
+            "poza Clamp",
+            theme.typography.caption.size,
+            weight::NORMAL,
+            theme.colors.dim_text.scale_alpha(0.8),
+        );
+    }
+    let frame = Frame::new().label("Clamp 360 px · Frame");
+    let content = frame.paint(ctx, column);
+    let inside = content.deflate(Insets::splat(8.0));
+    let aspect_area = Rect::from_xywh(
+        inside.x(),
+        inside.y(),
+        inside.width(),
+        (inside.height() - 28.0).max(0.0),
+    );
+    let aspect = AspectFrame::new(16.0 / 9.0).content_rect(aspect_area);
+    Surface::view().paint(ctx, aspect);
+    ctx.label_center(
+        aspect.center().x,
+        aspect.center().y,
+        "AspectFrame 16:9",
+        theme.typography.caption.size,
+        weight::MEDIUM,
+        theme.colors.text,
+    );
+    let badge = Overlay::new().child_rect(
+        aspect,
+        Size::new(110.0, 24.0),
+        BinAlign::End,
+        BinAlign::Start,
+        8.0,
+    );
+    ctx.scene.fill_rounded_rect(
+        badge,
+        theme.radius.small,
+        theme.colors.accent.scale_alpha(0.28),
+    );
+    ctx.label_center(
+        badge.center().x,
+        badge.center().y,
+        "Overlay",
+        theme.typography.caption.size,
+        weight::MEDIUM,
+        theme.colors.accent,
+    );
+    let mut revealer = Revealer::new();
+    revealer.set_fraction(if st.flag { 1.0 } else { 0.35 });
+    let rev = revealer.reveal_rect(Rect::from_xywh(
+        inside.x(),
+        inside.bottom() - 20.0,
+        inside.width(),
+        18.0,
+    ));
+    if rev.height() > 1.0 {
+        ctx.scene.fill_rounded_rect(
+            rev,
+            theme.radius.small,
+            theme.colors.accent.scale_alpha(0.22),
+        );
+        if rev.height() > 12.0 {
+            ctx.label_center(
+                rev.center().x,
+                rev.center().y,
+                "Revealer",
+                theme.typography.caption.size,
+                weight::MEDIUM,
+                theme.colors.accent,
+            );
+        }
+    }
+    hint(
+        ctx,
+        rect,
+        status_hint(
+            st,
+            "Clamp = wąska kolumna na środku · Overlay = plakietka · kliknij Revealer",
+        ),
+    );
+}
+
+fn paint_wrap_layout_demo(ctx: &mut PaintCtx, rect: Rect, st: &ExampleState) {
+    let theme = *ctx.theme;
+    let area = inner(rect);
+    let width = [72.0, 104.0, 136.0][st.variant % 3];
+    let sizes: Vec<Size> = (0..6).map(|_| Size::new(width, 24.0)).collect();
+    let wrap = WrapBox::new().spacing(8.0).line_spacing(8.0);
+    let rects = wrap.layout(
+        Rect::from_xywh(
+            area.x(),
+            area.y() + 22.0,
+            area.width(),
+            (area.height() - 40.0).max(0.0),
+        ),
+        &sizes,
+    );
+    for (index, r) in rects.iter().enumerate() {
+        let color = if index % 2 == 0 {
+            theme.colors.accent.scale_alpha(0.22)
+        } else {
+            theme.colors.shade
+        };
+        ctx.scene.fill_rounded_rect(*r, theme.radius.small, color);
+        ctx.scene
+            .stroke_rounded_rect(*r, theme.radius.small, 1.0, theme.colors.border);
+    }
+    let breakpoints = BreakpointBin::new(vec![300.0, 500.0, 700.0]);
+    let active = breakpoints.active(area.width());
+    ctx.label_left(
+        area.x(),
+        area.y() + 8.0,
+        &format!("BreakpointBin: progi 300/500/700 → aktywny {active}"),
+        theme.typography.caption.size,
+        weight::NORMAL,
+        theme.colors.dim_text,
+    );
+    hint(
+        ctx,
+        rect,
+        status_hint(st, "Kliknij, aby zmienić szerokość elementów"),
+    );
+}
+
+fn paint_toolbar_view_demo(ctx: &mut PaintCtx, rect: Rect, st: &ExampleState) {
+    let theme = *ctx.theme;
+    let area = inner(rect);
+    let view = ToolbarView::new()
+        .top(28.0)
+        .bottom(if st.flag { 26.0 } else { 0.0 });
+    let parts = view.rects(area);
+    if let Some(top) = parts.top {
+        ctx.scene
+            .fill_rounded_rect(top, theme.radius.small, theme.colors.shade.scale_alpha(0.7));
+        ctx.label_left(
+            top.x() + 10.0,
+            top.center().y,
+            "ToolbarView · top",
+            theme.typography.caption.size,
+            weight::MEDIUM,
+            theme.colors.text,
+        );
+    }
+    paint_glass_card(ctx, parts.content, theme.radius.medium);
+    ctx.label_center(
+        parts.content.center().x,
+        parts.content.center().y,
+        "Obszar treści",
+        theme.typography.body.size,
+        weight::MEDIUM,
+        theme.colors.text,
+    );
+    if let Some(bottom) = parts.bottom {
+        ActionBar.paint(ctx, bottom);
+        let [start, _end] = ActionBar::parts(bottom, &theme, 80.0, 0.0);
+        Button::new("Akcja").paint(ctx, start.deflate(Insets::splat(2.0)));
+    }
+    hint(
+        ctx,
+        rect,
+        status_hint(st, "Kliknij, aby włączyć lub ukryć dolny pasek"),
+    );
+}
+
+fn paint_scroll_view_demo(ctx: &mut PaintCtx, rect: Rect, st: &ExampleState) {
+    let theme = *ctx.theme;
+    let area = inner(rect);
+    let viewport = Rect::from_xywh(
+        area.x(),
+        area.y(),
+        area.width(),
+        (area.height() - 24.0).max(60.0),
+    );
+    let mut scroll = st.demo_scroll;
+    scroll.set_content_height(360.0);
+    scroll.set_offset(st.scroll_value, viewport);
+    Surface::view().paint(ctx, viewport);
+    ctx.scene.push_clip(viewport);
+    for index in 0..12 {
+        let y = viewport.y() + 8.0 + index as f64 * 30.0 - scroll.offset();
+        if y + 26.0 < viewport.y() || y > viewport.bottom() {
+            continue;
+        }
+        let row = Rect::from_xywh(
+            viewport.x() + 8.0,
+            y,
+            (viewport.width() - 16.0).max(0.0),
+            26.0,
+        );
+        ctx.scene.fill_rounded_rect(
+            row,
+            theme.radius.small,
+            if index % 2 == 0 {
+                theme.colors.shade.scale_alpha(0.7)
+            } else {
+                theme.colors.card_bg
+            },
+        );
+        ctx.label_left(
+            row.x() + 10.0,
+            row.center().y,
+            &format!("Wiersz {}", index + 1),
+            theme.typography.caption.size,
+            weight::NORMAL,
+            theme.colors.text,
+        );
+    }
+    ctx.scene.pop_clip();
+    scroll.paint_scrollbar(ctx, viewport);
+    hint(ctx, rect, status_hint(st, "Kliknij, aby przewinąć listę"));
+}
+
+const SCROLLBAR_DEMO_ROWS: usize = 12;
+
+fn scrollbar_demo_area(rect: Rect) -> Rect {
+    let area = inner(rect);
+    let w = area.width().min(320.0);
+    Rect::from_xywh(area.center().x - w / 2.0, area.y(), w, area.height())
+}
+
+fn scrollbar_demo_bar(st: &ExampleState) -> Scrollbar {
+    let mut bar = st.demo_scrollbar;
+    let mut adjustment = Adjustment::new(0.0, 100.0, 20.0);
+    adjustment.set_fraction(st.scroll_value);
+    bar.set_adjustment(adjustment);
+    bar
+}
+
+fn paint_scrollbar_demo(ctx: &mut PaintCtx, rect: Rect, st: &ExampleState) {
+    let theme = *ctx.theme;
+    let track = scrollbar_demo_area(rect);
+    paint_frosted_panel(ctx, track, theme.radius.medium);
+    let list = Rect::from_xywh(
+        track.x() + 12.0,
+        track.y() + 10.0,
+        (track.width() - 40.0).max(0.0),
+        (track.height() - 20.0).max(0.0),
+    );
+    let content_h = SCROLLBAR_DEMO_ROWS as f64 * 30.0;
+    let offset = st.scroll_value * (content_h - list.height()).max(0.0);
+    ctx.scene.push_clip(list);
+    for index in 0..SCROLLBAR_DEMO_ROWS {
+        let y = list.y() + index as f64 * 30.0 - offset;
+        if y + 26.0 < list.y() || y > list.bottom() {
+            continue;
+        }
+        let row = Rect::from_xywh(list.x(), y, list.width(), 26.0);
+        ctx.scene.fill_rounded_rect(
+            row,
+            theme.radius.small,
+            if index % 2 == 0 {
+                theme.colors.shade.scale_alpha(0.6)
+            } else {
+                theme.colors.card_bg
+            },
+        );
+        ctx.label_left(
+            row.x() + 10.0,
+            row.center().y,
+            &format!("Element {}", index + 1),
+            theme.typography.caption.size,
+            weight::NORMAL,
+            theme.colors.text,
+        );
+    }
+    ctx.scene.pop_clip();
+    let bar = scrollbar_demo_bar(st);
+    bar.paint(ctx, track);
+    let message = if st.last.is_empty() {
+        format!(
+            "Wartość: {:.0} / 100 · przeciągnij kciuk lub kliknij tor",
+            st.scroll_value * 100.0
+        )
+    } else {
+        st.last.clone()
+    };
+    hint(ctx, rect, &message);
+}
+
+fn demo_notification() -> Notification {
+    Notification::new("Nowa wersja libLuny")
+        .kind(NotificationKind::Info)
+        .body("Zainstalować aktualizację teraz?")
+        .action("Akceptuj")
+        .action("Odrzuć")
+}
+
+fn notification_demo_rect(rect: Rect, theme: &Theme) -> Rect {
+    let note = demo_notification();
+    let area = inner(rect);
+    let w = area.width().min(460.0);
+    let h = note.height(theme).min(area.height());
+    Rect::from_xywh(area.center().x - w / 2.0, area.center().y - h / 2.0, w, h)
+}
+
+fn paint_notification_demo(ctx: &mut PaintCtx, rect: Rect, st: &ExampleState) {
+    let theme = *ctx.theme;
+    if st.notification_open {
+        let note = demo_notification();
+        let card = notification_demo_rect(rect, &theme);
+        note.paint(ctx, card);
+        hint(
+            ctx,
+            rect,
+            status_hint(
+                st,
+                "Powiadomienie z akcjami — kliknij Akceptuj, Odrzuć lub ×",
+            ),
+        );
+    } else {
+        centered_note(
+            ctx,
+            inner(rect),
+            "Powiadomienie zamknięte — kliknij, aby przywrócić",
+        );
+        hint(
+            ctx,
+            rect,
+            status_hint(st, "Kliknij, aby ponownie pokazać powiadomienie"),
+        );
+    }
+}
+
+fn paint_picture_demo(ctx: &mut PaintCtx, rect: Rect, st: &ExampleState) {
+    let theme = *ctx.theme;
+    let area = inner(rect);
+    let fits = [
+        (ContentFit::Contain, "Contain"),
+        (ContentFit::Cover, "Cover"),
+        (ContentFit::Fill, "Fill"),
+    ];
+    let (fit, label) = fits[st.variant % fits.len()];
+    let mut picture = Picture::with_image(demo_gradient());
+    picture.set_fit(fit);
+    let box_ = Rect::from_xywh(
+        area.x() + 20.0,
+        area.y() + 8.0,
+        (area.width() - 40.0).max(0.0),
+        (area.height() - 44.0).max(0.0),
+    );
+    Surface::view().paint(ctx, box_);
+    ctx.scene.push_clip_rounded(box_, theme.radius.medium);
+    picture.paint(ctx, box_);
+    ctx.scene.pop_clip();
+    let message = if st.last.is_empty() {
+        format!("ContentFit::{label} — kliknij, aby zmienić dopasowanie")
+    } else {
+        st.last.clone()
+    };
+    hint(ctx, rect, &message);
+}
+
+fn paint_toast_demo(ctx: &mut PaintCtx, rect: Rect, st: &ExampleState) {
+    let theme = *ctx.theme;
+    if !st.flag {
+        let button = Button::new("Pokaż powiadomienie");
+        let h = button.height(&theme);
+        let w = button.width(ctx.text, &theme);
+        let r = Rect::from_xywh(
+            rect.center().x - w / 2.0,
+            rect.center().y - h / 2.0 - 8.0,
+            w,
+            h,
+        );
+        button.paint(ctx, r);
+    } else {
+        let w = (rect.width() - 60.0).min(300.0);
+        let h = theme.metrics.toast.height;
+        let toast = Rect::from_xywh(
+            rect.center().x - w / 2.0,
+            rect.center().y - h / 2.0 + 8.0,
+            w,
+            h,
+        );
+        ctx.scene
+            .fill_rounded_rect(toast, theme.radius.medium, theme.colors.text);
+        ctx.label_left(
+            toast.x() + theme.metrics.toast.pad_x,
+            toast.center().y,
+            "Zmieniono motyw",
+            theme.typography.body.size,
+            weight::NORMAL,
+            theme.colors.view_bg,
+        );
+        ctx.label_right(
+            toast.right() - theme.metrics.toast.pad_x,
+            toast.center().y,
+            "Cofnij",
+            theme.typography.body.size,
+            weight::BOLD,
+            theme.colors.accent,
+        );
+    }
+    hint(
+        ctx,
+        rect,
+        status_hint(st, "Kliknij, aby pokazać lub ukryć powiadomienie"),
+    );
+}
+
+fn paint_statusbar_demo(ctx: &mut PaintCtx, rect: Rect, st: &ExampleState) {
+    let theme = *ctx.theme;
+    let area = inner(rect);
+    let messages = ["Gotowe", "Zapisywanie…", "Zapisano", "Błąd połączenia"];
+    let message = messages[st.variant % messages.len()];
+    let mut bar = Statusbar::new();
+    bar.set_message(message);
+    bar.set_right(format!("{} elementów", 12 + st.variant % 5));
+    let h = bar.height(&theme);
+    let r = Rect::from_xywh(area.x(), area.center().y - h / 2.0, area.width(), h);
+    paint_glass_card(ctx, r, theme.radius.small);
+    bar.paint(ctx, r);
+    hint(
+        ctx,
+        rect,
+        status_hint(st, "Kliknij, aby zmienić komunikat paska"),
+    );
+}
+
+fn paint_popover_demo(ctx: &mut PaintCtx, rect: Rect, st: &ExampleState) {
+    let theme = *ctx.theme;
+    let placements = [
+        PopoverPlacement::Below,
+        PopoverPlacement::Above,
+        PopoverPlacement::Right,
+        PopoverPlacement::Left,
+    ];
+    let placeholder = ["poniżej", "powyżej", "po prawej", "po lewej"];
+    let index = st.variant % placements.len();
+    let anchor = Rect::from_xywh(rect.center().x - 70.0, rect.center().y - 16.0, 140.0, 32.0);
+    Button::new("Kotwica").paint(ctx, anchor);
+    if st.flag {
+        let popover = Popover::new(placements[index]);
+        let panel = popover.place(
+            anchor,
+            Size::new(176.0, 52.0),
+            rect.deflate(Insets::splat(8.0)),
+            &theme,
+        );
+        popover.paint(ctx, panel);
+        ctx.label_center(
+            panel.center().x,
+            panel.center().y,
+            &format!("Popover {}", placeholder[index]),
+            theme.typography.caption.size,
+            weight::NORMAL,
+            theme.colors.text,
+        );
+    }
+    hint(ctx, rect, status_hint(st, "Kliknij, aby otworzyć popover"));
+}
+
+fn paint_window_title_demo(ctx: &mut PaintCtx, rect: Rect, st: &ExampleState) {
+    let area = inner(rect);
+    let title = if st.flag {
+        WindowTitle::new("Dokumenty").subtitle("12 elementów")
+    } else {
+        WindowTitle::new("Dokumenty")
+    };
+    title.paint(
+        ctx,
+        Rect::from_xywh(area.x(), area.center().y - 24.0, area.width(), 48.0),
+    );
+    hint(
+        ctx,
+        rect,
+        status_hint(st, "Kliknij, aby przełączyć podtytuł okna"),
+    );
+}
+
+fn paint_dialog_demo(ctx: &mut PaintCtx, rect: Rect, st: &ExampleState) {
+    let theme = *ctx.theme;
+    if !st.flag {
+        let button = Button::new("Otwórz okno");
+        let h = button.height(&theme);
+        let w = button.width(ctx.text, &theme);
+        button.paint(
+            ctx,
+            Rect::from_xywh(
+                rect.center().x - w / 2.0,
+                rect.center().y - h / 2.0 - 8.0,
+                w,
+                h,
+            ),
+        );
+    } else {
+        let panel = demo_panel(ctx, rect, "Preferencje");
+        paint_icon(
+            ctx,
+            IconName::Close,
+            Rect::from_xywh(panel.right() - 30.0, panel.y() + 12.0, 18.0, 18.0),
+            theme.colors.dim_text,
+        );
+        ctx.label_left(
+            panel.x() + theme.spacing.md,
+            panel.y() + 52.0,
+            "Treść okna dialogowego — kliknij, aby zamknąć.",
+            theme.typography.caption.size,
+            weight::NORMAL,
+            theme.colors.dim_text,
+        );
+    }
+    hint(
+        ctx,
+        rect,
+        status_hint(st, "Kliknij, aby otworzyć lub zamknąć dialog"),
+    );
+}
+
+fn alert_rects(rect: Rect) -> (Rect, Rect, Rect) {
+    let panel = demo_panel_rect(rect, 300.0, 150.0);
+    let h = 28.0;
+    let y = panel.bottom() - h - 12.0;
+    let cancel = Rect::from_xywh(panel.right() - 148.0, y, 66.0, h);
+    let delete = Rect::from_xywh(panel.right() - 76.0, y, 64.0, h);
+    (panel, cancel, delete)
+}
+
+fn demo_panel_rect(rect: Rect, w: f64, h: f64) -> Rect {
+    let w = w.min((rect.width() - 24.0).max(160.0));
+    let h = h.min((rect.height() - 30.0).max(100.0));
+    Rect::from_xywh(
+        rect.center().x - w / 2.0,
+        rect.center().y - h / 2.0 - 6.0,
+        w,
+        h,
+    )
+}
+
+fn paint_alert_demo(ctx: &mut PaintCtx, rect: Rect, st: &ExampleState) {
+    let theme = *ctx.theme;
+    let (panel, cancel, delete) = alert_rects(rect);
+    paint_frosted_panel(ctx, panel, theme.radius.large);
+    ctx.label_left(
+        panel.x() + theme.spacing.md,
+        panel.y() + 24.0,
+        "Usunąć plik?",
+        theme.typography.body.size,
+        weight::BOLD,
+        theme.colors.text,
+    );
+    ctx.label_left(
+        panel.x() + theme.spacing.md,
+        panel.y() + 50.0,
+        "Tej operacji nie można cofnąć.",
+        theme.typography.caption.size,
+        weight::NORMAL,
+        theme.colors.dim_text,
+    );
+    let mut cancel_button = Button::new("Anuluj");
+    cancel_button.set_hovered(st.variant == 1);
+    cancel_button.paint(ctx, cancel);
+    let mut delete_button = Button::new("Usuń").variant(ButtonVariant::Destructive);
+    delete_button.set_hovered(st.variant == 2);
+    delete_button.paint(ctx, delete);
+    hint(ctx, rect, status_hint(st, "Kliknij „Anuluj” lub „Usuń”"));
+}
+
+fn paint_about_demo(ctx: &mut PaintCtx, rect: Rect, st: &ExampleState) {
+    let theme = *ctx.theme;
+    let panel = demo_panel(ctx, rect, "Luna Files");
+    ctx.label_center(
+        panel.center().x,
+        panel.y() + 52.0,
+        if st.flag { "0.1.0" } else { "0.0.1" },
+        theme.typography.caption.size,
+        weight::NORMAL,
+        theme.colors.dim_text,
+    );
+    ctx.label_center(
+        panel.center().x,
+        panel.y() + 72.0,
+        "libLuna contributors",
+        theme.typography.caption.size,
+        weight::NORMAL,
+        theme.colors.dim_text,
+    );
+    if st.flag {
+        ctx.label_center(
+            panel.center().x,
+            panel.y() + 92.0,
+            "https://luna.paganlinux.eu",
+            theme.typography.caption.size,
+            weight::NORMAL,
+            theme.colors.accent,
+        );
+    }
+    hint(
+        ctx,
+        rect,
+        status_hint(st, "Kliknij, aby przełączyć metadane aplikacji"),
+    );
+}
+
+fn paint_shortcuts_demo(ctx: &mut PaintCtx, rect: Rect, st: &ExampleState) {
+    let theme = *ctx.theme;
+    let panel = demo_panel(ctx, rect, "Skróty klawiszowe");
+    let rows = [
+        ("Nowe okno", ["Ctrl", "N"]),
+        ("Szukaj", ["Ctrl", "F"]),
+        ("Ustawienia", ["Ctrl", ","]),
+    ];
+    let visible = 2 + st.variant % 2;
+    for (index, (label, keys)) in rows.iter().take(visible).enumerate() {
+        let y = panel.y() + 46.0 + index as f64 * 26.0;
+        ctx.label_left(
+            panel.x() + theme.spacing.md,
+            y,
+            label,
+            theme.typography.caption.size,
+            weight::NORMAL,
+            theme.colors.text,
+        );
+        let shortcut = ShortcutLabel::new(*keys);
+        let w = shortcut.width(&theme, ctx.text);
+        let h = shortcut.height(&theme);
+        shortcut.paint(
+            ctx,
+            Rect::from_xywh(panel.right() - theme.spacing.md - w, y - h / 2.0, w, h),
+        );
+    }
+    hint(
+        ctx,
+        rect,
+        status_hint(st, "Kliknij, aby zmienić liczbę skrótów"),
+    );
+}
+
+fn paint_preferences_demo(ctx: &mut PaintCtx, rect: Rect, st: &ExampleState) {
+    let theme = *ctx.theme;
+    let panel = demo_panel(ctx, rect, "Ustawienia");
+    let pages = ["Ogólne", "Wygląd", "Zaawansowane"];
+    let active = st.variant % pages.len();
+    let side_w: f64 = 104.0;
+    let side = Rect::from_xywh(
+        panel.x(),
+        panel.y() + 34.0,
+        side_w.min(panel.width() * 0.4),
+        (panel.height() - 34.0).max(0.0),
+    );
+    ctx.scene.fill_rect(side, theme.colors.sidebar_bg);
+    for (index, page) in pages.iter().enumerate() {
+        let y = side.y() + 14.0 + index as f64 * 26.0;
+        if index == active {
+            ctx.scene.fill_rounded_rect(
+                Rect::from_xywh(
+                    side.x() + 6.0,
+                    y - 11.0,
+                    (side.width() - 12.0).max(0.0),
+                    22.0,
+                ),
+                theme.radius.small,
+                theme.colors.accent.scale_alpha(0.18),
+            );
+        }
+        ctx.label_left(
+            side.x() + 12.0,
+            y,
+            page,
+            theme.typography.caption.size,
+            if index == active {
+                weight::MEDIUM
+            } else {
+                weight::NORMAL
+            },
+            theme.colors.text,
+        );
+    }
+    ctx.label_left(
+        side.right() + theme.spacing.md,
+        panel.y() + 60.0,
+        pages[active],
+        theme.typography.body.size,
+        weight::BOLD,
+        theme.colors.text,
+    );
+    ctx.label_left(
+        side.right() + theme.spacing.md,
+        panel.y() + 82.0,
+        "Treść wybranej strony ustawień.",
+        theme.typography.caption.size,
+        weight::NORMAL,
+        theme.colors.dim_text,
+    );
+    hint(
+        ctx,
+        rect,
+        status_hint(st, "Kliknij, aby zmienić stronę w dialogu"),
+    );
+}
+
+fn paint_bottom_sheet_demo(ctx: &mut PaintCtx, rect: Rect, st: &ExampleState) {
+    let theme = *ctx.theme;
+    if !st.flag {
+        let button = Button::new("Otwórz dolny panel");
+        let h = button.height(&theme);
+        let w = button.width(ctx.text, &theme);
+        button.paint(
+            ctx,
+            Rect::from_xywh(
+                rect.center().x - w / 2.0,
+                rect.center().y - h / 2.0 - 8.0,
+                w,
+                h,
+            ),
+        );
+    } else {
+        let area = inner(rect);
+        let h = (area.height() * 0.62).clamp(100.0, 190.0);
+        let sheet = Rect::from_xywh(area.x(), area.bottom() - h, area.width(), h);
+        paint_frosted_panel(ctx, sheet, theme.radius.large);
+        let grabber = Rect::from_xywh(sheet.center().x - 18.0, sheet.y() + 8.0, 36.0, 4.0);
+        ctx.scene
+            .fill_rounded_rect(grabber, 2.0, theme.colors.dim_text);
+        ctx.label_left(
+            sheet.x() + theme.spacing.md,
+            sheet.y() + 30.0,
+            "O aplikacji",
+            theme.typography.body.size,
+            weight::BOLD,
+            theme.colors.text,
+        );
+        ctx.label_left(
+            sheet.x() + theme.spacing.md,
+            sheet.y() + 54.0,
+            "Dolny panel modalny — kliknij, aby zamknąć.",
+            theme.typography.caption.size,
+            weight::NORMAL,
+            theme.colors.dim_text,
+        );
+    }
+    hint(
+        ctx,
+        rect,
+        status_hint(st, "Kliknij, aby otworzyć lub zamknąć dolny panel"),
+    );
+}
+
+fn icon_button_demo_rects(rect: Rect) -> [Rect; 5] {
+    let side = 38.0;
+    let gap = 16.0;
+    let total = side * 5.0 + gap * 4.0;
+    let x = rect.center().x - total / 2.0;
+    let y = rect.center().y - side / 2.0 - 18.0;
+    std::array::from_fn(|index| Rect::from_xywh(x + index as f64 * (side + gap), y, side, side))
+}
+
+fn paint_icon_button(ctx: &mut PaintCtx, rect: Rect, st: &ExampleState) {
+    let theme = *ctx.theme;
+    let icons = [
+        (IconName::Plus, "normalny", 0),
+        (IconName::Settings, "hover", 1),
+        (
+            IconName::Bell,
+            if st.icon_active {
+                "aktywny"
+            } else {
+                "nieaktywny"
+            },
+            2,
+        ),
+        (IconName::Search, "wypełniony", 3),
+        (IconName::Menu, "wyłączony", 4),
+    ];
+    let cells = icon_button_demo_rects(rect);
+    for (index, (icon, label, mode)) in icons.into_iter().enumerate() {
+        let r = cells[index];
+        let mut button = IconButton::new(icon);
+        match mode {
+            1 => button.set_hovered(true),
+            2 => button = button.active(st.icon_active),
+            3 => button = button.filled(true),
+            4 => button = button.enabled(false),
+            _ => {}
+        }
+        button.paint(ctx, r);
+        ctx.label_center(
+            r.center().x,
+            r.bottom() + 16.0,
+            label,
+            theme.typography.caption.size,
+            weight::NORMAL,
+            if mode == 2 && st.icon_active {
+                theme.colors.accent
+            } else {
+                theme.colors.dim_text
+            },
+        );
+    }
+    hint(
+        ctx,
+        rect,
+        status_hint(
+            st,
+            "Stany: normalny · hover · aktywny · wypełniony · wyłączony (kliknij dzwonek)",
+        ),
+    );
+}
+
+fn swatch_colors() -> Vec<libluna_core::Color> {
+    libluna_core::Accent::ALL
+        .iter()
+        .map(|accent| accent.color())
+        .collect()
+}
+
+fn swatch_strip(rect: Rect) -> Rect {
+    let swatches = ColorSwatches::new(swatch_colors()).dot(28.0).gap(14.0);
+    let (w, h) = swatches.size();
+    Rect::from_xywh(
+        rect.center().x - w / 2.0,
+        rect.center().y - h / 2.0 - 14.0,
+        w,
+        h,
+    )
+}
+
+fn paint_color_swatches(ctx: &mut PaintCtx, rect: Rect, st: &ExampleState) {
+    let swatches = ColorSwatches::new(swatch_colors())
+        .selected(Some(st.swatch))
+        .dot(28.0)
+        .gap(14.0);
+    swatches.paint(ctx, swatch_strip(rect));
+    hint(
+        ctx,
+        rect,
+        if st.last.is_empty() {
+            "Kliknij próbkę koloru"
+        } else {
+            &st.last
+        },
+    );
+}
+
+fn appearance_demo_rects(rect: Rect) -> [Rect; 3] {
+    let area = inner(rect);
+    let gap = 10.0;
+    let w = ((area.width() - gap * 2.0) / 3.0).max(0.0);
+    let h = (area.height() - 44.0).clamp(96.0, 170.0);
+    let y = rect.center().y - h / 2.0 - 12.0;
+    std::array::from_fn(|index| Rect::from_xywh(area.x() + index as f64 * (w + gap), y, w, h))
+}
+
+fn paint_appearance_tile(ctx: &mut PaintCtx, rect: Rect, st: &ExampleState) {
+    let rects = appearance_demo_rects(rect);
+    let tiles = [
+        (AppearancePreview::Light, "Jasny"),
+        (AppearancePreview::Dark, "Ciemny"),
+        (AppearancePreview::System, "Auto"),
+    ];
+    for (index, (preview, label)) in tiles.into_iter().enumerate() {
+        AppearanceTile::new(preview, label)
+            .selected(st.appearance == index)
+            .paint(ctx, rects[index]);
+    }
+    hint(
+        ctx,
+        rect,
+        if st.last.is_empty() {
+            "Kliknij kartę wyglądu"
+        } else {
+            &st.last
+        },
+    );
 }
 
 // ── Obsługa zdarzeń ─────────────────────────────────────────────────────────
@@ -1503,7 +3629,21 @@ pub fn pressed(
             true
         }
         Kind::Switch => {
-            st.switch_on = !st.switch_on;
+            let labels = ["Motyw ciemny", "Powiadomienia", "Tryb samolotowy"];
+            for (index, row) in switch_demo_rows(rect).into_iter().enumerate() {
+                if row.contains(p) {
+                    st.switches[index] = !st.switches[index];
+                    st.last = format!(
+                        "{}: {}",
+                        labels[index],
+                        if st.switches[index] {
+                            "włączone"
+                        } else {
+                            "wyłączone"
+                        }
+                    );
+                }
+            }
             true
         }
         Kind::Check => {
@@ -1560,24 +3700,27 @@ pub fn pressed(
         }
         Kind::Calendar => {
             let mut cal = Calendar::new(st.calendar_year, st.calendar_month);
-            let w = 320.0_f64.min(rect.width() - 40.0);
-            let h = (rect.height() - 60.0).clamp(180.0, 300.0);
-            let r = Rect::from_xywh(rect.center().x - w / 2.0, rect.y() + 24.0, w, h);
-            let title_h = cal.title_height(theme);
-            let prev = Rect::from_xywh(r.right() - 64.0, r.y(), 24.0, title_h);
-            let next = Rect::from_xywh(r.right() - 32.0, r.y(), 24.0, title_h);
+            cal.set_selected(st.calendar_day);
+            let r = calendar_rect(rect);
+            let (prev, next) = calendar_arrows(rect, theme);
             if prev.contains(p) {
                 cal.prev_month();
                 st.calendar_year = cal.year();
                 st.calendar_month = cal.month();
                 st.calendar_day = cal.selected();
+                st.last = format!("Miesiąc: {} {}", month_name(cal.month()), cal.year());
             } else if next.contains(p) {
                 cal.next_month();
                 st.calendar_year = cal.year();
                 st.calendar_month = cal.month();
                 st.calendar_day = cal.selected();
+                st.last = format!("Miesiąc: {} {}", month_name(cal.month()), cal.year());
             } else if let Some(day) = cal.day_at(r, theme, p) {
                 st.calendar_day = day;
+                st.last = format!(
+                    "Wybrano: {:04}-{:02}-{:02}",
+                    st.calendar_year, st.calendar_month, day
+                );
             }
             true
         }
@@ -1639,21 +3782,24 @@ pub fn pressed(
             true
         }
         Kind::NavList => {
+            let (nav_rect, _) = nav_list_layout(rect);
             let mut nav = demo_nav();
             nav.set_selected(st.nav_selected);
-            let r = Rect::from_xywh(rect.x() + 12.0, rect.y() + 8.0, 220.0, rect.height() - 16.0);
-            if nav.click_at(r, p, theme) {
+            if nav.click_at(nav_rect, p, theme) {
                 st.nav_selected = nav.selected();
+                let (title, _) = nav_page_for_entry(st.nav_selected);
+                st.last = format!("Wybrano: {title}");
             }
             true
         }
         Kind::NavRail => {
-            let mut rail = NavigationRail::new(["Dom", "Pliki", "Media", "Ustawienia"]);
+            let (rail_rect, _) = nav_rail_layout(rect, theme);
+            let mut rail = NavigationRail::new(NAV_RAIL_ITEMS);
             rail.set_selected(st.rail_selected);
-            let w = rail.width(theme);
-            let r = Rect::from_xywh(rect.x() + 16.0, rect.y() + 8.0, w, rect.height() - 16.0);
-            if rail.click_at(r, theme, p) {
+            if rail.click_at(rail_rect, theme, p) {
                 st.rail_selected = rail.selected();
+                let (title, _) = nav_page_for_rail(st.rail_selected);
+                st.last = format!("Wybrano: {title}");
             }
             true
         }
@@ -1694,31 +3840,23 @@ pub fn pressed(
             true
         }
         Kind::NavigationView => {
-            let area = Rect::from_xywh(
-                rect.x() + 12.0,
-                rect.y() + 6.0,
-                rect.width() - 24.0,
-                rect.height() - 12.0,
-            );
+            let area = inner(rect);
             if st.nav_view.back_at(area, theme, p) {
                 st.nav_view.pop();
-                st.last = format!("Poziom {}", st.nav_view.depth());
-            } else if st.nav_view.content_rect(area, theme).contains(p) {
+                let title = NAV_VIEW_TITLES[st.nav_view.depth().min(2)];
+                st.last = format!("Wrócono do: {title}");
+            } else if st.nav_view.content_rect(area, theme).contains(p) && st.nav_view.depth() < 2 {
                 st.nav_view.push();
-                st.last = format!("Poziom {}", st.nav_view.depth());
+                let title = NAV_VIEW_TITLES[st.nav_view.depth().min(2)];
+                st.last = format!("Otworzono: {title}");
             }
             true
         }
         Kind::NavigationSplit => {
-            let area = Rect::from_xywh(
-                rect.x() + 12.0,
-                rect.y() + 6.0,
-                rect.width() - 24.0,
-                rect.height() - 12.0,
-            );
-            let content = NavigationSplitView::new()
-                .sidebar_width(140.0)
-                .content_rect(area);
+            let area = inner(rect);
+            let mut view = NavigationSplitView::new().sidebar_width(170.0);
+            view.set_show_sidebar(st.split_sidebar);
+            let content = view.content_rect(area);
             if split_toggle(content).is_some_and(|r| r.contains(p)) {
                 st.split_sidebar = !st.split_sidebar;
                 st.last = if st.split_sidebar {
@@ -1726,18 +3864,42 @@ pub fn pressed(
                 } else {
                     "Panel boczny schowany".to_owned()
                 };
+            } else if let Some(side) = view.sidebar_rect(area) {
+                let mut nav = demo_nav();
+                nav.set_selected(split_nav_entry(st.split_selected));
+                if nav.click_at(side.deflate(Insets::new(4.0, 6.0, 4.0, 6.0)), p, theme) {
+                    if let Some(slot) = nav
+                        .selected()
+                        .and_then(|entry| SPLIT_NAV_ENTRIES.iter().position(|e| *e == entry))
+                    {
+                        st.split_selected = slot;
+                        let (title, _) = nav_page_for_entry(nav.selected());
+                        st.last = format!("Wybrano: {title}");
+                    }
+                }
             }
             true
         }
         Kind::OverlaySplit => {
-            let area = Rect::from_xywh(
-                rect.x() + 12.0,
-                rect.y() + 6.0,
-                rect.width() - 24.0,
-                rect.height() - 12.0,
-            );
+            let area = inner(rect);
+            let mut view = OverlaySplitView::new().sidebar_width(170.0);
+            view.set_open(st.overlay_open);
             if st.overlay_open {
-                if OverlaySplitView::new().scrim_at(area, p) {
+                let side = view.sidebar_rect(area);
+                if side.contains(p) {
+                    let mut nav = demo_nav();
+                    nav.set_selected(split_nav_entry(st.split_selected));
+                    if nav.click_at(side.deflate(Insets::new(4.0, 6.0, 4.0, 6.0)), p, theme) {
+                        if let Some(slot) = nav
+                            .selected()
+                            .and_then(|entry| SPLIT_NAV_ENTRIES.iter().position(|e| *e == entry))
+                        {
+                            st.split_selected = slot;
+                            let (title, _) = nav_page_for_entry(nav.selected());
+                            st.last = format!("Wybrano: {title}");
+                        }
+                    }
+                } else if view.scrim_at(area, p) {
                     st.overlay_open = false;
                     st.last = "Panel zamknięty".to_owned();
                 }
@@ -1796,28 +3958,25 @@ pub fn pressed(
             true
         }
         Kind::FlowBox => {
-            let flow = FlowBox::new(44.0);
-            let area = Rect::from_xywh(
-                rect.x() + 12.0,
-                rect.y() + 8.0,
-                rect.width() - 24.0,
-                rect.height() - 16.0,
-            );
-            if let Some(i) = flow.index_at(area, p) {
-                st.flow_selected = Some(i);
+            let mut flow = FlowBox::new(44.0);
+            flow.set_count(10);
+            flow.set_selected(st.flow_selected);
+            let area = flow_box_area(rect);
+            if flow.click_at(area, p) {
+                st.flow_selected = flow.selected();
+                st.last = format!(
+                    "Wybrany element: {}",
+                    st.flow_selected.map(|i| i + 1).unwrap_or(0)
+                );
             }
             true
         }
         Kind::Paned => {
-            let area = Rect::from_xywh(
-                rect.x() + 12.0,
-                rect.y() + 8.0,
-                rect.width() - 24.0,
-                rect.height() - 16.0,
-            );
+            let area = inner(rect);
             if st.paned.separator_hit(area, theme, p) {
                 st.paned.begin_drag(area, theme, p);
                 st.dragging = true;
+                st.last = "Przeciąganie separatora".to_owned();
             }
             true
         }
@@ -1829,12 +3988,7 @@ pub fn pressed(
             true
         }
         Kind::ItemView => {
-            let area = Rect::from_xywh(
-                rect.x() + 12.0,
-                rect.y() + 6.0,
-                rect.width() - 24.0,
-                rect.height() - 12.0,
-            );
+            let area = inner(rect);
             if let Some(i) = st.item_view.index_at(area, p, theme) {
                 st.item_view.toggle_selected(i);
                 st.last = format!(
@@ -1846,12 +4000,7 @@ pub fn pressed(
         }
         Kind::ColumnView => {
             let table = demo_table();
-            let area = Rect::from_xywh(
-                rect.x() + 12.0,
-                rect.y() + 4.0,
-                rect.width() - 24.0,
-                rect.height() - 8.0,
-            );
+            let area = inner(rect);
             if let Some(row) = table.row_at(area, theme, p) {
                 st.column_selected = Some(row);
                 st.last = format!("Wiersz {}", row + 1);
@@ -1932,12 +4081,7 @@ pub fn pressed(
                 .icon(StatusIcon::Search)
                 .description("Zmień frazę i spróbuj ponownie")
                 .action("Wyczyść");
-            let area = Rect::from_xywh(
-                rect.x() + 12.0,
-                rect.y() + 4.0,
-                rect.width() - 24.0,
-                rect.height() - 8.0,
-            );
+            let area = inner(rect);
             if page.action_at(area, theme, p) {
                 st.status_clicks += 1;
                 st.last = "Wyczyszczono wyszukiwanie".to_owned();
@@ -1977,12 +4121,7 @@ pub fn pressed(
             true
         }
         Kind::Assistant => {
-            let area = Rect::from_xywh(
-                rect.x() + 12.0,
-                rect.y() + 4.0,
-                rect.width() - 24.0,
-                rect.height() - 8.0,
-            );
+            let area = inner(rect);
             let [cancel, next] = st.assistant.buttons(area, text, theme, "Anuluj", "Dalej");
             if next.contains(p) {
                 if st.assistant.is_last() {
@@ -1995,6 +4134,431 @@ pub fn pressed(
                 st.assistant.set_current(0);
                 st.last = "Kreator anulowany".to_owned();
             }
+            true
+        }
+        Kind::IconButton => {
+            let cells = icon_button_demo_rects(rect);
+            if cells[2].contains(p) {
+                st.icon_active = !st.icon_active;
+                st.last = format!(
+                    "Przycisk {}",
+                    if st.icon_active {
+                        "aktywny"
+                    } else {
+                        "aktywny — wyłączony"
+                    }
+                );
+            } else if let Some(index) = cells.iter().position(|r| r.contains(p)) {
+                st.last = if index == 4 {
+                    "Przycisk wyłączony — brak akcji".to_owned()
+                } else {
+                    format!("Kliknięto przycisk ikony {}", index + 1)
+                };
+            }
+            true
+        }
+        Kind::ColorSwatches => {
+            let swatches = ColorSwatches::new(swatch_colors()).dot(28.0).gap(14.0);
+            if let Some(index) = swatches.index_at(swatch_strip(rect), p) {
+                st.swatch = index;
+                st.last = format!("Kolor akcentu: {}", index + 1);
+            }
+            true
+        }
+        Kind::AppearanceTile => {
+            for (index, tile) in appearance_demo_rects(rect).into_iter().enumerate() {
+                if tile.contains(p) {
+                    st.appearance = index;
+                    st.last = format!("Wygląd: {}", ["Jasny", "Ciemny", "Auto"][index]);
+                }
+            }
+            true
+        }
+        Kind::Label => {
+            st.variant += 1;
+            st.last = format!("Styl etykiety: {}", st.variant % 5 + 1);
+            true
+        }
+        Kind::Separator => {
+            st.flag = !st.flag;
+            st.last = format!("Separator {}", if st.flag { "pionowy" } else { "poziomy" });
+            true
+        }
+        Kind::Image => {
+            st.variant += 1;
+            st.last = format!("Ikona obrazu: {}", st.variant % 5 + 1);
+            true
+        }
+        Kind::Avatar => {
+            st.variant += 1;
+            st.last = format!("Inicjały awatara: {}", st.variant % 4 + 1);
+            true
+        }
+        Kind::Badge => {
+            if p.x < rect.center().x {
+                st.variant += 1;
+            } else {
+                st.flag = !st.flag;
+            }
+            st.last = format!(
+                "Odznaka: ton {} · kropka {}",
+                st.variant % 5 + 1,
+                if st.flag { "wł." } else { "wył." }
+            );
+            true
+        }
+        Kind::Spinner => {
+            st.spinner_pos = (st.spinner_pos + 0.125) % 1.0;
+            st.last = format!("Faza wskaźnika: {:.0}%", st.spinner_pos * 100.0);
+            true
+        }
+        Kind::ShortcutLabel => {
+            st.variant += 1;
+            st.last = format!("Skrót: {}", st.variant % 4 + 1);
+            true
+        }
+        Kind::Tooltip => {
+            st.variant += 1;
+            st.last = format!("Dymek: {}", st.variant % 3 + 1);
+            true
+        }
+        Kind::Icons => {
+            st.variant += 1;
+            st.last = format!("Wybrana ikona: {}", st.variant % 6 + 1);
+            true
+        }
+        Kind::SurfaceGlass => {
+            st.variant += 1;
+            st.last = format!("Wybrana powierzchnia: {}", st.variant % 3 + 1);
+            true
+        }
+        Kind::Hero => {
+            st.flag = !st.flag;
+            st.last = if st.flag {
+                "Dźwięk wyciszony".to_owned()
+            } else {
+                "Dźwięk włączony".to_owned()
+            };
+            true
+        }
+        Kind::IconTile => {
+            st.variant += 1;
+            st.last = format!("Styl kafelka: {}", st.variant % 4 + 1);
+            true
+        }
+        Kind::PageHeader => {
+            st.variant += 1;
+            st.last = format!("Nagłówek strony: {}", st.variant % 3 + 1);
+            true
+        }
+        Kind::Toolbar => {
+            let area = inner(rect);
+            let bar = Rect::from_xywh(area.x(), area.center().y - 22.0, area.width(), 44.0);
+            let toolbar = demo_toolbar(st);
+            let layout = toolbar.layout(bar, theme, text);
+            if toolbar.back_at(&layout, p) {
+                st.flag = !st.flag;
+                st.last = if st.flag {
+                    "Przycisk wstecz".to_owned()
+                } else {
+                    "Widok główny".to_owned()
+                };
+            } else if let Some(id) = toolbar.action_at(&layout, p) {
+                st.variant = id;
+                st.last = format!("Akcja paska: {}", id + 1);
+            } else {
+                st.variant = (st.variant + 1) % 2;
+                st.last = format!("Akcja paska: {}", st.variant + 1);
+            }
+            true
+        }
+        Kind::SoftGlow => {
+            st.variant += 1;
+            st.last = format!("Intensywność poświaty: {}", st.variant % 4 + 1);
+            true
+        }
+        Kind::SectionHeading => {
+            st.flag = !st.flag;
+            st.last = format!(
+                "Podtytuł {}",
+                if st.flag { "włączony" } else { "wyłączony" }
+            );
+            true
+        }
+        Kind::CodeBlock => {
+            st.flag = !st.flag;
+            st.last = format!(
+                "Numery linii {}",
+                if st.flag { "włączone" } else { "wyłączone" }
+            );
+            true
+        }
+        Kind::EditableLabel => {
+            if st.editable.is_editing() {
+                st.editable.commit();
+                st.last = format!("Zapisano: {}", st.editable.text());
+            } else {
+                st.editable.start_editing();
+                st.last = "Rozpoczęto edycję".to_owned();
+            }
+            true
+        }
+        Kind::TabView => {
+            let area = inner(rect);
+            let bar_rect =
+                Rect::from_xywh(area.x(), area.y(), area.width(), theme.metrics.tabs.height);
+            let bar = TabBar::new(["Ogólne", "Zaawansowane", "O aplikacji"]);
+            if let Some(index) = bar.index_at(bar_rect, text, theme, p) {
+                st.variant = index;
+            } else {
+                st.variant = (st.variant + 1) % 3;
+            }
+            st.last = format!("Zakładka: {}", st.variant + 1);
+            true
+        }
+        Kind::Sidebar => {
+            st.variant += 1;
+            st.last = format!("Sekcja sidebaru: {}", st.variant % 3 + 1);
+            true
+        }
+        Kind::Card => {
+            st.variant += 1;
+            st.last = format!("Tytuł karty: {}", st.variant % 3 + 1);
+            true
+        }
+        Kind::PreferencesGroup => {
+            let content = preferences_demo_content(rect, theme);
+            let rows = preferences_demo_rows(st);
+            for (index, _) in rows.iter().enumerate() {
+                if preferences_demo_row_rect(content, index).contains(p) {
+                    match index {
+                        0 => {
+                            st.toggle_on = !st.toggle_on;
+                            st.last = format!(
+                                "Wi-Fi {}",
+                                if st.toggle_on {
+                                    "włączone"
+                                } else {
+                                    "wyłączone"
+                                }
+                            );
+                        }
+                        1 => {
+                            st.pref_lang = (st.pref_lang + 1) % PREF_DEMO_LANGS.len();
+                            st.last = format!("Język: {}", PREF_DEMO_LANGS[st.pref_lang]);
+                        }
+                        _ => {
+                            st.variant += 1;
+                            st.last = "Otworzono ustawienia zaawansowane".to_owned();
+                        }
+                    }
+                }
+            }
+            true
+        }
+        Kind::PreferencesPage => {
+            st.variant += 1;
+            st.last = format!("Wiersz ustawień: {}", st.variant % 4 + 1);
+            true
+        }
+        Kind::ActionRow => {
+            st.toggle_on = !st.toggle_on;
+            st.last = format!(
+                "Tryb ciemny {}",
+                if st.toggle_on {
+                    "włączony"
+                } else {
+                    "wyłączony"
+                }
+            );
+            true
+        }
+        Kind::RowList => {
+            let list = row_demo_list_rect(rect);
+            let rows = row_demo_rows(st);
+            for (index, _) in rows.iter().enumerate() {
+                if PreferencesGroup::row_rect(list, index, ROW_DEMO_H).contains(p) {
+                    match index {
+                        0 => {
+                            st.toggle_on = !st.toggle_on;
+                            st.last = format!(
+                                "Wi-Fi {}",
+                                if st.toggle_on {
+                                    "włączone"
+                                } else {
+                                    "wyłączone"
+                                }
+                            );
+                        }
+                        1 => {
+                            st.pref_lang = (st.pref_lang + 1) % PREF_DEMO_LANGS.len();
+                            st.last = format!("Język: {}", PREF_DEMO_LANGS[st.pref_lang]);
+                        }
+                        _ => {
+                            st.last = "Otwarto: O nas".to_owned();
+                        }
+                    }
+                }
+            }
+            true
+        }
+        Kind::GridLayout => {
+            let area = inner(rect);
+            let grid = Grid::new(2, 3);
+            if let Some((row, col)) = grid.cell_at(area, theme, p) {
+                st.variant = row * 3 + col;
+            } else {
+                st.variant += 1;
+            }
+            st.last = format!("Komórka siatki: {}", st.variant % 6 + 1);
+            true
+        }
+        Kind::FrameLayout => {
+            st.flag = !st.flag;
+            st.last = format!(
+                "Revealer {}",
+                if st.flag { "rozszerzony" } else { "zwinięty" }
+            );
+            true
+        }
+        Kind::WrapLayout => {
+            st.variant += 1;
+            st.last = format!("Szerokość elementów: {}", st.variant % 3 + 1);
+            true
+        }
+        Kind::ToolbarViewLayout => {
+            st.flag = !st.flag;
+            st.last = format!(
+                "Dolny pasek {}",
+                if st.flag { "widoczny" } else { "ukryty" }
+            );
+            true
+        }
+        Kind::ScrollViewDemo => {
+            st.scroll_value = if st.scroll_value >= 300.0 {
+                0.0
+            } else {
+                st.scroll_value + 60.0
+            };
+            st.last = format!("Przewinięto: {:.0}", st.scroll_value);
+            true
+        }
+        Kind::ScrollbarDemo => {
+            let track = scrollbar_demo_area(rect);
+            let mut bar = scrollbar_demo_bar(st);
+            if bar.begin_drag(p, track, theme) {
+                st.scroll_value = bar.adjustment().fraction();
+                st.demo_scrollbar = bar;
+                st.dragging = true;
+                st.last = format!("Przewinięto: {:.0} / 100", st.scroll_value * 100.0);
+            }
+            true
+        }
+        Kind::Picture => {
+            st.variant += 1;
+            st.last = format!("Dopasowanie: {}", st.variant % 3 + 1);
+            true
+        }
+        Kind::ToastDemo => {
+            st.flag = !st.flag;
+            st.last = if st.flag {
+                "Powiadomienie widoczne".to_owned()
+            } else {
+                "Powiadomienie ukryte".to_owned()
+            };
+            true
+        }
+        Kind::StatusbarDemo => {
+            st.variant += 1;
+            st.last = format!("Komunikat paska: {}", st.variant % 4 + 1);
+            true
+        }
+        Kind::NotificationDemo => {
+            if st.notification_open {
+                let note = demo_notification();
+                let card = notification_demo_rect(rect, theme);
+                if let Some(index) = note.action_at(card, theme, text, p) {
+                    st.notification_open = false;
+                    st.last = match index {
+                        0 => "Zaakceptowano aktualizację".to_owned(),
+                        1 => "Odrzucono aktualizację".to_owned(),
+                        _ => format!("Akcja {}", index + 1),
+                    };
+                } else if note.close_at(card, theme, text, p) {
+                    st.notification_open = false;
+                    st.last = "Zamknięto powiadomienie".to_owned();
+                }
+            } else {
+                st.notification_open = true;
+                st.last = "Powiadomienie przywrócone".to_owned();
+            }
+            true
+        }
+        Kind::PopoverDemo => {
+            if st.flag {
+                st.flag = false;
+                st.variant += 1;
+                st.last = "Zamknięto popover".to_owned();
+            } else {
+                st.flag = true;
+                st.last = "Otwarto popover".to_owned();
+            }
+            true
+        }
+        Kind::WindowTitleDemo => {
+            st.flag = !st.flag;
+            st.last = format!("Podtytuł {}", if st.flag { "widoczny" } else { "ukryty" });
+            true
+        }
+        Kind::DialogDemo => {
+            st.flag = !st.flag;
+            st.last = if st.flag {
+                "Dialog otwarty".to_owned()
+            } else {
+                "Dialog zamknięty".to_owned()
+            };
+            true
+        }
+        Kind::AlertDemo => {
+            let (_panel, cancel, delete) = alert_rects(rect);
+            if cancel.contains(p) {
+                st.variant = 1;
+                st.last = "Anulowano".to_owned();
+            } else if delete.contains(p) {
+                st.variant = 2;
+                st.last = "Usunięto plik".to_owned();
+            } else {
+                st.variant = 0;
+                st.last = "Kliknięto poza przyciskami".to_owned();
+            }
+            true
+        }
+        Kind::AboutDemo => {
+            st.flag = !st.flag;
+            st.last = if st.flag {
+                "Pełne metadane".to_owned()
+            } else {
+                "Skrócone metadane".to_owned()
+            };
+            true
+        }
+        Kind::ShortcutsDemo => {
+            st.variant += 1;
+            st.last = format!("Liczba skrótów: {}", 2 + st.variant % 2);
+            true
+        }
+        Kind::PreferencesDemo => {
+            st.variant += 1;
+            st.last = format!("Strona ustawień: {}", st.variant % 3 + 1);
+            true
+        }
+        Kind::BottomSheetDemo => {
+            st.flag = !st.flag;
+            st.last = if st.flag {
+                "Dolny panel otwarty".to_owned()
+            } else {
+                "Dolny panel zamknięty".to_owned()
+            };
             true
         }
         Kind::Static => false,
@@ -2018,14 +4582,10 @@ pub fn motion(
         return false;
     }
     if kind == Kind::Paned {
-        let area = Rect::from_xywh(
-            rect.x() + 12.0,
-            rect.y() + 8.0,
-            rect.width() - 24.0,
-            rect.height() - 16.0,
-        );
+        let area = inner(rect);
         if st.paned.is_dragging() {
             st.paned.drag_to(area, theme, p);
+            st.last = "Przeciągnięto separator".to_owned();
             return true;
         }
         return false;
@@ -2052,6 +4612,18 @@ pub fn motion(
             }
             true
         }
+        Kind::ScrollbarDemo => {
+            if st.demo_scrollbar.is_dragging() {
+                let track = scrollbar_demo_area(rect);
+                let mut bar = st.demo_scrollbar;
+                bar.drag_to(p, track, theme);
+                st.scroll_value = bar.adjustment().fraction();
+                st.demo_scrollbar = bar;
+                st.last = format!("Przewinięto: {:.0} / 100", st.scroll_value * 100.0);
+                return true;
+            }
+            false
+        }
         _ => false,
     }
 }
@@ -2060,10 +4632,24 @@ pub fn motion(
 pub fn released(st: &mut ExampleState) {
     st.dragging = false;
     st.paned.end_drag();
+    st.demo_scrollbar.end_drag();
 }
 
 /// Klawiatura w przykładzie. Zwraca `true`, gdy zdarzenie zostało zużyte.
 pub fn key(st: &mut ExampleState, ke: &KeyEvent) -> bool {
+    if st.editable.is_editing() {
+        if ke.keysym == 0xff1b {
+            st.editable.cancel();
+            return true;
+        }
+        if ke.state == ButtonState::Pressed {
+            if ke.keysym == 0xff0d {
+                st.editable.commit();
+                return true;
+            }
+            return text_key(st.editable.entry_mut(), ke);
+        }
+    }
     // Escape zawsze zdejmuje fokus z pól tekstowych.
     if ke.keysym == 0xff1b {
         if st.focus != Focus::None {
@@ -2246,13 +4832,58 @@ fn demo_menu() -> Menu {
     ])
 }
 
+const NAV_VIEW_TITLES: [&str; 3] = ["Poczta", "Odebrane", "Wiadomość od Anny"];
+
+const NAV_PAGES: [(&str, &[&str]); 4] = [
+    ("Poczta", &["Odebrane · 12", "Wysłane · 4", "Szkice · 2"]),
+    (
+        "Kalendarz",
+        &["Dzisiaj · 3 spotkania", "Ten tydzień", "Miesiąc"],
+    ),
+    ("Pliki", &["Dokumenty · 18", "Obrazy · 64", "Pobrane · 7"]),
+    ("Ustawienia", &["Wygląd i ikony", "Sieć i konta", "System"]),
+];
+
+fn nav_page_for_entry(entry: Option<usize>) -> (&'static str, &'static [&'static str]) {
+    match entry {
+        Some(2) => NAV_PAGES[1],
+        Some(3) => NAV_PAGES[2],
+        Some(5) => NAV_PAGES[3],
+        _ => NAV_PAGES[0],
+    }
+}
+
+fn nav_page_for_rail(index: usize) -> (&'static str, &'static [&'static str]) {
+    NAV_PAGES
+        .get(index % NAV_PAGES.len())
+        .copied()
+        .unwrap_or(NAV_PAGES[0])
+}
+
+const SPLIT_NAV_ENTRIES: [usize; 4] = [1, 2, 3, 5];
+
+fn split_nav_entry(index: usize) -> Option<usize> {
+    Some(SPLIT_NAV_ENTRIES[index % SPLIT_NAV_ENTRIES.len()])
+}
+
 fn demo_nav() -> NavList {
-    NavList::new(vec![
+    let mut nav = NavList::new(vec![
+        NavEntry::Section("Aplikacje".into()),
+        NavEntry::Item("Poczta".into()),
+        NavEntry::Item("Kalendarz".into()),
+        NavEntry::Item("Pliki".into()),
         NavEntry::Section("System".into()),
-        NavEntry::Item("Sieć".into()),
-        NavEntry::Item("Ekran".into()),
-        NavEntry::Item("Dźwięk".into()),
-    ])
+        NavEntry::Item("Ustawienia".into()),
+    ]);
+    nav.set_icons(vec![
+        None,
+        Some(IconName::Mail),
+        Some(IconName::Clock),
+        Some(IconName::Folder),
+        None,
+        Some(IconName::Settings),
+    ]);
+    nav
 }
 
 fn demo_table() -> ColumnView {
@@ -2269,7 +4900,7 @@ fn inner(rect: Rect) -> Rect {
         rect.x() + 12.0,
         rect.y() + 10.0,
         (rect.width() - 24.0).max(0.0),
-        (rect.height() - 20.0).max(0.0),
+        (rect.height() - 38.0).max(0.0),
     )
 }
 
@@ -2422,6 +5053,151 @@ mod tests {
             );
             assert!(!scene.is_empty(), "{} nie dodał nic do sceny", demo.name);
         }
+    }
+
+    #[test]
+    fn every_catalog_entry_is_interactive() {
+        for demo in DEMOS {
+            assert!(
+                supports(demo.name),
+                "{} nie ma interaktywnego przykładu",
+                demo.name
+            );
+        }
+    }
+
+    #[test]
+    fn animate_advances_spinner_and_progress_only_for_animated_demos() {
+        let mut state = ExampleState::default();
+        let pos = state.spinner_pos;
+        assert!(animate("Spinner", &mut state, 0.05));
+        assert!(state.spinner_pos > pos);
+        let level = state.level;
+        assert!(animate("ProgressBar / LevelBar", &mut state, 0.05));
+        assert!(state.level > level);
+        assert!(!animate("Button", &mut state, 0.05));
+    }
+
+    #[test]
+    fn notification_accept_action_and_close_work() {
+        let theme = Theme::light();
+        let text = TextEngine::system();
+        let rect = Rect::from_xywh(0.0, 0.0, 800.0, 300.0);
+        let mut state = ExampleState::default();
+        let note = demo_notification();
+        let card = notification_demo_rect(rect, &theme);
+        let rects = note.rects(card, &theme, &text);
+        assert!(pressed(
+            "Notification",
+            rect,
+            rects.actions[0].center(),
+            &theme,
+            &text,
+            &mut state
+        ));
+        assert!(!state.notification_open);
+        assert!(state.last.contains("Zaakceptowano"));
+        // Kliknięcie przy zamkniętym powiadomieniu przywraca je.
+        assert!(pressed(
+            "Notification",
+            rect,
+            rect.center(),
+            &theme,
+            &text,
+            &mut state
+        ));
+        assert!(state.notification_open);
+    }
+
+    #[test]
+    fn scrollbar_drag_updates_value_and_release_ends_drag() {
+        let theme = Theme::light();
+        let text = TextEngine::system();
+        let rect = Rect::from_xywh(0.0, 0.0, 800.0, 300.0);
+        let mut state = ExampleState::default();
+        let track = scrollbar_demo_area(rect);
+        let bar = scrollbar_demo_bar(&state);
+        let thumb = bar.thumb_rect(track, &theme).expect("kciuk paska");
+        assert!(pressed(
+            "Scrollbar / Adjustment",
+            rect,
+            thumb.center(),
+            &theme,
+            &text,
+            &mut state
+        ));
+        assert!(state.demo_scrollbar.is_dragging());
+        assert!(motion(
+            "Scrollbar / Adjustment",
+            rect,
+            Point::new(thumb.center().x, track.bottom() - 4.0),
+            &theme,
+            &text,
+            &mut state
+        ));
+        assert!(state.scroll_value > 0.8, "wartość: {}", state.scroll_value);
+        released(&mut state);
+        assert!(!state.demo_scrollbar.is_dragging());
+    }
+
+    #[test]
+    fn flowbox_selects_clicked_cell() {
+        let theme = Theme::light();
+        let text = TextEngine::system();
+        let rect = Rect::from_xywh(0.0, 0.0, 800.0, 300.0);
+        let mut state = ExampleState::default();
+        let area = flow_box_area(rect);
+        let mut flow = FlowBox::new(44.0);
+        flow.set_count(10);
+        let cell = flow.cells(area)[0].center();
+        assert!(pressed("FlowBox", rect, cell, &theme, &text, &mut state));
+        assert_eq!(state.flow_selected, Some(0));
+    }
+
+    #[test]
+    fn preferences_rows_are_independently_interactive() {
+        let theme = Theme::light();
+        let text = TextEngine::system();
+        let rect = Rect::from_xywh(0.0, 0.0, 800.0, 300.0);
+        let mut state = ExampleState::default();
+        let content = preferences_demo_content(rect, &theme);
+        assert!(pressed(
+            "PreferencesGroup",
+            rect,
+            preferences_demo_row_rect(content, 0).center(),
+            &theme,
+            &text,
+            &mut state
+        ));
+        assert!(!state.toggle_on);
+        assert!(pressed(
+            "PreferencesGroup",
+            rect,
+            preferences_demo_row_rect(content, 1).center(),
+            &theme,
+            &text,
+            &mut state
+        ));
+        assert_eq!(state.pref_lang, 1);
+        assert!(state.last.contains("Język"));
+    }
+
+    #[test]
+    fn icon_button_bell_toggles() {
+        let theme = Theme::light();
+        let text = TextEngine::system();
+        let rect = Rect::from_xywh(0.0, 0.0, 800.0, 300.0);
+        let mut state = ExampleState::default();
+        let cells = icon_button_demo_rects(rect);
+        assert!(pressed(
+            "IconButton",
+            rect,
+            cells[2].center(),
+            &theme,
+            &text,
+            &mut state
+        ));
+        assert!(state.icon_active);
     }
 
     #[test]

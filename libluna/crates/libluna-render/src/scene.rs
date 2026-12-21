@@ -252,18 +252,61 @@ pub enum DrawCommand {
 #[derive(Debug, Clone, Default)]
 pub struct Scene {
     commands: Vec<DrawCommand>,
+    /// Whether the glass backdrop was already applied in this frame (idempotent).
+    glass_backdrop: bool,
 }
 
 impl Scene {
     pub fn new() -> Self {
         Self {
             commands: Vec::new(),
+            glass_backdrop: false,
         }
     }
 
     /// Clears the scene for reuse (without freeing memory).
     pub fn clear(&mut self) {
         self.commands.clear();
+        self.glass_backdrop = false;
+    }
+
+    /// Adds the soft glass backdrop (theme `effects.glass`) under the window content.
+    ///
+    /// The first full-window fill in the current theme's `window_bg` colour is replaced
+    /// by the background colour followed by the aurora glow, so opaque window fills do not
+    /// cover it. Safe to call more than once per frame; when the theme has no glass effect
+    /// (or the backdrop was already applied) it does nothing.
+    pub fn apply_glass_backdrop(&mut self, rect: Rect, theme: &libluna_core::Theme) {
+        if self.glass_backdrop || theme.glass <= 0.01 {
+            return;
+        }
+        let commands = crate::glass::backdrop_commands(rect, theme);
+        if commands.is_empty() {
+            return;
+        }
+        self.glass_backdrop = true;
+        let covers = |r: Rect| {
+            r.x() <= rect.x() + 0.5
+                && r.y() <= rect.y() + 0.5
+                && r.right() >= rect.right() - 0.5
+                && r.bottom() >= rect.bottom() - 0.5
+        };
+        let bg_index = self.commands.iter().position(|command| match command {
+            DrawCommand::FillRect { rect: r, color } => {
+                covers(*r) && *color == theme.colors.window_bg
+            }
+            _ => false,
+        });
+        match bg_index {
+            Some(index) => {
+                // Keep the window background fill, then draw the glow right above it.
+                self.commands.splice(index + 1..index + 1, commands);
+            }
+            None => {
+                // No explicit background fill — insert at the very bottom.
+                self.commands.splice(0..0, commands);
+            }
+        }
     }
 
     pub fn len(&self) -> usize {

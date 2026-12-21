@@ -7,11 +7,12 @@
 
 use libluna_core::style::weight;
 use libluna_core::{Point, Rect, Theme};
-use libluna_render::TextLayout;
 #[cfg(test)]
 use libluna_render::TextEngine;
+use libluna_render::TextLayout;
 
 use crate::ctx::PaintCtx;
+use crate::hover::hover_fill;
 use crate::icon;
 
 /// Width of the scroll button (chevron) at the edge of the bar.
@@ -212,7 +213,13 @@ impl TabBar {
     }
 
     /// Scrolls so that tab `index` is fully visible.
-    pub fn scroll_into_view(&mut self, index: usize, rect: Rect, text: &dyn TextLayout, theme: &Theme) {
+    pub fn scroll_into_view(
+        &mut self,
+        index: usize,
+        rect: Rect,
+        text: &dyn TextLayout,
+        theme: &Theme,
+    ) {
         let segs = self.segments(rect, text, theme);
         let Some(seg) = segs.get(index).copied() else {
             return;
@@ -350,28 +357,34 @@ impl TabBar {
             let tab = &self.tabs[i];
             let selected = i == self.selected;
             let hovered = self.hovered == Some(i) && !selected;
+            let chip = if self.flat {
+                Rect::from_xywh(
+                    seg.x() + 1.0,
+                    seg.y() + 3.0,
+                    (seg.width() - 2.0).max(0.0),
+                    (seg.height() - 6.0).max(0.0),
+                )
+            } else {
+                *seg
+            };
+            let chip_radius = if self.flat {
+                theme.radius.medium
+            } else {
+                radius
+            };
 
             if selected {
-                if self.flat {
-                    ctx.scene.fill_rect(*seg, colors.view_bg);
-                    let line_w = (seg.width() - 16.0).max(0.0);
-                    if line_w > 0.0 {
-                        ctx.scene.fill_rounded_rect(
-                            Rect::from_xywh(seg.x() + 8.0, seg.bottom() - 2.0, line_w, 2.0),
-                            1.0,
-                            colors.accent,
-                        );
-                    }
-                } else {
-                    ctx.scene
-                        .fill_rounded_rect(*seg, radius, colors.shade.scale_alpha(1.8));
-                }
+                ctx.scene
+                    .fill_rounded_rect(chip, chip_radius, colors.accent.scale_alpha(0.14));
+                ctx.scene.stroke_rounded_rect(
+                    chip,
+                    chip_radius,
+                    1.0,
+                    colors.accent.scale_alpha(0.42),
+                );
             } else if hovered {
-                if self.flat {
-                    ctx.scene.fill_rect(*seg, colors.shade);
-                } else {
-                    ctx.scene.fill_rounded_rect(*seg, radius, colors.shade);
-                }
+                ctx.scene
+                    .fill_rounded_rect(chip, chip_radius, hover_fill(&theme));
             }
 
             let fg = if selected {
@@ -385,8 +398,7 @@ impl TabBar {
                 weight::NORMAL
             };
 
-            // Etykieta: wyśrodkowana, z miejscem na przycisk zamknięcia gdy jest widoczny.
-            let close_shown = tab.closable && (selected || hovered);
+            // Etykieta: wyśrodkowana, z miejscem na przycisk zamknięcia.
             let offset = if tab.closable { m.close / 2.0 } else { 0.0 };
             let cx = seg.center().x - offset;
             let reserve = if tab.closable {
@@ -403,12 +415,22 @@ impl TabBar {
             );
             ctx.label_center(cx, seg.center().y, &label, size, weight, fg);
 
-            if close_shown {
+            if tab.closable {
                 let c = close_center(*seg, m.close, m.pad_x);
+                let close =
+                    Rect::from_xywh(c.x - m.close / 2.0, c.y - m.close / 2.0, m.close, m.close);
+                if hovered {
+                    ctx.scene
+                        .fill_rounded_rect(close, radius, colors.accent.scale_alpha(0.18));
+                }
                 icon::close(
                     ctx,
-                    colors.dim_text,
-                    Rect::from_xywh(c.x - m.close / 2.0, c.y - m.close / 2.0, m.close, m.close),
+                    if selected || hovered {
+                        colors.text
+                    } else {
+                        colors.dim_text
+                    },
+                    close,
                     m.close * 0.28,
                 );
             }
@@ -431,12 +453,25 @@ impl TabBar {
         let theme = *ctx.theme;
         let colors = theme.colors;
         let r = self.scroll_button(rect, dir);
+        let chip = Rect::from_xywh(
+            r.x() + 2.0,
+            r.y() + 3.0,
+            (r.width() - 4.0).max(0.0),
+            (r.height() - 6.0).max(0.0),
+        );
         // Tło zasłaniające przewinięte zakładki + chevron.
-        ctx.scene.fill_rect(r, colors.card_bg);
+        ctx.scene
+            .fill_rounded_rect(chip, theme.radius.small, colors.card_bg);
+        ctx.scene.stroke_rounded_rect(
+            chip,
+            theme.radius.small,
+            1.0,
+            colors.border.scale_alpha(0.7),
+        );
         let center = r.center();
         match dir {
-            ScrollDir::Left => icon::chevron_left(ctx, colors.dim_text, center, 4.0, 2.0),
-            ScrollDir::Right => icon::chevron_right(ctx, colors.dim_text, center, 4.0, 2.0),
+            ScrollDir::Left => icon::chevron_left(ctx, colors.text, center, 4.0, 2.0),
+            ScrollDir::Right => icon::chevron_right(ctx, colors.text, center, 4.0, 2.0),
         }
     }
 }
@@ -447,7 +482,13 @@ fn close_center(seg: Rect, close: f64, pad_x: f64) -> Point {
 }
 
 /// Truncates the label to `max_width`, adding an ellipsis.
-fn elide_label(text: &dyn TextLayout, value: &str, max_width: f64, size: f64, weight: u16) -> String {
+fn elide_label(
+    text: &dyn TextLayout,
+    value: &str,
+    max_width: f64,
+    size: f64,
+    weight: u16,
+) -> String {
     if max_width <= 0.0 {
         return String::new();
     }

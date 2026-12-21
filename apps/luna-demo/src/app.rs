@@ -169,6 +169,20 @@ fn run_docs() -> Result<(), Box<dyn Error>> {
             }
         }
 
+        // Animowane przykłady (Spinner, ProgressBar) — kolejna klatka tylko wtedy,
+        // gdy bieżący widget faktycznie się animuje.
+        let current = crate::gallery_catalog::DEMOS
+            .get(docs.gallery.selected)
+            .map(|demo| demo.name)
+            .unwrap_or("");
+        if crate::gallery_interactive::animate(
+            current,
+            &mut docs.gallery.example,
+            frame.delta_time(),
+        ) {
+            frame.request_frame();
+        }
+
         // Zmiana motywu z przełącznika w stopce listy widgetów.
         if let Some(preference) = docs.gallery.theme_change.take() {
             settings.set_preference(preference);

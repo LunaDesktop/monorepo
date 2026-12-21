@@ -101,6 +101,9 @@ Widget:
   wizualnie z makietami.
 - Geometria kontrolek nie jest już stałą w widgetach — wynika z `Theme::metrics`, więc styl
   steruje też rozmiarami (HeaderBar, Switch, Button…).
+- Wspólne elementy wizualne (karty hero, poświata, `IconButton`, skala dostępności)
+  są dostępne w `libluna_widgets::style` — zasady i stan przebudowy aplikacji:
+  [`docs/styling.md`](styling.md).
 - Opcjonalnie później: mini-podzbiór CSS po klasach stylu; tokeny mają pierwszeństwo.
 
 ## 7. Świadomie odłożone (poza MVP)

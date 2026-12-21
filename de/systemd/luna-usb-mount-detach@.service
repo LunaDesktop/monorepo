@@ -1,0 +1,7 @@
+[Unit]
+Description=Luna USB key auto-detach (/dev/%I)
+
+[Service]
+Type=oneshot
+ExecStart=@LUNA_USB_MOUNT@ detach %I
+TimeoutStartSec=15

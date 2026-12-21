@@ -5,13 +5,13 @@
 //! are variants with different content (they build geometry on top of [`Dialog`]).
 
 use libluna_core::style::weight;
-use libluna_core::{Color, Insets, Point, Rect, Size, Theme};
-use libluna_render::TextLayout;
+use libluna_core::{Insets, Point, Rect, Size, Theme};
 #[cfg(test)]
 use libluna_render::TextEngine;
+use libluna_render::TextLayout;
 
 use crate::ctx::PaintCtx;
-use crate::icon;
+
 use crate::shortcut_label::ShortcutLabel;
 
 /// Side of the close button area.
@@ -107,23 +107,19 @@ impl Dialog {
     pub fn paint(&self, ctx: &mut PaintCtx, size: Size) -> DialogRects {
         let theme = *ctx.theme;
         let r = self.rects(size, &theme);
-        ctx.scene.fill_rect(
-            Self::scrim_rect(size),
-            Color::rgba(0.0, 0.0, 0.0, theme.metrics.sheet.scrim as f32),
-        );
-        ctx.scene
-            .fill_rounded_rect(r.panel, theme.radius.large, theme.colors.card_bg);
-        ctx.scene
-            .stroke_rounded_rect(r.panel, theme.radius.large, 1.0, theme.colors.border);
-        ctx.label_center(
-            r.header.center().x,
+        crate::surface::paint_scrim(ctx, size);
+        crate::glass::paint_frosted_panel(ctx, r.panel, theme.radius.large);
+        let pad = theme.spacing.md;
+        ctx.label_left_fit(
+            r.panel.x() + pad,
             r.header.center().y,
             &self.title,
-            theme.typography.body.size,
+            theme.typography.heading.size,
             weight::BOLD,
             theme.colors.text,
+            (r.close.x() - 8.0 - (r.panel.x() + pad)).max(0.0),
         );
-        icon::close(ctx, theme.colors.dim_text, r.close, 5.0);
+        crate::surface::paint_close_button(ctx, r.close, false);
         r
     }
 }
@@ -249,17 +245,14 @@ impl AlertDialog {
             );
         }
         let rects = self.rects(size, &theme, ctx.text);
-        for (label, br) in self.buttons.iter().zip(&rects.buttons) {
-            ctx.scene
-                .fill_rounded_rect(*br, theme.radius.small, theme.colors.accent);
-            ctx.label_center(
-                br.center().x,
-                br.center().y,
-                label,
-                theme.typography.body.size,
-                weight::MEDIUM,
-                theme.colors.accent_fg,
-            );
+        for (index, (label, br)) in self.buttons.iter().zip(&rects.buttons).enumerate() {
+            let variant = if index == 0 {
+                crate::button::ButtonVariant::Suggested
+            } else {
+                crate::button::ButtonVariant::Default
+            };
+            let button = crate::button::Button::new(label).variant(variant);
+            button.paint(ctx, *br);
         }
     }
 }
@@ -307,9 +300,27 @@ fn wrap_text(body: &str, width: f64, text: &dyn TextLayout, theme: &Theme) -> Ve
     out
 }
 
-fn layout_buttons(labels: &[String], area: Rect, theme: &Theme, text: &dyn TextLayout) -> Vec<Rect> {
+fn layout_buttons(
+    labels: &[String],
+    area: Rect,
+    theme: &Theme,
+    text: &dyn TextLayout,
+) -> Vec<Rect> {
     let bm = theme.metrics.button;
     let mut out = Vec::with_capacity(labels.len());
+    if let [label] = labels {
+        let w = 2.0 * bm.pad_x
+            + text
+                .measure(label, theme.typography.body.size, weight::MEDIUM)
+                .width;
+        out.push(Rect::from_xywh(
+            area.center().x - w / 2.0,
+            area.y(),
+            w,
+            area.height(),
+        ));
+        return out;
+    }
     let mut right = area.right();
     for label in labels.iter().rev() {
         let w = 2.0 * bm.pad_x

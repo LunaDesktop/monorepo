@@ -97,6 +97,8 @@ pub struct DisplaySettings {
     outputs: BTreeMap<String, OutputPreference>,
     /// Warm correction strength (night light) 0–100, applied at session startup.
     pub night_light: u8,
+    /// Primary connector — the panel, launcher and new windows prefer it.
+    primary: Option<String>,
 }
 
 impl DisplaySettings {
@@ -153,6 +155,19 @@ impl DisplaySettings {
         self.outputs.entry(output.to_owned()).or_default().position = position;
     }
 
+    /// Primary connector selected in Settings (`None` = first available output).
+    pub fn primary(&self) -> Option<&str> {
+        self.primary.as_deref()
+    }
+
+    /// Saves the primary connector (`None` = automatic/first output).
+    pub fn set_primary(&mut self, output: Option<&str>) {
+        self.primary = output
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(str::to_owned);
+    }
+
     /// Scale saved for the connector in percent (100 = 1.0).
     pub fn scale_percent_for(&self, output: &str) -> Option<u16> {
         self.outputs
@@ -194,6 +209,12 @@ impl DisplaySettings {
                 if let Ok(percent) = value.parse::<u8>() {
                     settings.night_light = percent.min(100);
                 }
+                continue;
+            }
+            if key == "primary" {
+                let name = value.trim().trim_matches('"');
+                settings.primary = (!name.is_empty() && !name.eq_ignore_ascii_case("auto"))
+                    .then(|| name.to_owned());
                 continue;
             }
             let Some(rest) = key.strip_prefix("output ") else {
@@ -262,6 +283,9 @@ impl std::fmt::Display for DisplaySettings {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         writeln!(f, "# Wyświetlacze Luny — zapisuje centrum ustawień")?;
         writeln!(f, "night_light = {}", self.night_light)?;
+        if let Some(primary) = &self.primary {
+            writeln!(f, "primary = {primary}")?;
+        }
         for (name, preference) in &self.outputs {
             let mode = preference
                 .mode
@@ -424,6 +448,22 @@ output \"DP-2\" mode = 2560x1440@144
         settings.set_mode("eDP-1", None);
         assert!(settings.mode_for("eDP-1").is_none());
         assert_eq!(settings.outputs().count(), 1);
+    }
+
+    #[test]
+    fn primary_monitor_round_trip_and_clear() {
+        let mut settings = DisplaySettings::parse("night_light = 10\nprimary = HDMI-A-1\n");
+        assert_eq!(settings.primary(), Some("HDMI-A-1"));
+        let text = settings.to_string();
+        assert!(text.contains("primary = HDMI-A-1"), "{text}");
+        assert_eq!(DisplaySettings::parse(&text), settings);
+
+        settings.set_primary(Some("  DP-1  "));
+        assert_eq!(settings.primary(), Some("DP-1"));
+        settings.set_primary(None);
+        assert_eq!(settings.primary(), None);
+        assert!(!settings.to_string().contains("primary ="), "{}", settings);
+        assert_eq!(DisplaySettings::parse("primary = auto\n").primary(), None);
     }
 
     #[test]

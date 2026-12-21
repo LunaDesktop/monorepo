@@ -13,6 +13,11 @@
 #   libexec/luna/luna-install-backend (referencyjny backend instalacji, pkexec)
 #   bin/luna-eq, lib/luna/libluna-eq.so (korektor graficzny: CLI + wtyczka LADSPA)
 #   bin/luna-accounts (pomocnik roota: dodawanie kont i zmiana haseł przez sudo)
+#   lib/luna/luna-usb-pam (pomocnik PAM: logowanie kluczem USB)
+#   lib/luna/luna-usb-key (pomocnik roota: tworzenie kluczy USB)
+#   lib/luna/luna-usb-mount (pomocnik roota: automatyczne montowanie nośników USB)
+#   lib/systemd/system/luna-usb-mount@.service + luna-usb-mount-detach@.service
+#   share/luna/udev/70-luna-usb-mount.rules (kopiowana też do /etc/udev/rules.d)
 #   bin/luna-security (monitor prywatności: mikrofon/kamera/sieć + zgody aplikacji)
 #   bin/luna-terminal (emulator terminala: PTY + VT100/xterm na libLunie)
 #   bin/luna-media (przeglądarka obrazów i filmów: libLuna + ffmpeg)
@@ -100,8 +105,8 @@ Użycie: $prog [opcje]
   --user           instalacja bez roota do ~/.local (bin, share, aplikacje)
   --only NAME      tylko jeden komponent: base, selene, luna, greeter,
                    demo, settings, files, media, clock, calculator, tasks,
-                   store, welcome, installer, editor, terminal, portal, package,
-                   icons, iso
+                   store, welcome, installer, editor, email, terminal, portal,
+                   package, clipboard, icons, iso
   --with-demo      doinstaluj demo/galerię widgetów (luna-demo, luna-gallery,
                    luna-showcase). Domyślnie pomijane — to narzędzie dla
                    deweloperów, nie część pulpitu dla zwykłego użytkownika.
@@ -133,8 +138,8 @@ while [ $# -gt 0 ]; do
 done
 
 case "$only" in
-    ""|base|selene|luna|greeter|demo|settings|files|media|clock|calculator|tasks|store|welcome|installer|editor|terminal|portal|package|icons|iso) ;;
-    *) echo "nieznany komponent: $only (dozwolone: base, selene, luna, greeter, demo, settings, files, media, clock, calculator, tasks, store, welcome, installer, editor, terminal, portal, package, icons, iso)" >&2; exit 2 ;;
+    ""|base|selene|luna|greeter|demo|settings|files|media|clock|calculator|tasks|store|welcome|installer|editor|email|terminal|portal|package|clipboard|icons|iso) ;;
+    *) echo "nieznany komponent: $only (dozwolone: base, selene, luna, greeter, demo, settings, files, media, clock, calculator, tasks, store, welcome, installer, editor, email, terminal, portal, package, clipboard, icons, iso)" >&2; exit 2 ;;
 esac
 
 # `--only demo` jest równoważne `--with-demo` (wybór komponentu to jawna zgoda).
@@ -238,7 +243,7 @@ files() {
         # przez użytkownika i dawałby eskalację do roota.
         if [ "$user_install" = 1 ]; then
             case "$3" in
-                */bin/luna-accounts|*/bin/luna-greeter-config|*/bin/luna-security)
+                */bin/luna-accounts|*/bin/luna-greeter-config|*/bin/luna-security|*/lib/luna/luna-usb-pam|*/lib/luna/luna-usb-key|*/lib/luna/luna-usb-mount|*/share/luna/udev/70-luna-usb-mount.rules|*/lib/systemd/system/luna-usb-mount@.service|*/lib/systemd/system/luna-usb-mount-detach@.service)
                     return 0
                     ;;
             esac
@@ -255,11 +260,18 @@ files() {
     emit "luna"     "$lib/luna-eq"         "$dest/bin/luna-eq"         "755"
     emit "luna"     "$lib/luna-accounts"   "$dest/bin/luna-accounts"   "755"
     emit "luna"     "$lib/luna-security"   "$dest/bin/luna-security"   "755"
+    emit "luna"     "$lib/luna-usb-pam"    "$dest/lib/luna/luna-usb-pam" "755"
+    emit "luna"     "$lib/luna-usb-key"    "$dest/lib/luna/luna-usb-key" "755"
+    emit "luna"     "$lib/luna-usb-mount"  "$dest/lib/luna/luna-usb-mount" "755"
+    emit "luna"     "$root/de/udev/70-luna-usb-mount.rules" "$dest/share/luna/udev/70-luna-usb-mount.rules" "644"
+    emit "luna"     "$root/de/systemd/luna-usb-mount@.service" "$dest/lib/systemd/system/luna-usb-mount@.service" "644"
+    emit "luna"     "$root/de/systemd/luna-usb-mount-detach@.service" "$dest/lib/systemd/system/luna-usb-mount-detach@.service" "644"
     emit "luna"     "$lib/libluna_eq.so"   "$dest/lib/luna/libluna-eq.so" "755"
     emit "greeter"  "$lib/luna-greeter"    "$dest/bin/luna-greeter"    "755"
     emit "greeter"  "$lib/luna-greeter-config" "$dest/bin/luna-greeter-config" "755"
     emit "greeter"  "$root/de/session/luna-greeter-session" "$dest/bin/luna-greeter-session" "755"
     emit "greeter"  "$root/de/greetd/config.toml.example" "$dest/share/luna/greetd/config.toml.example" "644"
+    emit "greeter"  "$root/de/greetd/pam.d-greetd.example" "$dest/share/luna/greetd/pam.d-greetd.example" "644"
     # Demo/galeria/showcase to dokumentacja widgetów dla deweloperów — nie jest
     # częścią pulpitu zwykłego użytkownika. Instalujemy ją tylko na jawne żądanie
     # (`--with-demo` / `--only demo`); przy `files all` (odinstalowanie i czysta
@@ -301,7 +313,7 @@ files() {
         emit "editor" "$lib/luna-editor" "$dest/bin/luna-editor" "755"
         emit "editor" "$root/de/session/eu.luna.Editor.desktop" "$dest/share/applications/eu.luna.Editor.desktop" "644"
     fi
-    # Klient poczty Luna Mail (IMAP/SMTP) + demon powiadomień uruchamiany w sesji.
+    # Klient poczty Mail (IMAP/SMTP) + demon powiadomień uruchamiany w sesji.
     if [ "$all" = "all" ] || [ -f "$lib/luna-email" ]; then
         emit "email" "$lib/luna-email" "$dest/bin/luna-email" "755"
         emit "email" "$root/apps/email/packaging/eu.luna.Email.desktop" "$dest/share/applications/eu.luna.Email.desktop" "644"
@@ -320,6 +332,11 @@ files() {
     if [ "$all" = "all" ] || [ -f "$lib/luna-tasks" ]; then
         emit "tasks" "$lib/luna-tasks" "$dest/bin/luna-tasks" "755"
         emit "tasks" "$root/apps/luna-tasks/packaging/eu.luna.Tasks.desktop" "$dest/share/applications/eu.luna.Tasks.desktop" "644"
+    fi
+    # Historia schowka Luna Clipboard.
+    if [ "$all" = "all" ] || [ -f "$lib/luna-clipboard" ]; then
+        emit "clipboard" "$lib/luna-clipboard" "$dest/bin/luna-clipboard" "755"
+        emit "clipboard" "$root/apps/clipboard/packaging/eu.luna.Clipboard.desktop" "$dest/share/applications/eu.luna.Clipboard.desktop" "644"
     fi
     # Sklep z oprogramowaniem Luna Store (+ domyślny plik repozytoriów, reguła polkit).
     if [ "$all" = "all" ] || [ -f "$lib/luna-store" ]; then
@@ -409,6 +426,14 @@ remove_installed() {
         [ -z "$only" ] || [ "$comp" = "$only" ] || continue
         do_cmd rm -f "$dst"
     done < <(files all)
+    if [ -z "$only" ] || [ "$only" = "luna" ]; then
+        if [ "$destdir" = "" ] && [ "$(id -u)" -eq 0 ] && [ "$user_install" = 0 ]; then
+            do_cmd rm -f "/etc/udev/rules.d/70-luna-usb-mount.rules"
+            if command -v udevadm >/dev/null 2>&1; then
+                do_cmd udevadm control --reload-rules || true
+            fi
+        fi
+    fi
     if [ -z "$only" ] || [ "$only" = "store" ]; then
         do_cmd rmdir "$dest/share/luna/store" 2>/dev/null || true
         do_cmd rmdir "$dest/share/polkit-1/rules.d" 2>/dev/null || true
@@ -493,6 +518,7 @@ EOF
             clock)    build_dir "$root/apps/luna-clock" ;;
             calculator) build_dir "$root/apps/luna-calculator" ;;
             tasks)    build_dir "$root/apps/luna-tasks" ;;
+            clipboard) build_dir "$root/apps/clipboard" ;;
             store)    build_dir "$root/apps/luna-store" ;;
             welcome)  build_dir "$root/apps/luna-welcome" ;;
             installer) build_dir "$root/apps/luna-installer" ;;
@@ -512,7 +538,7 @@ EOF
         build_component "$only"
     else
         # Demo pomijamy domyślnie — buduje je dopiero `--with-demo`.
-        for c in selene luna greeter settings files media clock calculator tasks store welcome installer iso editor email terminal portal package; do
+        for c in selene luna greeter settings files media clock calculator tasks store welcome installer iso editor email terminal portal package clipboard; do
             build_component "$c"
         done
         if [ "$with_demo" = 1 ]; then
@@ -609,7 +635,7 @@ sources_for() {
     xdg-desktop-portal-luna) printf '%s\n' "$root/apps/xdg-desktop-portal-luna" "$root/libluna" ;;
     luna-package) printf '%s\n' "$root/apps/luna-package" ;;
     luna-package-gui) printf '%s\n' "$root/apps/luna-package-gui" "$root/libluna" ;;
-    luna-shell | luna-desktop | luna-panel | luna-apps | luna-lock | luna-keyring | luna-polkit | luna-eq | luna-accounts | luna-security)
+    luna-shell | luna-desktop | luna-panel | luna-apps | luna-lock | luna-keyring | luna-polkit | luna-eq | luna-accounts | luna-usb-pam | luna-usb-key | luna-usb-mount | luna-security)
         printf '%s\n' "$root/luna" "$root/libluna"
         ;;
     luna-*) printf '%s\n' "$root/apps/$1" "$root/libluna" ;;
@@ -659,6 +685,40 @@ while IFS='|' read -r comp src dst mode; do
         exit 1
     fi
 done < <(files)
+
+# Jednostki systemd dla automatycznego montowania USB: podstawiamy rzeczywistą
+# ścieżkę pomocnika w prefiksie instalacji (domyślnie /usr/local/lib/luna).
+if [ "$user_install" = 0 ] && { [ -z "$only" ] || [ "$only" = "luna" ]; }; then
+    usb_mount_helper="${prefix}/lib/luna/luna-usb-mount"
+    for unit in luna-usb-mount@.service luna-usb-mount-detach@.service; do
+        unit_path="$dest/lib/systemd/system/$unit"
+        if [ "$dry_run" = 1 ]; then
+            if [ -f "$unit_path" ] || [ -f "$root/de/systemd/$unit" ]; then
+                say "  [dry-run] systemd: $unit -> $unit_path (ExecStart=$usb_mount_helper)"
+            fi
+        elif [ -f "$unit_path" ]; then
+            tmp="$unit_path.tmp.$$"
+            sed "s|@LUNA_USB_MOUNT@|$usb_mount_helper|g" "$unit_path" > "$tmp"
+            chmod 644 "$tmp"
+            mv "$tmp" "$unit_path"
+        fi
+    done
+fi
+
+# Instalacja użytkownika: menedżer logowania rozwiązuje `Exec=luna-session`
+# przez własny PATH, w którym często `/usr/local/bin` jest przed `~/.local/bin`
+# — wtedy startował stary systemowy skrypt sesji. Wpis w `~/.local/share`
+# wskazujemy więc na bezwzględną ścieżkę nowej instalacji.
+if [ "$user_install" = 1 ] && [ "$dry_run" = 0 ] \
+    && { [ -z "$only" ] || [ "$only" = "selene" ] || [ "$only" = "base" ]; }; then
+    session_desktop="$dest/share/wayland-sessions/selene.desktop"
+    if [ -f "$session_desktop" ]; then
+        sed -i \
+            -e "s|^Exec=luna-session.*|Exec=$dest/bin/luna-session|" \
+            -e "s|^TryExec=selene.*|TryExec=$dest/bin/selene|" \
+            "$session_desktop"
+    fi
+fi
 
 # Migracja wpisów sesji: usuwamy dawne warianty „Luna (bez GPU)” i
 # „Luna (eksperymentalna GPU)” — zostaje jedna sesja „Luna” (GPU + fallback CPU).
@@ -840,7 +900,24 @@ if [ "$destdir" = "" ] && [ "$(id -u)" -eq 0 ]; then
     fi
 fi
 
-managed_bins="selene luna-shell luna-desktop luna-lock luna-keyring luna-polkit luna-eq luna-accounts luna-security luna-greeter luna-greeter-config luna-demo luna-settings luna-files luna-media luna-clock luna-calculator luna-tasks luna-store luna-welcome luna-installer luna-iso luna-editor luna-email luna-terminal luna-session"
+# Automatyczne montowanie nośników USB z kluczem Luny: reguła udev musi leżeć
+# w katalogu czytanym przez systemowy udevd (/etc/udev/rules.d), a udev musi
+# zobaczyć jednostki systemd. Pomiń przy instalacji użytkownika i w destdir.
+if [ "$destdir" = "" ] && [ "$(id -u)" -eq 0 ] && [ "$user_install" = 0 ] \
+        && { [ -z "$only" ] || [ "$only" = "luna" ]; }; then
+    if [ -f "$root/de/udev/70-luna-usb-mount.rules" ]; then
+        do_cmd install -D -m 644 "$root/de/udev/70-luna-usb-mount.rules" "/etc/udev/rules.d/70-luna-usb-mount.rules"
+        if command -v udevadm >/dev/null 2>&1; then
+            do_cmd udevadm control --reload-rules || true
+            do_cmd udevadm trigger --subsystem-match=block || true
+        fi
+    fi
+    if command -v systemctl >/dev/null 2>&1; then
+        do_cmd systemctl daemon-reload || true
+    fi
+fi
+
+managed_bins="selene luna-shell luna-desktop luna-lock luna-keyring luna-polkit luna-eq luna-accounts luna-usb-pam luna-usb-key luna-usb-mount luna-security luna-greeter luna-greeter-config luna-demo luna-settings luna-files luna-media luna-clock luna-calculator luna-tasks luna-clipboard luna-store luna-welcome luna-installer luna-iso luna-editor luna-email luna-terminal luna-session"
 
 # ── Inne kopie naszych binarek w PATH ────────────────────────────────────────
 # Typowa pułapka: w /usr/bin leży stary `selene` z poprzedniej instalacji,

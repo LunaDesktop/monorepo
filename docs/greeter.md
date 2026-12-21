@@ -32,6 +32,7 @@ greetd (root) ── Unix socket /run/greetd-ipc ── luna-greeter (greeter)
 | `luna-greeter/src/bin/config.rs` | `luna-greeter-config` — bezpieczny zapis `/etc/luna/greeter.conf` (przez `pkexec`) |
 | `de/session/luna-greeter-session` | uruchamia Selene (kompozytor greetera) i `luna-greeter` |
 | `de/greetd/config.toml.example` | przykładowa konfiguracja greetd |
+| `de/greetd/pam.d-greetd.example` | przykład `/etc/pam.d/greetd` z logowaniem kluczem USB (`luna-usb-pam`) |
 
 Greeter obsługuje cały standardowy dialog greetd:
 
@@ -186,6 +187,27 @@ Zmiany działają od następnego uruchomienia greetera (przy wylogowaniu/restarc
    ```bash
    cat /etc/pam.d/greetd
    ```
+
+   **Logowanie kluczem USB (opcjonalnie):** instalator systemowy kładzie
+   pomocniki `/usr/local/lib/luna/luna-usb-pam` i `luna-usb-key` (własność
+   roota). Aby klucz USB utworzony w Ustawieniach → Użytkownicy odblokowywał też
+   ekran logowania greetd, dodaj na **początku** stosu `auth` w
+   `/etc/pam.d/greetd`:
+
+   ```text
+   auth sufficient pam_exec.so quiet /usr/local/lib/luna/luna-usb-pam
+   ```
+
+   Pełny przykład leży w `/usr/local/share/luna/greetd/pam.d-greetd.example`
+   (`de/greetd/pam.d-greetd.example` w drzewie źródeł). Gdy klucza nie ma albo
+   nie pasuje, `pam_exec` zwraca błąd i PAM przechodzi do zwykłego
+   `pam_unix.so` (hasło działa bez zmian). Pomocnik akceptuje **wyłącznie**
+   format `LUNA-USB-KEY-3` (starsze V1/V2 są odrzucane), czyta rejestr
+   `~/.config/luna/usb-keys.conf` bieżącego użytkownika (`PAM_USER`) przez NSS
+   i odrzuca plik/katalog niezgodny z właścicielem lub uprawnieniami. Klucz
+   instalacji leży w `/var/lib/luna` (root, `0600`). Pełny opis formatu, migracji
+   i modelu zagrożeń: [`usb-auth.md`](usb-auth.md).
+   Zmiany w `/etc/pam.d/greetd` działają od następnej próby logowania.
 
 5. Wyłącz inny menedżer logowania i włącz greetd:
 

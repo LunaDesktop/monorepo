@@ -147,7 +147,13 @@ impl MediaControls {
     }
 
     /// Position 0..1 corresponding to a click on the progress bar (if hit).
-    pub fn seek_at(&self, area: Rect, theme: &Theme, text: &dyn TextLayout, p: Point) -> Option<f64> {
+    pub fn seek_at(
+        &self,
+        area: Rect,
+        theme: &Theme,
+        text: &dyn TextLayout,
+        p: Point,
+    ) -> Option<f64> {
         let r = self.rects(area, theme, text);
         // Powiększamy obszar pionowo dla wygody klikania.
         let hit = Rect::from_xywh(r.seek.x(), r.seek.center().y - 12.0, r.seek.width(), 24.0);
@@ -162,10 +168,7 @@ impl MediaControls {
         let r = self.rects(area, &theme, ctx.text);
 
         // Tło pigułki.
-        ctx.scene
-            .fill_rounded_rect(area, theme.radius.medium, theme.colors.card_bg);
-        ctx.scene
-            .stroke_rounded_rect(area, theme.radius.medium, 1.0, theme.colors.border);
+        crate::glass::paint_frosted_panel(ctx, area, theme.radius.medium);
 
         // Przycisk play/pauza.
         ctx.scene

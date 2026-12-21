@@ -28,7 +28,6 @@ fn main() -> Result<(), Box<dyn Error>> {
     let i18n = Rc::new(RefCell::new(luna_calculator::i18n::new("pl")));
     let text = TextEngine::system();
     let dark = Theme::dark();
-    let light = Theme::light();
 
     let mut standard = App::with_i18n(Rc::clone(&i18n));
     standard.expression = "2+3×4".to_owned();
@@ -61,7 +60,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     save(
         &mut scientific,
         WIDE,
-        &light,
+        &dark,
         &text,
         "calculator-scientific.png",
     )?;
@@ -72,7 +71,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     save(
         &mut narrow,
         STANDARD,
-        &light,
+        &dark,
         &text,
         "calculator-scientific-narrow.png",
     )?;
@@ -85,17 +84,11 @@ fn main() -> Result<(), Box<dyn Error>> {
         Rc::clone(&i18n),
     );
     settings.settings_open = true;
-    save(
-        &mut settings,
-        WIDE,
-        &light,
-        &text,
-        "calculator-settings.png",
-    )?;
+    save(&mut settings, WIDE, &dark, &text, "calculator-settings.png")?;
 
     let mut about = App::with_i18n(i18n);
     about.show_about();
-    save(&mut about, WIDE, &light, &text, "calculator-about.png")?;
+    save(&mut about, WIDE, &dark, &text, "calculator-about.png")?;
 
     Ok(())
 }

@@ -294,12 +294,38 @@ impl WindowHandle {
     }
 }
 
+/// Accessibility scale derived from the theme's body text size (`1.0..=1.5`).
+///
+/// Applications should scale row heights and fixed control sizes by this factor instead of
+/// hard-coding their own typography ratios, so large-text mode stays consistent everywhere.
+pub fn ui_scale(theme: &Theme) -> f64 {
+    (theme.typography.body.size / 14.0).clamp(1.0, 1.5)
+}
+
+/// Scales a logical size by [`ui_scale`] and rounds to a whole pixel.
+pub fn scale_metric(theme: &Theme, value: f64) -> f64 {
+    (value * ui_scale(theme)).round()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn rect() -> Rect {
         Rect::from_xywh(0.0, 0.0, 800.0, 600.0)
+    }
+
+    #[test]
+    fn ui_scale_tracks_body_text_and_clamps() {
+        let mut theme = Theme::dark();
+        assert_eq!(ui_scale(&theme), 1.0);
+        theme.typography.body.size = 17.5;
+        assert!((ui_scale(&theme) - 1.25).abs() < 1e-9);
+        assert_eq!(scale_metric(&theme, 66.0), 83.0);
+        theme.typography.body.size = 40.0;
+        assert_eq!(ui_scale(&theme), 1.5);
+        theme.typography.body.size = 8.0;
+        assert_eq!(ui_scale(&theme), 1.0);
     }
 
     #[test]

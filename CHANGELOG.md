@@ -5,6 +5,14 @@ Wszystkie istotne zmiany w libLuna. Format oparty na
 wersjonowanie zgodnie z `docs/api-stability.md` (do 1.0: `0.y` = zmiany API,
 `0.y.z` = poprawki/dodatki).
 
+## [0.5.0] — 2026-12-21
+
+- Wszystkie aplikacje Luny, powłoka Luna, kompozytor Selene i libLuna
+  (wszystkie crate’y workspace’u) mają teraz wspólną wersję **0.5.0**.
+- Zaktualizowane wymagania wersji zależności `path` oraz `Cargo.lock`
+  w każdym workspace’ie i w podrepozytoriach aplikacji.
+- Odświeżone receptury PaganOS (`pkgver: '0.5.0'`) i podglądy aplikacji.
+
 ## [0.1.0] — 2026-12-20
 
 Pierwsze wydanie po stabilizacji: przywrócony stabilny system motywów,
@@ -16,8 +24,10 @@ oraz przygotowanie podstaw pod przyszłe ABI.
 - Przywrócono stabilną implementację motywów z `theme_file` (schema 1.x) po
   wycofaniu eksperymentalnego „Theme 2.0” (dynamiczne tryby `[light]`/`[dark]`,
   obrazki/9-slice, `export_theme`, `active_assets`, blokada trybu w Ustawieniach).
-- Zachowano trzy sprawdzone warianty: `nord.theme`, `paper.theme`, `redluna.theme`
-  w `examples/luna/themes/`; dodano test regresyjny ich parsowania i wartości tokenów.
+- W Ustawieniach (Wygląd → Styl) są trzy motywy: **Domyślny** (wbudowany),
+  **Pastel** (`pastel.theme`) i **Aurora** (`aurora.theme`); każdy działa w trybie
+  jasnym i ciemnym (`[light]`/`[dark]` w pliku motywu, wybieranym przez „Tryb motywu”).
+  Dodano testy regresyjne parsowania wariantów i wartości tokenów.
 - Usunięto nieużywany kod po eksperymentach (m.in. `theme_asset`, edytor motywów,
   `luna-theme-check`, dokumentacja i akcje Ustawień dla eksperymentalnego edytora).
 - Widgety rysują ponownie wektorowo (bez zależności od zasobów motywu).

@@ -137,3 +137,33 @@ stabilnie szybki blit nieprzezroczystych buforów.
 - Częściowe przeliczanie layoutu: obecny `layout::Layout::fit` buduje pomiar
   od nowa; przy drzewach z wieloma `Label` warto dodać cache `measure`.
 - Benchmark w CI z progiem regresji (`render_bench --json`).
+
+## 7. Glassmorphism i Ustawienia (ETAP 6)
+
+- **Tło glass (`libluna-render/glass.rs`)**: wcześniej każda klatka każdego okna
+  emitowała 5 plam × 12 warstw = **60 wielkich, antyaliasowanych kół**. Na CPU to
+  ~60 pełnoekranowych wypełnień tiny-skia, na GPU ~60 pełnoekranowych quadów
+  z blendingiem. Teraz ten sam profil warstw jest rysowany **raz** do małego
+  premultiplied obrazu (maks. 192 px, rozmiar kwantyzowany co 8 px, cache per motyw
+  i proporcje) i wstawiany do sceny jako **jeden `Image`**. Cache nie jest
+  ewiktowany, więc `Arc` ma stabilny adres dla cache'u tekstur GPU. Testy:
+  `backdrop_is_a_single_cached_image_command`, `scene_backdrop_follows_background_and_is_idempotent`.
+- **Poświaty hero (`luna-settings/ui.rs`)**: `paint_soft_glow` (10 kół na każdą
+  poświatę, w tym 4× w podglądzie wbudowanej tapety) rysuje teraz jedną teksturę
+  poświaty z cache per kolor/alpha (`Image` zamiast 10 `FillCircle`).
+- **Strona „Wygląd i ikony”**: usunięto I/O z pętli rysowania —
+  `icon_search_dirs()`, `find_icon_set()`, `icon_set_display_name()`,
+  `find_cursor_theme()` i `configured_path()` nie są już wołane co klatkę.
+  `SettingsApp` trzyma cache (`icon_dirs`, `external_icon_label`,
+  `desktop_wallpaper`), odświeżany przy zmianie, nawigacji i co 1–2 s.
+- **Pętla Ustawień**: `sync_system()` nie klonuje już stringów (użytkownik, wyjście
+  audio, profil zasilania) co klatkę; `dnd`/`power-saver` czytane co 1 s, migawka
+  sieci kopiowana do UI co 250 ms; `handle_events()` pomija budowę grup strony dla
+  pustych lub wyłącznie kursorowych partii zdarzeń (poza przeciąganiem paska).
+- **Przebudowa UI**: wszystkie pozostałe strony (Pamięć, Powiadomienia,
+  Prywatność i bezpieczeństwo, Język i region, Dostępność, Zasilanie, Drukarki,
+  System, O aplikacji) otrzymały karty hero z akcjami kontekstowymi, domykając
+  spójny wygląd całej aplikacji.
+- Testy: `luna-settings` 120 passed (1 ignored), `libluna-render` 99 passed +
+  znany środowiskowy test `dmabuf_import_roundtrip_from_egl_export` na llvmpipe
+  (opisany wcześniej w raporcie).

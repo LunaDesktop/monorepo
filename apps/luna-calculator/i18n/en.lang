@@ -18,3 +18,6 @@ Clear history = Clear history
 No calculations yet = No calculations yet
 Standard and scientific calculator for the Luna desktop. = Standard and scientific calculator for the Luna desktop.
 All calculations run locally. No history is saved and no network requests are made. = All calculations run locally. No history is saved and no network requests are made.
+Click an entry to insert its result = Click an entry to insert its result
+Angle unit and start mode = Angle unit and start mode
+All calculations run locally. History stays on this device and no network requests are made. = All calculations run locally. History stays on this device and no network requests are made.

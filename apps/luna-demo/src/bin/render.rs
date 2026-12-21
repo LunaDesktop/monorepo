@@ -6,7 +6,7 @@
 //! Przykłady:
 //!   `render --lang pl docs/images/settings-light.png`
 //!   `render --dark --accent purple --lang de docs/images/settings-dark.png`
-//!   `render --theme examples/luna/themes/nord.theme docs/images/settings-nord.png`
+//!   `render --theme examples/luna/themes/pastel.theme docs/images/settings-pastel.png`
 
 use std::error::Error;
 

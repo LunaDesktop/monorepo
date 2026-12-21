@@ -478,18 +478,18 @@ fn choosing_style_from_menu_sets_style() {
     click(&mut settings, &mut demo, style_item);
     assert_eq!(demo.popover, Some(Popover::Styles));
 
-    // Wybór stylu Nord ustawia go i zamyka popover. Indeks liczymy po
+    // Wybór stylu Pastel ustawia go i zamyka popover. Indeks liczymy po
     // identyfikatorze, żeby dodanie kolejnych plików w `themes/` nie psuło testu.
-    let nord_index = ui::style_list()
+    let pastel_index = ui::style_list()
         .iter()
-        .position(|style| style.id == "nord")
-        .expect("styl nord w examples/luna/themes")
+        .position(|style| style.id == "pastel")
+        .expect("styl pastel w examples/luna/themes")
         + 1; // 0 = „Default”
-    let nord = ui::popover_menu(size(), &theme, &text, &layout(&settings, &demo), &demo)
-        .map(|(panel, menu)| menu.rows(panel, &theme)[nord_index].rect.center())
+    let pastel = ui::popover_menu(size(), &theme, &text, &layout(&settings, &demo), &demo)
+        .map(|(panel, menu)| menu.rows(panel, &theme)[pastel_index].rect.center())
         .expect("style list");
-    click(&mut settings, &mut demo, nord);
-    assert_eq!(settings.style(), Some("nord"));
+    click(&mut settings, &mut demo, pastel);
+    assert_eq!(settings.style(), Some("pastel"));
     assert!(demo.popover.is_none());
 }
 

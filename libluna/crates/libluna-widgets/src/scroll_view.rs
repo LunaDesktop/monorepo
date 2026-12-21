@@ -16,6 +16,8 @@ pub struct ScrollView {
     content_height: f64,
     /// Pointer offset (y) relative to the start of the "thumb" at drag start.
     drag_grab: Option<f64>,
+    /// Pointer is over the scrollbar area (shows a more visible "thumb").
+    hovered: bool,
 }
 
 impl ScrollView {
@@ -127,17 +129,85 @@ impl ScrollView {
         self.drag_grab = None;
     }
 
+    /// Marks whether the pointer hovers the scrollbar area.
+    pub fn set_hovered(&mut self, hovered: bool) {
+        self.hovered = hovered;
+    }
+
+    pub fn is_hovered(&self) -> bool {
+        self.hovered
+    }
+
     /// Draws the scrollbar (if there is anything to scroll).
+    ///
+    /// Like macOS overlay scrollbars: the thumb is subtle at rest, becomes clearer when
+    /// hovered and strongest while dragged; a faint track appears only while active.
     pub fn paint_scrollbar(&self, ctx: &mut PaintCtx, viewport: Rect) {
         let theme = *ctx.theme;
-        if let Some(t) = self.thumb_rect(viewport, &theme) {
-            ctx.scene.fill_rounded_rect(
-                t,
-                t.width() / 2.0,
-                theme.colors.dim_text.scale_alpha(0.45),
-            );
+        let Some(t) = self.thumb_rect(viewport, &theme) else {
+            return;
+        };
+        let dragging = self.drag_grab.is_some();
+        let active = dragging || self.hovered;
+        let radius = t.width() / 2.0;
+        if active {
+            let track = Rect::from_xywh(t.x(), viewport.y(), t.width(), viewport.height());
+            ctx.scene
+                .fill_rounded_rect(track, radius, theme.colors.text.scale_alpha(0.08));
         }
+        let alpha = if dragging {
+            0.75
+        } else if self.hovered {
+            0.65
+        } else {
+            0.45
+        };
+        ctx.scene
+            .fill_rounded_rect(t, radius, theme.colors.dim_text.scale_alpha(alpha));
     }
+}
+
+/// Viewport for an overlay scrollbar placed at the edge of the application.
+///
+/// Keeps the vertical position/height of `viewport`, but sets the right edge so the
+/// thumb hugs `frame`'s right wall at `theme.metrics.scrollview.edge_inset` (default 4 px).
+/// Use the returned rectangle for `paint_scrollbar` and hit-testing.
+pub fn edge_scrollbar_viewport(viewport: Rect, frame: Rect, theme: &Theme) -> Rect {
+    let m = theme.metrics.scrollview;
+    let inset = m.edge_inset.max(0.0);
+    let right = frame.right() - inset + m.margin;
+    Rect::from_xywh(
+        viewport.x(),
+        viewport.y(),
+        (right - viewport.x()).max(0.0),
+        viewport.height(),
+    )
+}
+
+/// Whether point `p` lies in the hover activation zone of the scrollbar track.
+pub fn scrollbar_hover_at(viewport: Rect, p: Point, theme: &Theme) -> bool {
+    let m = theme.metrics.scrollview;
+    let band = m.thickness + 10.0;
+    p.x >= viewport.right() - m.margin - band
+        && p.x <= viewport.right() + m.margin
+        && p.y >= viewport.y()
+        && p.y <= viewport.bottom()
+}
+
+/// Paints an overlay scrollbar thumb for custom scroll state (without a `ScrollView`).
+/// `content_height` is the full scrolled content height, `offset` the current scroll.
+pub fn paint_overlay_scrollbar(
+    ctx: &mut PaintCtx,
+    viewport: Rect,
+    offset: f64,
+    content_height: f64,
+    hovered: bool,
+) {
+    let mut view = ScrollView::new();
+    view.set_content_height(content_height);
+    view.set_offset(offset, viewport);
+    view.set_hovered(hovered);
+    view.paint_scrollbar(ctx, viewport);
 }
 
 /// Grab area around the thumb. The bar is only a few pixels, so we add extra
@@ -207,6 +277,31 @@ mod tests {
         let t = s.thumb_rect(viewport(), &theme).unwrap();
         // 8 px w lewo od paska — wciąż traktujemy jak chwyt za kciuk.
         assert!(s.begin_drag(Point::new(t.x() - 8.0, t.center().y), viewport(), &theme));
+    }
+
+    #[test]
+    fn hover_zone_is_a_narrow_band_near_the_bar() {
+        let theme = Theme::dark();
+        let bar = Rect::from_xywh(0.0, 0.0, 200.0, 100.0);
+        assert!(scrollbar_hover_at(bar, Point::new(193.0, 50.0), &theme));
+        assert!(!scrollbar_hover_at(bar, Point::new(120.0, 50.0), &theme));
+    }
+
+    #[test]
+    fn edge_viewport_places_thumb_in_right_margin() {
+        let theme = Theme::dark();
+        let frame = Rect::from_xywh(0.0, 0.0, 1240.0, 820.0);
+        let content = Rect::from_xywh(300.0, 50.0, 900.0, 700.0);
+        let bar = edge_scrollbar_viewport(content, frame, &theme);
+        assert_eq!(bar.y(), content.y());
+        assert_eq!(bar.height(), content.height());
+        let mut view = ScrollView::new();
+        view.set_content_height(1400.0);
+        let thumb = view.thumb_rect(bar, &theme).expect("kciuk");
+        // Pasek przy samej ścianie: mniejszy odstęp zamiast dawnego 10 px.
+        let inset = theme.metrics.scrollview.edge_inset;
+        assert!((thumb.right() - (frame.right() - inset)).abs() < 1e-9);
+        assert!(thumb.right() > frame.right() - 6.0);
     }
 
     #[test]

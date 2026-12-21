@@ -119,6 +119,12 @@ impl Badge {
         let color = self.color(&theme);
         ctx.scene
             .fill_rounded_rect(rect, theme.radius.pill, color.scale_alpha(0.14));
+        ctx.scene.stroke_rounded_rect(
+            rect,
+            theme.radius.pill,
+            1.0,
+            color.scale_alpha(0.24),
+        );
 
         let cy = rect.center().y;
         let mut x = rect.x() + PAD_X;

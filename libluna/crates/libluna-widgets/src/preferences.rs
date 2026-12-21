@@ -26,9 +26,13 @@ impl PreferencesGroup {
         &self.title
     }
 
-    /// Height of the group header (from metrics).
+    /// Height of the group header (from metrics; zero for untitled groups).
     pub fn header_height(&self, theme: &Theme) -> f64 {
-        theme.metrics.group.header
+        if self.title.is_empty() {
+            0.0
+        } else {
+            theme.metrics.group.header
+        }
     }
 
     /// Rect of row `index` inside the group's content area.
@@ -41,36 +45,64 @@ impl PreferencesGroup {
         )
     }
 
+    /// Rectangles for rows with individual heights (varying-height cards).
+    pub fn row_rects(content: Rect, heights: &[f64]) -> Vec<Rect> {
+        let mut y = content.y();
+        heights
+            .iter()
+            .map(|height| {
+                let rect = Rect::from_xywh(content.x(), y, content.width(), *height);
+                y += *height;
+                rect
+            })
+            .collect()
+    }
+
     /// Draws the group title and frame; returns the content area (for rows).
     pub fn paint(&self, ctx: &mut PaintCtx, rect: Rect) -> Rect {
         let theme = *ctx.theme;
-        let header = theme.metrics.group.header;
-        ctx.label_left(
-            rect.x() + theme.metrics.group.pad_x,
-            rect.y() + header / 2.0,
-            &self.title,
-            theme.typography.caption.size,
-            weight::BOLD,
-            theme.colors.dim_text,
-        );
+        let header = self.header_height(&theme);
+        if header > 0.0 {
+            ctx.label_left(
+                rect.x() + theme.metrics.group.pad_x,
+                rect.y() + header / 2.0,
+                &self.title,
+                theme.typography.caption.size,
+                weight::BOLD,
+                theme.colors.dim_text,
+            );
+        }
         let box_ = Rect::from_xywh(
             rect.x(),
             rect.y() + header,
             rect.width(),
             (rect.height() - header).max(0.0),
         );
+        if crate::glass::enabled(&theme) {
+            crate::glass::paint_panel_shadow(ctx, box_, theme.radius.large);
+        }
         ctx.scene
             .fill_rounded_rect(box_, theme.radius.large, theme.colors.card_bg);
         ctx.scene
             .stroke_rounded_rect(box_, theme.radius.large, 1.0, theme.colors.border);
+        if crate::glass::enabled(&theme) {
+            crate::glass::paint_panel_edge(ctx, box_, theme.radius.large);
+        }
         box_
     }
+}
+
+/// Row sizing for a group: a uniform count or explicit per-row heights.
+#[derive(Debug, Clone)]
+enum RowSpec {
+    Count(usize),
+    Heights(Vec<f64>),
 }
 
 /// Settings page: a vertical stack of groups.
 #[derive(Debug, Clone, Default)]
 pub struct PreferencesPage {
-    groups: Vec<(PreferencesGroup, usize)>,
+    groups: Vec<(PreferencesGroup, RowSpec)>,
 }
 
 impl PreferencesPage {
@@ -78,18 +110,25 @@ impl PreferencesPage {
         Self::default()
     }
 
-    /// Adds a group with a number of rows.
+    /// Adds a group with a number of rows of equal height (`row_h`).
     pub fn add(mut self, group: PreferencesGroup, rows: usize) -> Self {
-        self.groups.push((group, rows));
+        self.groups.push((group, RowSpec::Count(rows)));
+        self
+    }
+
+    /// Adds a group whose rows have individual heights (cards, previews).
+    pub fn add_sized(
+        mut self,
+        group: PreferencesGroup,
+        heights: impl IntoIterator<Item = f64>,
+    ) -> Self {
+        self.groups
+            .push((group, RowSpec::Heights(heights.into_iter().collect())));
         self
     }
 
     pub fn is_empty(&self) -> bool {
         self.groups.is_empty()
-    }
-
-    fn group_height(&self, rows: usize, row_h: f64, theme: &Theme) -> f64 {
-        theme.metrics.group.header + rows as f64 * row_h
     }
 
     /// Height of the entire content (with gaps between groups).
@@ -102,18 +141,28 @@ impl PreferencesPage {
         let sum: f64 = self
             .groups
             .iter()
-            .map(|(_, rows)| self.group_height(*rows, row_h, theme))
+            .map(|(group, spec)| {
+                let rows = match spec {
+                    RowSpec::Count(count) => *count as f64 * row_h,
+                    RowSpec::Heights(heights) => heights.iter().sum(),
+                };
+                group.header_height(theme) + rows
+            })
             .sum();
         sum + gap * (n as f64 - 1.0)
     }
 
-    /// Group frame rects (without headers) within `rect`.
+    /// Group frame rects (including headers) within `rect`.
     pub fn group_rects(&self, rect: Rect, row_h: f64, theme: &Theme) -> Vec<Rect> {
         let gap = theme.metrics.group.gap;
         let mut y = rect.y();
         let mut out = Vec::with_capacity(self.groups.len());
-        for (_, rows) in &self.groups {
-            let h = self.group_height(*rows, row_h, theme);
+        for (group, spec) in &self.groups {
+            let rows = match spec {
+                RowSpec::Count(count) => *count as f64 * row_h,
+                RowSpec::Heights(heights) => heights.iter().sum(),
+            };
+            let h = group.header_height(theme) + rows;
             out.push(Rect::from_xywh(rect.x(), y, rect.width(), h));
             y += h + gap;
         }
@@ -126,8 +175,12 @@ impl PreferencesPage {
         let gap = theme.metrics.group.gap;
         let mut out = Vec::with_capacity(self.groups.len());
         let mut y = rect.y();
-        for (group, rows) in &self.groups {
-            let h = self.group_height(*rows, row_h, &theme);
+        for (group, spec) in &self.groups {
+            let rows = match spec {
+                RowSpec::Count(count) => *count as f64 * row_h,
+                RowSpec::Heights(heights) => heights.iter().sum(),
+            };
+            let h = group.header_height(&theme) + rows;
             let grect = Rect::from_xywh(rect.x(), y, rect.width(), h);
             out.push(group.paint(ctx, grect));
             y += h + gap;

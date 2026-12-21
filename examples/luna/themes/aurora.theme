@@ -1,0 +1,107 @@
+# Motyw „Aurora” — glassmorphism w chłodnej, morsko-turkusowej palecie.
+#
+# Warianty jasny i ciemny wybiera „Tryb motywu” w Ustawieniach → Wygląd:
+# kolory powierzchni są półprzezroczyste, a `effects.glass` włącza miękkie
+# plamy tła, cienie i jasne krawędzie szkła. Geometria jest wspólna.
+::Name - Aurora
+::Description - Szkło, turkusowe światło i warianty jasny/ciemny
+decorations: colorful
+
+spacing:
+-xs: 4
+-sm: 8
+-md: 12
+-lg: 18
+-xl: 24
+
+radius:
+-small: 8
+-medium: 11
+-large: 16
+
+metrics:
+-headerbar.height: 40
+-headerbar.control: 24
+-button.height: 34
+-switch.width: 44
+-switch.height: 24
+-slider.track_height: 4
+-tabs.height: 34
+-entry.height: 34
+-menu.item_h: 32
+-card.header: 42
+-itemview.row_h: 36
+
+[light]
+effects:
+-glass: 85%
+
+colors:
+-window_bg: #EAF5FA
+-view_bg: #FFFFFF9C
+-card_bg: #FFFFFF99
+-headerbar_bg: #FFFFFF7A
+-sidebar_bg: #E6F4F966
+-text: #14313B
+-dim_text: #486570
+-accent: #0E8E9C
+-accent_fg: #FFFFFF
+-border: #7FC4D1B3
+-shade: #0C3A4712
+-error: #C43D45
+-warning: #B7791F
+-success: #23845A
+
+syntax:
+-keyword: #7C4DB8
+-type_name: #A36A00
+-function: #2B62C4
+-string: #2F7D4F
+-number: #B45309
+-comment: #70808C
+-operator: #1E7A86
+-constant: #B45309
+-variable: #1E2A32
+
+panel:
+-color-bar: #F4FBFD
+-round: true
+-float: false
+-transparent: 8%
+
+[dark]
+effects:
+-glass: 90%
+
+colors:
+-window_bg: #08101A
+-view_bg: #0E1924A6
+-card_bg: #14233299
+-headerbar_bg: #0E1B28A6
+-sidebar_bg: #0B172266
+-text: #EAF4FA
+-dim_text: #9BB4C2
+-accent: #35C2CF
+-accent_fg: #04181C
+-border: #9AD9E64D
+-shade: #FFFFFF14
+-error: #F06A6A
+-warning: #F2C14E
+-success: #5AD6A0
+
+syntax:
+-keyword: #C792EA
+-type_name: #FFCB6B
+-function: #82AAFF
+-string: #C3E88D
+-number: #F78C6C
+-comment: #5C6A7D
+-operator: #89DDFF
+-constant: #FF9E64
+-variable: #E8EEF7
+
+panel:
+-color-bar: #0F1E2A
+-round: true
+-float: false
+-transparent: 14%

@@ -95,6 +95,13 @@ impl Preset {
     }
 }
 
+/// User-saved equalizer curve (name + band gains).
+#[derive(Debug, Clone, PartialEq)]
+pub struct CustomPreset {
+    pub name: String,
+    pub bands: [f32; BANDS],
+}
+
 /// Equalizer state.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Equalizer {
@@ -103,6 +110,8 @@ pub struct Equalizer {
     /// Gain before correction (dB) — protects against clipping after boosting bands.
     pub preamp: f32,
     pub bands: [f32; BANDS],
+    /// Presets saved by the user (`preset "Name" = …` in `equalizer.conf`).
+    pub custom_presets: Vec<CustomPreset>,
 }
 
 impl Default for Equalizer {
@@ -112,6 +121,7 @@ impl Default for Equalizer {
             preset: Preset::Flat,
             preamp: 0.0,
             bands: Preset::Flat.bands(),
+            custom_presets: Vec::new(),
         }
     }
 }
@@ -166,6 +176,67 @@ impl Equalizer {
         self.bands.iter().copied().fold(0.0, f32::max)
     }
 
+    /// Returns a user preset with the given name.
+    pub fn custom_preset(&self, name: &str) -> Option<&CustomPreset> {
+        self.custom_presets
+            .iter()
+            .find(|preset| preset.name == name)
+    }
+
+    /// Saves the current bands under `name` (overwrites a preset with the same
+    /// name, case-insensitively). Returns `false` for an invalid name.
+    pub fn save_custom_preset(&mut self, name: &str) -> bool {
+        let name = name.trim();
+        if name.is_empty() || name.chars().count() > 40 || name.contains(['\n', '\r', '=', '"']) {
+            return false;
+        }
+        if let Some(existing) = self
+            .custom_presets
+            .iter_mut()
+            .find(|preset| preset.name.eq_ignore_ascii_case(name))
+        {
+            existing.name = name.to_owned();
+            existing.bands = self.bands;
+        } else {
+            if self.custom_presets.len() >= 32 {
+                return false;
+            }
+            self.custom_presets.push(CustomPreset {
+                name: name.to_owned(),
+                bands: self.bands,
+            });
+        }
+        true
+    }
+
+    /// Removes a user preset by name.
+    pub fn remove_custom_preset(&mut self, name: &str) -> bool {
+        let before = self.custom_presets.len();
+        self.custom_presets.retain(|preset| preset.name != name);
+        self.custom_presets.len() != before
+    }
+
+    /// Applies a user preset to the current bands.
+    pub fn apply_custom_preset(&mut self, name: &str) -> bool {
+        let Some(preset) = self.custom_preset(name).cloned() else {
+            return false;
+        };
+        self.bands = preset.bands;
+        self.preset = Preset::Custom;
+        true
+    }
+
+    /// First user preset whose curve matches the current bands.
+    pub fn matching_custom_preset(&self) -> Option<&CustomPreset> {
+        self.custom_presets.iter().find(|preset| {
+            preset
+                .bands
+                .iter()
+                .zip(self.bands.iter())
+                .all(|(a, b)| (a - b).abs() < 0.05)
+        })
+    }
+
     /// Loads settings; missing file = default value (equalizer disabled).
     pub fn load() -> Self {
         let Some(path) = config::config_file(CONFIG_FILE) else {
@@ -197,6 +268,18 @@ impl Equalizer {
         for (i, gain) in self.bands.iter().enumerate() {
             text.push_str(&format!("band{i} = {gain:.2}\n"));
         }
+        for preset in &self.custom_presets {
+            let bands: Vec<String> = preset
+                .bands
+                .iter()
+                .map(|gain| format!("{gain:.2}"))
+                .collect();
+            text.push_str(&format!(
+                "preset \"{}\" = {}\n",
+                preset.name,
+                bands.join(",")
+            ));
+        }
         text
     }
 
@@ -223,6 +306,29 @@ impl Equalizer {
                     {
                         if let Ok(v) = value.parse::<f32>() {
                             eq.set_band(index, v);
+                        }
+                    } else if let Some(name) = key.strip_prefix("preset ") {
+                        let name = name.trim().trim_matches('"');
+                        let parsed: Option<Vec<f32>> = value
+                            .split(',')
+                            .map(|part| part.trim().parse::<f32>().ok())
+                            .collect();
+                        if let Some(parsed) = parsed {
+                            if parsed.len() == BANDS
+                                && !name.is_empty()
+                                && name.chars().count() <= 40
+                                && eq.custom_presets.len() < 32
+                            {
+                                let mut bands = [0.0f32; BANDS];
+                                bands.copy_from_slice(&parsed);
+                                for gain in &mut bands {
+                                    *gain = gain.clamp(-MAX_GAIN_DB, MAX_GAIN_DB);
+                                }
+                                eq.custom_presets.push(CustomPreset {
+                                    name: name.to_owned(),
+                                    bands,
+                                });
+                            }
                         }
                     }
                 }
@@ -298,5 +404,37 @@ mod tests {
         assert_eq!(eq.max_boost(), 0.0);
         eq.set_preset(Preset::Bass);
         assert_eq!(eq.max_boost(), 6.0);
+    }
+
+    #[test]
+    fn custom_presets_save_apply_remove_and_round_trip() {
+        let mut eq = Equalizer::default();
+        eq.set_band(2, 4.5);
+        eq.set_band(7, -3.0);
+        assert!(eq.save_custom_preset("  Mój bas  "));
+        assert_eq!(eq.custom_preset("Mój bas").unwrap().bands[2], 4.5);
+        assert!(eq.matching_custom_preset().is_some());
+        assert!(!eq.save_custom_preset(""));
+        assert!(!eq.save_custom_preset("zły=znak"));
+
+        eq.set_preset(Preset::Flat);
+        assert!(!eq.matching_custom_preset().is_some());
+        assert!(eq.apply_custom_preset("Mój bas"));
+        assert_eq!(eq.bands[2], 4.5);
+        assert_eq!(eq.detected_preset(), Preset::Custom);
+
+        let text = eq.to_text();
+        assert!(text.contains("preset \"Mój bas\" = "), "{text}");
+        let parsed = Equalizer::parse(&text);
+        assert_eq!(parsed.custom_presets, eq.custom_presets);
+        assert_eq!(parsed.bands, eq.bands);
+
+        // Ponowny zapis pod tą samą nazwą nadpisuje preset.
+        eq.set_band(2, 1.0);
+        assert!(eq.save_custom_preset("mój bas"));
+        assert_eq!(eq.custom_presets.len(), 1);
+        assert_eq!(eq.custom_presets[0].name, "mój bas");
+        assert!(eq.remove_custom_preset("mój bas"));
+        assert!(eq.custom_presets.is_empty());
     }
 }

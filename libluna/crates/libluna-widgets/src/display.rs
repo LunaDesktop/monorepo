@@ -3,9 +3,9 @@
 
 use libluna_core::style::weight;
 use libluna_core::{Animation, Easing, Rect, Size, Theme};
-use libluna_render::TextLayout;
 #[cfg(test)]
 use libluna_render::TextEngine;
+use libluna_render::TextLayout;
 use unicode_linebreak::linebreaks;
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -546,7 +546,6 @@ pub fn wrap_text(
             if current > start {
                 out.push(paragraph[start..current].trim_end().to_owned());
                 start = current;
-                current = start;
                 // Ten sam break oceniamy jeszcze raz względem nowego początku.
                 continue;
             }

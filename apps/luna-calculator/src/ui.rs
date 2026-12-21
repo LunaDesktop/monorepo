@@ -2,12 +2,13 @@
 
 use libluna_core::style::weight;
 use libluna_core::{
-    ButtonState, Event, Insets, KeyEvent, PointerButton, Rect, Size, Theme, WindowEvent,
+    ButtonState, Color, Event, Insets, KeyEvent, PointerButton, Rect, Size, Theme, WindowEvent,
 };
 use libluna_render::{Scene, TextLayout};
 use libluna_widgets::{
-    BottomSheet, Button, ButtonVariant, ControlsSide, HeaderBar, MenuButton, PaintCtx,
-    PreferencesDialog, TitleAlign, ViewSwitcher, WindowControl,
+    centered_modal, hover_fill, paint_close_button, paint_glass_card, paint_inner_surface,
+    paint_modal_card, Button, ButtonVariant, ControlsSide, HeaderBar, IconName, IconTile, PaintCtx,
+    Toolbar, ToolbarAction, ToolbarState, ViewSwitcher, WindowControl,
 };
 
 use crate::app::{Action, App, Key, MenuState, Mode};
@@ -24,6 +25,9 @@ const KEY_H: u32 = 0x68;
 const KEY_V: u32 = 0x76;
 const KEY_COMMA: u32 = 0x2c;
 const KEY_F1: u32 = 0xffbe;
+
+const CONTENT_MARGIN: f64 = 14.0;
+const PANE_GAP: f64 = 12.0;
 
 const STANDARD_ROWS: [&[Key]; 5] = [
     &[Key::Clear, Key::Backspace, Key::Percent, Key::Div],
@@ -46,35 +50,31 @@ const SCIENTIFIC_ROWS: [&[Key]; 6] = [
 #[derive(Debug, Clone, Copy)]
 struct Chrome {
     header: Rect,
+    /// Obszar paska tytułu oddany paskowi narzędzi (bez kontrolek okna).
+    toolbar: Rect,
     tabs: Rect,
     menu: Rect,
     content: Rect,
 }
 
+fn calculator_toolbar(app: &App) -> Toolbar {
+    Toolbar::new()
+        .icon(IconName::Calculator)
+        .title(app.tr("Calculator"))
+        .action(ToolbarAction::new(0, IconName::Menu).active(app.menu.is_some()))
+}
+
 fn chrome(app: &App, size: Size, theme: &Theme, text: &dyn TextLayout) -> Chrome {
-    let title = app.tr("Calculator");
     let header = Rect::from_xywh(0.0, 0.0, size.width, theme.metrics.headerbar.height);
-    let header_bar = HeaderBar::new()
-        .title(title.clone())
-        .title_align(TitleAlign::Start)
-        .controls(ControlsSide::Right);
-    let available = header_bar.controls_layout(header, theme).content;
+    let available = HeaderBar::new()
+        .controls(ControlsSide::Right)
+        .controls_layout(header, theme)
+        .content;
+    let toolbar = calculator_toolbar(app);
+    let tb = toolbar.layout(available, theme, text);
+    let menu = tb.actions[0];
 
-    let title_width = text
-        .measure(&title, theme.typography.body.size, weight::BOLD)
-        .width;
-
-    let menu_h = MenuButton::burger()
-        .width(text, theme)
-        .clamp(26.0, (header.height() - 8.0).max(26.0));
-    let menu = Rect::from_xywh(
-        available.right() - menu_h,
-        header.center().y - menu_h / 2.0,
-        menu_h,
-        menu_h,
-    );
-
-    let title_end = available.x() + title_width + 20.0;
+    let title_end = tb.pill.right() + 12.0;
     let free = (menu.x() - 8.0 - title_end).max(0.0);
     let tabs_w = free.min(260.0);
     let tabs = Rect::from_xywh(
@@ -84,18 +84,19 @@ fn chrome(app: &App, size: Size, theme: &Theme, text: &dyn TextLayout) -> Chrome
         30.0,
     );
 
-    let max_w = 900.0;
-    let content_w = (size.width - 48.0).clamp(0.0, max_w);
-    let top = header.bottom() + 16.0;
+    let max_w = 920.0;
+    let content_w = (size.width - 2.0 * CONTENT_MARGIN).clamp(0.0, max_w);
+    let top = header.bottom() + CONTENT_MARGIN;
     let content = Rect::from_xywh(
         (size.width - content_w) / 2.0,
         top,
         content_w,
-        (size.height - top - 16.0).max(0.0),
+        (size.height - top - CONTENT_MARGIN).max(0.0),
     );
 
     Chrome {
         header,
+        toolbar: available,
         tabs,
         menu,
         content,
@@ -109,10 +110,7 @@ pub fn menu_anchor(app: &App, size: Size, theme: &Theme, text: &dyn TextLayout) 
 
 fn paint_card(ctx: &mut PaintCtx, rect: Rect) {
     let theme = *ctx.theme;
-    ctx.scene
-        .fill_rounded_rect(rect, theme.radius.large, theme.colors.card_bg);
-    ctx.scene
-        .stroke_rounded_rect(rect, theme.radius.large, 1.0, theme.colors.border);
+    paint_glass_card(ctx, rect, theme.radius.large);
 }
 
 fn hit(app: &mut App, action: Action, rect: Rect) {
@@ -135,14 +133,15 @@ pub fn paint(app: &mut App, scene: &mut Scene, size: Size, theme: &Theme, text: 
         theme.colors.window_bg,
     );
 
-    HeaderBar::new()
-        .title(app.tr("Calculator"))
-        .title_align(TitleAlign::Start)
-        .controls(ControlsSide::Right)
-        .paint(&mut ctx, layout.header, app.controls_hover);
+    HeaderBar::new().controls(ControlsSide::Right).paint(
+        &mut ctx,
+        layout.header,
+        app.controls_hover,
+    );
+    let toolbar = calculator_toolbar(app);
+    toolbar.paint(&mut ctx, layout.toolbar, ToolbarState::pointer(app.pointer));
 
     paint_mode_switch(app, &mut ctx, layout.tabs);
-    paint_menu_button(app, &mut ctx, layout.menu);
     paint_content(app, &mut ctx, layout.content);
 
     if let Some(state) = &mut app.menu {
@@ -154,9 +153,7 @@ pub fn paint(app: &mut App, scene: &mut Scene, size: Size, theme: &Theme, text: 
         state.menu.paint(&mut ctx, panel);
     }
 
-    if app.history_sheet.is_open() {
-        let title = app.tr("History");
-        app.history_sheet.set_title(Some(title));
+    if app.history_open {
         app.hits.clear();
         paint_history(app, &mut ctx, size);
     }
@@ -165,17 +162,10 @@ pub fn paint(app: &mut App, scene: &mut Scene, size: Size, theme: &Theme, text: 
         app.hits.clear();
         paint_settings(app, &mut ctx, size);
     }
-    if let Some(about) = &app.about {
+    if app.about {
         app.hits.clear();
-        about.paint(&mut ctx, size);
+        paint_about(app, &mut ctx, size);
     }
-}
-
-fn paint_menu_button(app: &mut App, ctx: &mut PaintCtx, rect: Rect) {
-    let mut button = MenuButton::burger();
-    button.set_open(app.menu.is_some());
-    button.set_hovered(is_hovered(app, rect));
-    button.paint(ctx, rect);
 }
 
 fn menu_panel(state: &MenuState, size: Size, theme: &Theme, text: &dyn TextLayout) -> Rect {
@@ -206,7 +196,7 @@ fn paint_content(app: &mut App, ctx: &mut PaintCtx, area: Rect) {
     let display = Rect::from_xywh(area.x(), area.y(), area.width(), display_h);
     paint_display(app, ctx, display);
 
-    let gap = 16.0;
+    let gap = PANE_GAP;
     let below = Rect::from_xywh(
         area.x(),
         display.bottom() + gap,
@@ -257,13 +247,19 @@ fn paint_display(app: &mut App, ctx: &mut PaintCtx, rect: Rect) {
     let pad = 24.0;
 
     if app.mode == Mode::Scientific {
-        ctx.label_left(
-            rect.x() + pad,
-            rect.y() + 26.0,
-            app.angle.label(),
-            theme.typography.caption.size,
+        let label = app.angle.label();
+        let size = theme.typography.caption.size;
+        let w = ctx.measure(label, size, weight::MEDIUM) + 18.0;
+        let pill = Rect::from_xywh(rect.x() + pad, rect.y() + 14.0, w, 22.0);
+        ctx.scene
+            .fill_rounded_rect(pill, 11.0, theme.colors.accent.scale_alpha(0.14));
+        ctx.label_center(
+            pill.center().x,
+            pill.center().y,
+            label,
+            size,
             weight::MEDIUM,
-            theme.colors.dim_text,
+            theme.colors.accent,
         );
     }
 
@@ -295,7 +291,7 @@ fn paint_display(app: &mut App, ctx: &mut PaintCtx, rect: Rect) {
     let (message, color) = if let Some(error) = app.error {
         (app.tr(error), theme.colors.error)
     } else if let Some(preview) = app.preview() {
-        (format!("= {preview}"), theme.colors.dim_text)
+        (format!("= {preview}"), theme.colors.accent)
     } else if app.just_evaluated {
         (String::new(), theme.colors.dim_text)
     } else {
@@ -303,53 +299,56 @@ fn paint_display(app: &mut App, ctx: &mut PaintCtx, rect: Rect) {
     };
 
     if !message.is_empty() {
-        ctx.label_right(
+        ctx.label_right_fit(
             rect.right() - pad,
             rect.bottom() - 28.0,
             &message,
             theme.typography.body.size,
             weight::NORMAL,
             color,
+            rect.width() - pad * 2.0,
         );
     }
 }
 
-fn settings_dialog(app: &App) -> PreferencesDialog {
-    PreferencesDialog::new(app.tr("Calculator Settings"), 300.0)
-}
-
 struct SettingsLayout {
+    card: Rect,
+    close: Rect,
     rows: [Rect; 2],
     angle_seg: Rect,
     mode_seg: Rect,
     done: Rect,
 }
 
-fn settings_layout(app: &App, size: Size, theme: &Theme) -> SettingsLayout {
-    let rects = settings_dialog(app).rects(size, theme);
-    let pad = theme.spacing.lg;
-    let inner = rects.content.deflate(Insets::new(pad, pad, pad, pad));
-    let row_h = 52.0;
+fn settings_layout(_app: &App, size: Size, theme: &Theme) -> SettingsLayout {
+    let card = centered_modal(size, 500.0, 302.0);
+    let inner = card.deflate(Insets::symmetric(20.0, 18.0));
+    let close = Rect::from_xywh(inner.right() - 28.0, inner.y() - 3.0, 28.0, 28.0);
+    let surface = Rect::from_xywh(inner.x(), inner.y() + 52.0, inner.width(), 112.0);
+    let row_h = 56.0;
     let rows: [Rect; 2] = std::array::from_fn(|i| {
         Rect::from_xywh(
-            inner.x(),
-            inner.y() + i as f64 * row_h,
-            inner.width(),
+            surface.x() + 12.0,
+            surface.y() + i as f64 * row_h,
+            surface.width() - 24.0,
             row_h,
         )
     });
-    let seg_w = 220.0_f64.min(inner.width() * 0.55);
+    let seg_w = 220.0_f64.min((rows[0].width() - 140.0).max(140.0));
     let seg = |i: usize| {
         Rect::from_xywh(
-            inner.right() - seg_w,
+            rows[i].right() - seg_w,
             rows[i].center().y - 15.0,
             seg_w,
             30.0,
         )
     };
     let bh = theme.metrics.button.height;
-    let done = Rect::from_xywh(inner.right() - 120.0, inner.bottom() - bh, 120.0, bh);
+    let done_w = 110.0;
+    let done = Rect::from_xywh(inner.right() - done_w, inner.bottom() - bh, done_w, bh);
     SettingsLayout {
+        card,
+        close,
         rows,
         angle_seg: seg(0),
         mode_seg: seg(1),
@@ -357,15 +356,45 @@ fn settings_layout(app: &App, size: Size, theme: &Theme) -> SettingsLayout {
     }
 }
 
-fn paint_settings(app: &App, ctx: &mut PaintCtx, size: Size) {
-    settings_dialog(app).paint(ctx, size);
+fn paint_settings(app: &mut App, ctx: &mut PaintCtx, size: Size) {
     let theme = *ctx.theme;
     let lay = settings_layout(app, size, &theme);
+    paint_modal_card(ctx, size, lay.card.width(), lay.card.height());
+    let inner = lay.card.deflate(Insets::symmetric(20.0, 18.0));
+
+    let tile = Rect::from_xywh(inner.x(), inner.y(), 36.0, 36.0);
+    IconTile::new(IconName::Settings).accent().paint(ctx, tile);
+    ctx.label_left(
+        inner.x() + 46.0,
+        inner.y() + 11.0,
+        &app.tr("Calculator Settings"),
+        theme.typography.heading.size,
+        weight::BOLD,
+        theme.colors.text,
+    );
+    ctx.label_left_fit(
+        inner.x() + 46.0,
+        inner.y() + 28.0,
+        &app.tr("Angle unit and start mode"),
+        theme.typography.caption.size,
+        weight::NORMAL,
+        theme.colors.dim_text,
+        (inner.right() - inner.x() - 46.0).max(0.0),
+    );
+    paint_close_button(ctx, lay.close, is_hovered(app, lay.close));
+
+    let surface = Rect::from_xywh(
+        lay.rows[0].x() - 12.0,
+        lay.rows[0].y(),
+        lay.rows[0].width() + 24.0,
+        lay.rows[1].bottom() - lay.rows[0].y(),
+    );
+    paint_inner_surface(ctx, surface, theme.radius.medium);
     let body = theme.typography.body.size;
     let labels = [app.tr("Angle unit"), app.tr("Start mode")];
     for (i, label) in labels.iter().enumerate() {
         ctx.label_left(
-            lay.rows[i].x() + 12.0,
+            lay.rows[i].x() + 4.0,
             lay.rows[i].center().y,
             label,
             body,
@@ -374,8 +403,13 @@ fn paint_settings(app: &App, ctx: &mut PaintCtx, size: Size) {
         );
         if i > 0 {
             ctx.scene.fill_rect(
-                Rect::from_xywh(lay.rows[i].x(), lay.rows[i].y(), lay.rows[i].width(), 1.0),
-                theme.colors.border,
+                Rect::from_xywh(
+                    surface.x() + 12.0,
+                    lay.rows[i].y(),
+                    surface.width() - 24.0,
+                    1.0,
+                ),
+                theme.colors.border.scale_alpha(0.6),
             );
         }
     }
@@ -405,31 +439,149 @@ fn paint_settings(app: &App, ctx: &mut PaintCtx, size: Size) {
 }
 
 struct HistoryLayout {
-    clear: Rect,
+    card: Rect,
+    close: Rect,
+    surface: Rect,
     list: Rect,
+    clear: Rect,
+    done: Rect,
 }
 
-fn history_layout(sheet: &BottomSheet, size: Size, theme: &Theme) -> HistoryLayout {
-    let content = sheet.content_rect(size, theme);
-    let pad = theme.spacing.lg.max(16.0);
-    let inner = content.deflate(Insets::new(pad, pad, pad, pad));
+fn history_layout(size: Size, theme: &Theme) -> HistoryLayout {
+    let card = centered_modal(size, 560.0, 470.0);
+    let inner = card.deflate(Insets::symmetric(18.0, 16.0));
+    let close = Rect::from_xywh(inner.right() - 28.0, inner.y() - 3.0, 28.0, 28.0);
     let bh = theme.metrics.button.height;
-    let clear_w = 150.0_f64.min(inner.width() * 0.5);
-    let clear = Rect::from_xywh(inner.right() - clear_w, inner.y(), clear_w, bh);
-    let list_y = inner.y() + bh + 8.0;
-    let list = Rect::from_xywh(
+    let list_top = inner.y() + 52.0;
+    let list_bottom = inner.bottom() - bh - 12.0;
+    let surface = Rect::from_xywh(
         inner.x(),
-        list_y,
+        list_top,
         inner.width(),
-        (inner.bottom() - list_y).max(0.0),
+        (list_bottom - list_top).max(0.0),
     );
-    HistoryLayout { clear, list }
+    let list = surface.deflate(Insets::splat(6.0));
+    let clear_w = 150.0_f64.min(inner.width() * 0.5);
+    let clear = Rect::from_xywh(inner.x(), inner.bottom() - bh, clear_w, bh);
+    let done_w = 110.0;
+    let done = Rect::from_xywh(inner.right() - done_w, inner.bottom() - bh, done_w, bh);
+    HistoryLayout {
+        card,
+        close,
+        surface,
+        list,
+        clear,
+        done,
+    }
 }
 
 fn paint_history(app: &mut App, ctx: &mut PaintCtx, size: Size) {
-    app.history_sheet.paint(ctx, size);
     let theme = *ctx.theme;
-    let lay = history_layout(&app.history_sheet, size, &theme);
+    let lay = history_layout(size, &theme);
+    paint_modal_card(ctx, size, lay.card.width(), lay.card.height());
+    let inner = lay.card.deflate(Insets::symmetric(18.0, 16.0));
+
+    let tile = Rect::from_xywh(inner.x(), inner.y(), 36.0, 36.0);
+    IconTile::new(IconName::Clock).accent().paint(ctx, tile);
+    ctx.label_left(
+        inner.x() + 46.0,
+        inner.y() + 11.0,
+        &app.tr("History"),
+        theme.typography.heading.size,
+        weight::BOLD,
+        theme.colors.text,
+    );
+    ctx.label_left_fit(
+        inner.x() + 46.0,
+        inner.y() + 28.0,
+        &app.tr("Click an entry to insert its result"),
+        theme.typography.caption.size,
+        weight::NORMAL,
+        theme.colors.dim_text,
+        (inner.right() - inner.x() - 46.0).max(0.0),
+    );
+    paint_close_button(ctx, lay.close, is_hovered(app, lay.close));
+
+    paint_inner_surface(ctx, lay.surface, theme.radius.medium);
+    if app.history.is_empty() {
+        let center = lay.list.center();
+        let icon_tile = Rect::from_xywh(center.x - 24.0, center.y - 44.0, 48.0, 48.0);
+        IconTile::new(IconName::Calculator)
+            .accent()
+            .paint(ctx, icon_tile);
+        ctx.label_center(
+            center.x,
+            center.y + 18.0,
+            &app.tr("No calculations yet"),
+            theme.typography.body.size,
+            weight::NORMAL,
+            theme.colors.dim_text,
+        );
+    } else {
+        let entries: Vec<(String, String)> = app
+            .history
+            .entries()
+            .iter()
+            .rev()
+            .map(|entry| (entry.expression.clone(), entry.result.clone()))
+            .collect();
+        let row_h = 38.0;
+        app.history_scroll
+            .set_content_height(entries.len() as f64 * row_h);
+        app.history_scroll
+            .set_offset(app.history_scroll.offset(), lay.list);
+        let offset = app.history_scroll.offset();
+
+        ctx.scene.push_clip(lay.list);
+        for (i, (expression, result)) in entries.iter().enumerate() {
+            let row = Rect::from_xywh(
+                lay.list.x() + 2.0,
+                lay.list.y() + i as f64 * row_h - offset,
+                (lay.list.width() - 4.0).max(0.0),
+                row_h - 4.0,
+            );
+            if row.bottom() < lay.list.y() || row.y() > lay.list.bottom() {
+                continue;
+            }
+            if is_hovered(app, row) {
+                ctx.scene
+                    .fill_rounded_rect(row, theme.radius.small, hover_fill(&theme));
+            }
+
+            let body = theme.typography.body.size;
+            let mut result_size = body;
+            while ctx.measure(result, result_size, weight::BOLD) > row.width() * 0.5
+                && result_size > 11.0
+            {
+                result_size -= 1.0;
+            }
+            let result_width = ctx.measure(result, result_size, weight::BOLD);
+            let expression_width = (row.width() - result_width - 30.0).max(20.0);
+            let expression = ellipsize(ctx, expression, expression_width, body, weight::NORMAL);
+
+            ctx.label_left(
+                row.x() + 10.0,
+                row.center().y,
+                &expression,
+                body,
+                weight::NORMAL,
+                theme.colors.dim_text,
+            );
+            ctx.label_right(
+                row.right() - 10.0,
+                row.center().y,
+                result,
+                result_size,
+                weight::BOLD,
+                theme.colors.text,
+            );
+
+            let index = entries.len() - 1 - i;
+            hit(app, Action::History(index), row);
+        }
+        ctx.scene.pop_clip();
+        app.history_scroll.paint_scrollbar(ctx, lay.list);
+    }
 
     let mut clear = Button::new(app.tr("Clear history"))
         .variant(ButtonVariant::Default)
@@ -439,86 +591,95 @@ fn paint_history(app: &mut App, ctx: &mut PaintCtx, size: Size) {
     if !app.history.is_empty() {
         hit(app, Action::ClearHistory, lay.clear);
     }
+    let mut done = Button::new(app.tr("Done")).variant(ButtonVariant::Suggested);
+    done.set_hovered(is_hovered(app, lay.done));
+    done.paint(ctx, lay.done);
+}
 
-    if app.history.is_empty() {
-        ctx.label_center(
-            lay.list.center().x,
-            lay.list.center().y,
-            &app.tr("No calculations yet"),
-            theme.typography.body.size,
-            weight::NORMAL,
-            theme.colors.dim_text,
-        );
-        return;
-    }
+struct AboutLayout {
+    card: Rect,
+    close: Rect,
+    done: Rect,
+}
 
-    let entries: Vec<(String, String)> = app
-        .history
-        .entries()
-        .iter()
-        .rev()
-        .map(|entry| (entry.expression.clone(), entry.result.clone()))
-        .collect();
-    let row_h = 36.0;
+fn about_layout(size: Size, theme: &Theme) -> AboutLayout {
+    let card = centered_modal(size, 440.0, 340.0);
+    let inner = card.deflate(Insets::symmetric(20.0, 18.0));
+    let close = Rect::from_xywh(inner.right() - 28.0, inner.y() - 3.0, 28.0, 28.0);
+    let bh = theme.metrics.button.height;
+    let done_w = 120.0;
+    let done = Rect::from_xywh(
+        card.center().x - done_w / 2.0,
+        inner.bottom() - bh,
+        done_w,
+        bh,
+    );
+    AboutLayout { card, close, done }
+}
 
-    app.history_scroll
-        .set_content_height(entries.len() as f64 * row_h);
-    app.history_scroll
-        .set_offset(app.history_scroll.offset(), lay.list);
-    let offset = app.history_scroll.offset();
+fn paint_about(app: &mut App, ctx: &mut PaintCtx, size: Size) {
+    let theme = *ctx.theme;
+    let lay = about_layout(size, &theme);
+    paint_modal_card(ctx, size, lay.card.width(), lay.card.height());
+    paint_close_button(ctx, lay.close, is_hovered(app, lay.close));
 
-    ctx.scene.push_clip(lay.list);
-    for (i, (expression, result)) in entries.iter().enumerate() {
-        let row = Rect::from_xywh(
-            lay.list.x(),
-            lay.list.y() + i as f64 * row_h - offset,
-            (lay.list.width() - 12.0).max(0.0),
-            row_h - 2.0,
-        );
-        if row.bottom() < lay.list.y() || row.y() > lay.list.bottom() {
-            continue;
-        }
-        if is_hovered(app, row) {
-            ctx.scene.fill_rounded_rect(
-                row,
-                theme.radius.small,
-                theme.colors.shade.scale_alpha(0.8),
-            );
-        }
+    let center = lay.card.center();
+    let icon_rect = Rect::from_xywh(center.x - 32.0, lay.card.y() + 34.0, 64.0, 64.0);
+    IconTile::new(IconName::Calculator)
+        .accent()
+        .paint(ctx, icon_rect);
 
-        let body = theme.typography.body.size;
-        let mut result_size = body;
-        while ctx.measure(result, result_size, weight::BOLD) > row.width() * 0.5
-            && result_size > 11.0
-        {
-            result_size -= 1.0;
-        }
-        let result_width = ctx.measure(result, result_size, weight::BOLD);
-        let expression_width = (row.width() - result_width - 30.0).max(20.0);
-        let expression = ellipsize(ctx, expression, expression_width, body, weight::NORMAL);
+    ctx.label_center(
+        center.x,
+        lay.card.y() + 126.0,
+        &app.tr("Calculator"),
+        theme.typography.title.size,
+        weight::BOLD,
+        theme.colors.text,
+    );
+    ctx.label_center(
+        center.x,
+        lay.card.y() + 148.0,
+        env!("CARGO_PKG_VERSION"),
+        theme.typography.caption.size,
+        weight::NORMAL,
+        theme.colors.dim_text,
+    );
 
-        ctx.label_left(
-            row.x() + 10.0,
-            row.center().y,
-            &expression,
-            body,
-            weight::NORMAL,
-            theme.colors.dim_text,
-        );
-        ctx.label_right(
-            row.right() - 10.0,
-            row.center().y,
-            result,
-            result_size,
-            weight::BOLD,
-            theme.colors.text,
-        );
+    let text_w = (lay.card.width() - 80.0).max(160.0);
+    let text_x = center.x - text_w / 2.0;
+    ctx.paragraph(
+        Rect::from_xywh(text_x, lay.card.y() + 166.0, text_w, 44.0),
+        &app.tr("Standard and scientific calculator for the Luna desktop."),
+        theme.typography.body.size,
+        theme.typography.body.line_height,
+        weight::NORMAL,
+        theme.colors.text,
+        2,
+    );
+    ctx.paragraph(
+        Rect::from_xywh(text_x, lay.card.y() + 212.0, text_w, 44.0),
+        &app.tr(
+            "All calculations run locally. History stays on this device and no network requests are made.",
+        ),
+        theme.typography.caption.size,
+        theme.typography.caption.line_height,
+        weight::NORMAL,
+        theme.colors.dim_text,
+        3,
+    );
+    ctx.label_center(
+        center.x,
+        lay.card.y() + 266.0,
+        "© 2026 Luna Project · GPL-3.0-or-later",
+        theme.typography.caption.size,
+        weight::NORMAL,
+        theme.colors.accent,
+    );
 
-        let index = entries.len() - 1 - i;
-        hit(app, Action::History(index), row);
-    }
-    ctx.scene.pop_clip();
-    app.history_scroll.paint_scrollbar(ctx, lay.list);
+    let mut done = Button::new(app.tr("Done")).variant(ButtonVariant::Suggested);
+    done.set_hovered(is_hovered(app, lay.done));
+    done.paint(ctx, lay.done);
 }
 
 /// Skraca tekst od lewej, zostawiając koniec i wielokropek — dla pól
@@ -550,7 +711,7 @@ fn paint_keypad(app: &mut App, ctx: &mut PaintCtx, card: Rect, rows: &[&[Key]]) 
         return;
     }
 
-    let pad = 12.0;
+    let pad = 10.0;
     let gap = 8.0;
     let inner = card.deflate(Insets::splat(pad));
     let columns = rows.iter().map(|row| row.len()).max().unwrap_or(0);
@@ -575,47 +736,63 @@ fn paint_keypad(app: &mut App, ctx: &mut PaintCtx, card: Rect, rows: &[&[Key]]) 
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum KeyStyle {
+    Base,
+    Operator,
+    Equals,
+}
+
+fn key_style(key: Key) -> KeyStyle {
+    match key {
+        Key::Equals => KeyStyle::Equals,
+        Key::Add | Key::Sub | Key::Mul | Key::Div => KeyStyle::Operator,
+        _ => KeyStyle::Base,
+    }
+}
+
 fn paint_key(app: &mut App, ctx: &mut PaintCtx, rect: Rect, key: Key) {
-    let variant = if key == Key::Equals {
-        ButtonVariant::Suggested
-    } else if matches!(
-        key,
-        Key::Clear
-            | Key::Backspace
-            | Key::Negate
-            | Key::Sin
-            | Key::Cos
-            | Key::Tan
-            | Key::Asin
-            | Key::Acos
-            | Key::Atan
-            | Key::Ln
-            | Key::Log
-            | Key::Sqrt
-            | Key::Abs
-            | Key::Mod
-            | Key::Exp
-            | Key::TenPow
-            | Key::Ans
-    ) {
-        ButtonVariant::Flat
-    } else {
-        ButtonVariant::Default
-    };
-
-    let label = key.label(app.angle);
-    let mut button = Button::new("").variant(variant);
-    button.set_hovered(is_hovered(app, rect));
-    button.paint(ctx, rect);
-
-    // `Button` rysuje etykietę rozmiarem tekstu treści. W klawiaturze
-    // kalkulatora chcemy większe cyfry, więc tło rysuje widget, a napis — my.
     let theme = *ctx.theme;
-    let color = match variant {
-        ButtonVariant::Suggested | ButtonVariant::Destructive => theme.colors.accent_fg,
-        _ => theme.colors.text,
+    let hovered = is_hovered(app, rect);
+    let label = key.label(app.angle);
+    let color = match key_style(key) {
+        KeyStyle::Equals => {
+            let fill = if hovered {
+                theme.colors.accent.lerp(Color::WHITE, 0.12)
+            } else {
+                theme.colors.accent
+            };
+            ctx.scene.fill_rounded_rect(rect, theme.radius.medium, fill);
+            theme.colors.accent_fg
+        }
+        KeyStyle::Operator => {
+            let fill = theme
+                .colors
+                .accent
+                .scale_alpha(if hovered { 0.26 } else { 0.16 });
+            ctx.scene.fill_rounded_rect(rect, theme.radius.medium, fill);
+            ctx.scene.stroke_rounded_rect(
+                rect,
+                theme.radius.medium,
+                1.0,
+                theme
+                    .colors
+                    .accent
+                    .scale_alpha(if hovered { 0.5 } else { 0.35 }),
+            );
+            theme.colors.accent
+        }
+        KeyStyle::Base => {
+            paint_inner_surface(ctx, rect, theme.radius.medium);
+            if hovered {
+                ctx.scene
+                    .fill_rounded_rect(rect, theme.radius.medium, hover_fill(&theme));
+            }
+            theme.colors.text
+        }
     };
-    let mut size = (rect.height() * 0.36).clamp(15.0, 28.0);
+
+    let mut size = (rect.height() * 0.34).clamp(14.0, 24.0);
     while ctx.measure(label, size, weight::MEDIUM) > rect.width() - 12.0 && size > 11.0 {
         size -= 1.0;
     }
@@ -624,7 +801,11 @@ fn paint_key(app: &mut App, ctx: &mut PaintCtx, rect: Rect, key: Key) {
         rect.center().y,
         label,
         size,
-        weight::MEDIUM,
+        if key_style(key) == KeyStyle::Equals {
+            weight::BOLD
+        } else {
+            weight::MEDIUM
+        },
         color,
     );
 }
@@ -638,7 +819,7 @@ pub fn handle_events(
     text: &dyn TextLayout,
 ) {
     // Modalne okna i menu przechwytują wejście, zanim trafi ono do klawiatury.
-    if app.about.is_some() {
+    if app.about {
         handle_about_events(app, events, size, theme, text);
         return;
     }
@@ -646,7 +827,7 @@ pub fn handle_events(
         handle_settings_events(app, events, size, theme);
         return;
     }
-    if app.history_sheet.is_open() {
+    if app.history_open {
         handle_history_events(app, events, size, theme);
         return;
     }
@@ -787,30 +968,29 @@ fn handle_about_events(
     events: &[Event],
     size: Size,
     theme: &Theme,
-    text: &dyn TextLayout,
+    _text: &dyn TextLayout,
 ) {
+    let lay = about_layout(size, theme);
     for event in events {
         match event {
             Event::PointerButton(button)
                 if button.button == PointerButton::Left && button.state == ButtonState::Pressed =>
             {
-                let close = app.about.as_ref().is_some_and(|about| {
-                    let rects = about.rects(size, theme, text);
-                    about
-                        .action_at(size, theme, text, button.position)
-                        .is_some()
-                        || rects.dialog.close.contains(button.position)
-                        || !rects.dialog.panel.contains(button.position)
-                });
-                if close {
-                    app.about = None;
+                if lay.close.contains(button.position)
+                    || lay.done.contains(button.position)
+                    || !lay.card.contains(button.position)
+                {
+                    app.about = false;
                     break;
                 }
             }
             Event::PointerMotion { position, .. } => app.pointer = Some(*position),
             Event::PointerLeave => app.pointer = None,
-            Event::Key(key) if key.state == ButtonState::Pressed && key.keysym == KEY_ESCAPE => {
-                app.about = None;
+            Event::Key(key)
+                if key.state == ButtonState::Pressed
+                    && matches!(key.keysym, KEY_ESCAPE | KEY_ENTER | KEY_KP_ENTER) =>
+            {
+                app.about = false;
                 break;
             }
             Event::Window(WindowEvent::CloseRequested) => app.pending_close = true,
@@ -820,15 +1000,16 @@ fn handle_about_events(
 }
 
 fn handle_history_events(app: &mut App, events: &[Event], size: Size, theme: &Theme) {
-    let lay = history_layout(&app.history_sheet, size, theme);
+    let lay = history_layout(size, theme);
 
     for event in events {
         match event {
             Event::PointerButton(button)
                 if button.button == PointerButton::Left && button.state == ButtonState::Pressed =>
             {
-                if app.history_sheet.close_at(size, theme, button.position)
-                    || app.history_sheet.scrim_at(size, theme, button.position)
+                if lay.close.contains(button.position)
+                    || lay.done.contains(button.position)
+                    || !lay.card.contains(button.position)
                 {
                     app.close_history();
                     break;
@@ -848,7 +1029,7 @@ fn handle_history_events(app: &mut App, events: &[Event], size: Size, theme: &Th
             Event::PointerLeave => app.pointer = None,
             Event::Scroll(scroll) if lay.list.contains(scroll.position) => {
                 app.history_scroll
-                    .on_scroll(scroll.notches_y() * 36.0, lay.list);
+                    .on_scroll(scroll.notches_y() * 38.0, lay.list);
             }
             Event::Key(key)
                 if key.state == ButtonState::Pressed
@@ -865,7 +1046,6 @@ fn handle_history_events(app: &mut App, events: &[Event], size: Size, theme: &Th
 }
 
 fn handle_settings_events(app: &mut App, events: &[Event], size: Size, theme: &Theme) {
-    let dialog = settings_dialog(app);
     let lay = settings_layout(app, size, theme);
 
     for event in events {
@@ -873,9 +1053,9 @@ fn handle_settings_events(app: &mut App, events: &[Event], size: Size, theme: &T
             Event::PointerButton(button)
                 if button.button == PointerButton::Left && button.state == ButtonState::Pressed =>
             {
-                if dialog.close_at(size, theme, button.position)
-                    || dialog.scrim_at(size, theme, button.position)
+                if lay.close.contains(button.position)
                     || lay.done.contains(button.position)
+                    || !lay.card.contains(button.position)
                 {
                     app.settings_open = false;
                     app.save_prefs();
@@ -1031,7 +1211,7 @@ mod tests {
             .expect("wiersz historii powinien mieć region kliknięcia");
         click(&mut app, size, &theme, &text, row.center());
         assert_eq!(app.expression, "4");
-        assert!(!app.history_sheet.is_open());
+        assert!(!app.history_open);
     }
 
     #[test]
@@ -1040,7 +1220,7 @@ mod tests {
         let (size, theme, text) = paint_standard(&mut app);
 
         handle_events(&mut app, &[key_event(KEY_H, true)], size, &theme, &text);
-        assert!(app.history_sheet.is_open());
+        assert!(app.history_open);
         handle_events(
             &mut app,
             &[key_event(KEY_ESCAPE, false)],
@@ -1048,7 +1228,7 @@ mod tests {
             &theme,
             &text,
         );
-        assert!(!app.history_sheet.is_open());
+        assert!(!app.history_open);
 
         handle_events(&mut app, &[key_event(KEY_COMMA, true)], size, &theme, &text);
         assert!(app.settings_open);
@@ -1062,7 +1242,7 @@ mod tests {
         assert!(!app.settings_open);
 
         handle_events(&mut app, &[key_event(KEY_F1, false)], size, &theme, &text);
-        assert!(app.about.is_some());
+        assert!(app.about);
     }
 
     fn key_event(keysym: u32, ctrl: bool) -> Event {

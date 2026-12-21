@@ -32,6 +32,7 @@ pub mod wallpaper;
 pub use damage::{diff_bounds, diff_bounds_in, DamageRect};
 pub use luna_text::{TextLayout, TextSize};
 pub use renderer::Renderer;
+pub mod glass;
 pub use scene::{DmabufImage, DmabufPlane, DrawCommand, ImageData, Scene, TextRun};
 pub use shaped::ShapedText;
 pub use software::SoftwareRenderer;

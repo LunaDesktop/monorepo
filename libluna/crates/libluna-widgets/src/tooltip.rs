@@ -75,6 +75,12 @@ impl Tooltip {
             Appearance::Dark => (theme.colors.card_bg, theme.colors.text),
         };
         ctx.scene.fill_rounded_rect(rect, m.radius, bg);
+        ctx.scene.stroke_rounded_rect(
+            rect,
+            m.radius,
+            1.0,
+            theme.colors.border.scale_alpha(0.65),
+        );
         let caption = theme.typography.caption.size;
         let label = ellipsize_weighted(
             &self.text,

@@ -7,7 +7,7 @@ use std::rc::Rc;
 use libluna_core::{Point, Rect, ThemeSettings};
 use libluna_i18n::LunaI18n;
 use libluna_platform::{run as run_app, AppConfig, Frame};
-use libluna_widgets::{AlertDialog, BottomSheet, Menu, MenuEntry, ScrollView, WindowControl};
+use libluna_widgets::{Menu, MenuEntry, ScrollView, WindowControl};
 
 use crate::eval::{evaluate, format_number, AngleMode};
 use crate::history::History;
@@ -246,9 +246,9 @@ pub struct App {
     pub persist_prefs: bool,
     pub menu: Option<MenuState>,
     pub settings_open: bool,
-    pub about: Option<AlertDialog>,
+    pub about: bool,
     pub history: History,
-    pub history_sheet: BottomSheet,
+    pub history_open: bool,
     pub history_scroll: ScrollView,
     pub expression: String,
     pub result: Option<f64>,
@@ -281,7 +281,6 @@ impl App {
     }
 
     pub fn with_i18n(i18n: Rc<RefCell<LunaI18n>>) -> Self {
-        let history_title = i18n.borrow().tr("History").to_owned();
         Self {
             i18n,
             mode: Mode::Standard,
@@ -289,14 +288,9 @@ impl App {
             persist_prefs: false,
             menu: None,
             settings_open: false,
-            about: None,
+            about: false,
             history: History::empty(),
-            history_sheet: {
-                let mut sheet = BottomSheet::new();
-                sheet.set_height(300.0);
-                sheet.set_title(Some(history_title));
-                sheet
-            },
+            history_open: false,
             history_scroll: ScrollView::new(),
             expression: String::new(),
             result: None,
@@ -404,13 +398,11 @@ impl App {
 
     pub fn open_history(&mut self) {
         self.menu = None;
-        let title = self.tr("History");
-        self.history_sheet.set_title(Some(title));
-        self.history_sheet.set_open(true);
+        self.history_open = true;
     }
 
     pub fn close_history(&mut self) {
-        self.history_sheet.set_open(false);
+        self.history_open = false;
     }
 
     pub fn use_history(&mut self, index: usize) {
@@ -440,15 +432,7 @@ impl App {
     pub fn show_about(&mut self) {
         self.menu = None;
         self.close_history();
-        let body = format!(
-            "Luna Calculator {}\n{}\n\n{}\n\n© 2026 Luna Project · GPL-3.0-or-later",
-            env!("CARGO_PKG_VERSION"),
-            self.tr("Standard and scientific calculator for the Luna desktop."),
-            self.tr("All calculations run locally. No history is saved and no network requests are made."),
-        );
-        let title = self.tr("About Calculator");
-        let done = self.tr("Done");
-        self.about = Some(AlertDialog::new(title, body).width(480.0).button(done));
+        self.about = true;
     }
 
     /// Podgląd wyniku podczas pisania (bez zatwierdzania `=`).
@@ -959,7 +943,7 @@ mod tests {
 
         app.open_menu(anchor);
         app.run_menu(3);
-        assert!(app.about.is_some());
+        assert!(app.about);
         assert!(app.menu.is_none());
     }
 

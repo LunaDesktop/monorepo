@@ -562,11 +562,25 @@ pub enum IconName {
     Download,
     /// Share (three connected nodes).
     Share,
+    /// Painter's palette — appearance and themes.
+    Palette,
+    /// Stacked layers — interface style / previews.
+    Layers,
+    /// Cube — theme components.
+    Component,
+    /// Desktop with a panel — desktop and panel settings.
+    Desktop,
+    /// Memory chip — storage and memory.
+    Memory,
+    /// Two people — user accounts.
+    Users,
+    /// Keyboard — input devices.
+    Keyboard,
 }
 
 impl IconName {
     /// All icons from the set (order = order in the gallery).
-    pub const ALL: [IconName; 65] = [
+    pub const ALL: [IconName; 72] = [
         IconName::Menu,
         IconName::Search,
         IconName::Files,
@@ -632,6 +646,13 @@ impl IconName {
         IconName::Trash,
         IconName::Download,
         IconName::Share,
+        IconName::Palette,
+        IconName::Layers,
+        IconName::Component,
+        IconName::Desktop,
+        IconName::Memory,
+        IconName::Users,
+        IconName::Keyboard,
     ];
 
     /// Icon name (for gallery/diagnostics).
@@ -702,6 +723,13 @@ impl IconName {
             IconName::Trash => "Trash",
             IconName::Download => "Download",
             IconName::Share => "Share",
+            IconName::Palette => "Palette",
+            IconName::Layers => "Layers",
+            IconName::Component => "Component",
+            IconName::Desktop => "Desktop",
+            IconName::Memory => "Memory",
+            IconName::Users => "Users",
+            IconName::Keyboard => "Keyboard",
         }
     }
 }
@@ -830,6 +858,13 @@ fn external_names(name: IconName) -> &'static [&'static str] {
         IconName::Trash => &["user-trash", "edit-delete"],
         IconName::Download => &["folder-download"],
         IconName::Share => &["emblem-shared", "document-send"],
+        IconName::Palette => &["applications-graphics", "preferences-desktop-theme"],
+        IconName::Layers => &["preferences-desktop-theme", "applications-graphics"],
+        IconName::Component => &["preferences-other", "application-x-addon"],
+        IconName::Desktop => &["preferences-desktop", "user-desktop"],
+        IconName::Memory => &["drive-harddisk", "drive-multidisk"],
+        IconName::Users => &["system-users", "user-info"],
+        IconName::Keyboard => &["input-keyboard", "preferences-desktop-keyboard"],
         _ => &[],
     }
 }
@@ -2111,6 +2146,140 @@ pub fn paint_icon_themed(
             scene.fill_circle(g.p(17.0, 6.0), g.d(2.4), color);
             scene.fill_circle(g.p(17.0, 18.0), g.d(2.4), color);
         }
+        IconName::Palette => {
+            scene.stroke_circle(g.p(12.0, 12.0), g.d(8.2), w, color);
+            for (x, y) in [(8.2, 9.0), (11.6, 6.8), (15.6, 8.4), (17.2, 12.0)] {
+                scene.fill_circle(g.p(x, y), g.d(1.5), color);
+            }
+            scene.stroke_circle(g.p(9.2, 15.0), g.d(1.7), g.d(1.5), color);
+        }
+        IconName::Layers => {
+            scene.stroke_polyline(
+                &[
+                    g.p(12.0, 3.8),
+                    g.p(20.0, 8.0),
+                    g.p(12.0, 12.2),
+                    g.p(4.0, 8.0),
+                    g.p(12.0, 3.8),
+                ],
+                w,
+                color,
+            );
+            scene.stroke_polyline(
+                &[g.p(4.0, 12.0), g.p(12.0, 16.2), g.p(20.0, 12.0)],
+                w,
+                color,
+            );
+            scene.stroke_polyline(
+                &[g.p(4.0, 16.0), g.p(12.0, 20.2), g.p(20.0, 16.0)],
+                w,
+                color,
+            );
+        }
+        IconName::Component => {
+            scene.stroke_polyline(
+                &[
+                    g.p(12.0, 3.5),
+                    g.p(20.0, 7.8),
+                    g.p(20.0, 16.2),
+                    g.p(12.0, 20.5),
+                    g.p(4.0, 16.2),
+                    g.p(4.0, 7.8),
+                    g.p(12.0, 3.5),
+                ],
+                w,
+                color,
+            );
+            scene.stroke_line(g.p(12.0, 12.0), g.p(20.0, 7.8), g.d(1.6), color);
+            scene.stroke_line(g.p(12.0, 12.0), g.p(4.0, 7.8), g.d(1.6), color);
+            scene.stroke_line(g.p(12.0, 12.0), g.p(12.0, 20.5), g.d(1.6), color);
+        }
+        IconName::Desktop => {
+            scene.stroke_rounded_rect(
+                Rect::from_xywh(g.p(3.0, 4.0).x, g.p(3.0, 4.0).y, g.d(18.0), g.d(13.0)),
+                g.d(2.2),
+                w,
+                color,
+            );
+            scene.fill_rounded_rect(
+                Rect::from_xywh(g.p(3.0, 4.0).x, g.p(3.0, 4.0).y, g.d(18.0), g.d(3.6)),
+                g.d(1.2),
+                color,
+            );
+            for x in [5.6, 7.4] {
+                scene.fill_circle(g.p(x, 5.8), g.d(0.7), color);
+            }
+            scene.fill_rounded_rect(
+                Rect::from_xywh(g.p(5.5, 9.8).x, g.p(5.5, 9.8).y, g.d(4.0), g.d(4.0)),
+                g.d(1.0),
+                color,
+            );
+            scene.fill_rounded_rect(
+                Rect::from_xywh(g.p(12.0, 9.8).x, g.p(12.0, 9.8).y, g.d(4.0), g.d(4.0)),
+                g.d(1.0),
+                color,
+            );
+        }
+        IconName::Memory => {
+            scene.stroke_rounded_rect(
+                Rect::from_xywh(g.p(6.0, 6.0).x, g.p(6.0, 6.0).y, g.d(12.0), g.d(12.0)),
+                g.d(2.0),
+                w,
+                color,
+            );
+            scene.stroke_rounded_rect(
+                Rect::from_xywh(g.p(9.0, 9.0).x, g.p(9.0, 9.0).y, g.d(6.0), g.d(6.0)),
+                g.d(1.2),
+                g.d(1.5),
+                color,
+            );
+            for t in [9.0, 12.0, 15.0] {
+                scene.stroke_line(g.p(t, 3.0), g.p(t, 6.0), g.d(1.6), color);
+                scene.stroke_line(g.p(t, 18.0), g.p(t, 21.0), g.d(1.6), color);
+                scene.stroke_line(g.p(3.0, t), g.p(6.0, t), g.d(1.6), color);
+                scene.stroke_line(g.p(18.0, t), g.p(21.0, t), g.d(1.6), color);
+            }
+        }
+        IconName::Users => {
+            scene.stroke_circle(g.p(9.0, 8.5), g.d(2.7), w, color);
+            scene.stroke_polyline(
+                &[
+                    g.p(4.0, 19.0),
+                    g.p(4.0, 16.8),
+                    g.p(6.6, 14.4),
+                    g.p(11.4, 14.4),
+                    g.p(14.0, 16.8),
+                    g.p(14.0, 19.0),
+                ],
+                w,
+                color,
+            );
+            scene.stroke_circle(g.p(16.6, 9.4), g.d(2.1), g.d(1.7), color);
+            scene.stroke_polyline(
+                &[
+                    g.p(16.0, 14.4),
+                    g.p(18.3, 15.4),
+                    g.p(20.0, 17.0),
+                    g.p(20.0, 19.0),
+                ],
+                g.d(1.7),
+                color,
+            );
+        }
+        IconName::Keyboard => {
+            scene.stroke_rounded_rect(
+                Rect::from_xywh(g.p(2.5, 6.5).x, g.p(2.5, 6.5).y, g.d(19.0), g.d(11.0)),
+                g.d(2.2),
+                w,
+                color,
+            );
+            for y in [9.6, 12.0] {
+                for x in [6.0, 8.6, 11.2, 13.8, 16.4] {
+                    scene.fill_circle(g.p(x, y), g.d(0.85), color);
+                }
+            }
+            scene.stroke_line(g.p(8.2, 15.0), g.p(15.8, 15.0), g.d(1.6), color);
+        }
     }
 }
 
@@ -2200,6 +2369,13 @@ fn has_pastel_art(name: IconName) -> bool {
             | IconName::Trash
             | IconName::Download
             | IconName::Share
+            | IconName::Palette
+            | IconName::Layers
+            | IconName::Component
+            | IconName::Desktop
+            | IconName::Memory
+            | IconName::Users
+            | IconName::Keyboard
     )
 }
 

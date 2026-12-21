@@ -453,6 +453,11 @@ pub struct ScrollViewMetrics {
     pub min_thumb: f64,
     /// Spacing of the bar from the area edge.
     pub margin: f64,
+    /// Distance of an edge-overlay scrollbar from the outer frame wall.
+    ///
+    /// Small values keep the bar close to the window/card edge instead of
+    /// floating over the content area.
+    pub edge_inset: f64,
 }
 
 /// Stepper geometry ([`Stepper`](crate::style)).
@@ -770,6 +775,7 @@ impl Metrics {
                 thickness: 6.0,
                 min_thumb: 24.0,
                 margin: 2.0,
+                edge_inset: 4.0,
             },
             stepper: StepperMetrics {
                 height: 34.0,
@@ -932,6 +938,10 @@ pub struct Theme {
     pub decorations: DecorationsStyle,
     /// Panel bar appearance described in the style (`[panel]` in the `.theme` file).
     pub panel: PanelTheme,
+    /// Glassmorphism strength (`effects.glass` in the `.theme` file), `0.0..=1.0`.
+    /// `0.0` = classic opaque interfaces; higher values enable translucent glass
+    /// surfaces, soft aurora backdrop and highlight edges.
+    pub glass: f32,
 }
 
 /// Panel appearance controlled by style (`panel` in the `.theme` file).
@@ -967,6 +977,7 @@ impl Theme {
                 float: None,
                 opacity: None,
             },
+            glass: 0.0,
         }
     }
 
@@ -987,6 +998,7 @@ impl Theme {
                 float: None,
                 opacity: None,
             },
+            glass: 0.0,
         }
     }
 

@@ -5,9 +5,9 @@
 
 use libluna_core::style::weight;
 use libluna_core::{Rect, Theme};
-use libluna_render::TextLayout;
 #[cfg(test)]
 use libluna_render::TextEngine;
+use libluna_render::TextLayout;
 
 use crate::button::{Button, ButtonVariant};
 use crate::ctx::PaintCtx;
@@ -76,18 +76,18 @@ impl Assistant {
         theme.metrics.button.height + theme.spacing.md * 2.0
     }
 
-/// Header rectangle (top part).
+    /// Header rectangle (top part).
     pub fn header_rect(&self, rect: Rect, theme: &Theme) -> Rect {
         Rect::from_xywh(rect.x(), rect.y(), rect.width(), self.header_height(theme))
     }
 
-/// Footer rectangle (bottom part).
+    /// Footer rectangle (bottom part).
     pub fn footer_rect(&self, rect: Rect, theme: &Theme) -> Rect {
         let h = self.footer_height(theme);
         Rect::from_xywh(rect.x(), rect.bottom() - h, rect.width(), h)
     }
 
-/// Step content area (between the header and footer).
+    /// Step content area (between the header and footer).
     pub fn content_rect(&self, rect: Rect, theme: &Theme) -> Rect {
         let top = self.header_height(theme);
         let bottom = self.footer_height(theme);
@@ -99,7 +99,7 @@ impl Assistant {
         )
     }
 
-/// Progress dot rectangles (centered in the header).
+    /// Progress dot rectangles (centered in the header).
     pub fn indicator_rects(&self, rect: Rect, theme: &Theme) -> Vec<Rect> {
         let w = self.header_rect(rect, theme);
         let d = 8.0;
@@ -119,7 +119,7 @@ impl Assistant {
             .collect()
     }
 
-/// `[cancel, next/finish]` rectangles in the footer (according to button widths).
+    /// `[cancel, next/finish]` rectangles in the footer (according to button widths).
     pub fn buttons(
         &self,
         rect: Rect,
@@ -144,44 +144,71 @@ impl Assistant {
         [cancel, next]
     }
 
-/// Draws the wizard chrome and footer buttons.
+    /// Draws the wizard chrome and footer buttons.
     pub fn paint(&self, ctx: &mut PaintCtx, rect: Rect, cancel_label: &str, next_label: &str) {
         let theme = *ctx.theme;
+        let colors = theme.colors;
         let header = self.header_rect(rect, &theme);
+        let pad = 20.0;
 
-        // Tytuł kroku.
-        ctx.label_center(
-            header.center().x,
-            header.y() + theme.spacing.md + theme.typography.body.line_height / 2.0,
+        // Tytuł kroku po lewej.
+        ctx.label_left_fit(
+            header.x() + pad,
+            header.center().y,
             self.title(),
-            theme.typography.body.size,
-            weight::MEDIUM,
-            theme.colors.text,
+            theme.typography.heading.size,
+            weight::BOLD,
+            colors.text,
+            (header.width() * 0.5).max(80.0),
         );
 
-        // Kropki postępu.
-        for (i, dot) in self.indicator_rects(rect, &theme).iter().enumerate() {
-            let color = if i == self.current {
-                theme.colors.accent
-            } else {
-                theme.colors.border
-            };
-            ctx.scene.fill_rounded_rect(*dot, dot.width() / 2.0, color);
+        // Postęp po prawej: licznik i kawałki paska.
+        let n = self.steps.len();
+        if n > 0 {
+            let seg_w = 14.0;
+            let seg_h = 4.0;
+            let gap = 4.0;
+            let total = n as f64 * seg_w + (n as f64 - 1.0) * gap;
+            let right = header.right() - pad;
+            let mut x = right - total;
+            let cy = header.center().y;
+            for i in 0..n {
+                let color = if i == self.current {
+                    colors.accent
+                } else if i < self.current {
+                    colors.accent.scale_alpha(0.45)
+                } else {
+                    colors.border
+                };
+                ctx.scene.fill_rounded_rect(
+                    Rect::from_xywh(x, cy - seg_h / 2.0, seg_w, seg_h),
+                    seg_h / 2.0,
+                    color,
+                );
+                x += seg_w + gap;
+            }
+            let counter = format!("{} / {}", self.current + 1, n);
+            ctx.label_right(
+                right - total - 12.0,
+                cy,
+                &counter,
+                theme.typography.caption.size,
+                weight::NORMAL,
+                colors.dim_text,
+            );
         }
 
         // Stopka.
         let footer = self.footer_rect(rect, &theme);
-        ctx.scene.fill_rect(footer, theme.colors.window_bg);
+        ctx.scene.fill_rect(footer, colors.shade);
         ctx.scene.fill_rect(
             Rect::from_xywh(footer.x(), footer.y(), footer.width(), 1.0),
-            theme.colors.border,
+            colors.border,
         );
 
         let text = ctx.text;
         let [cancel, next] = self.buttons(rect, text, &theme, cancel_label, next_label);
-        Button::new(cancel_label)
-            .variant(ButtonVariant::Flat)
-            .paint(ctx, cancel);
+        Button::new(cancel_label).paint(ctx, cancel);
         Button::new(next_label)
             .variant(ButtonVariant::Suggested)
             .paint(ctx, next);

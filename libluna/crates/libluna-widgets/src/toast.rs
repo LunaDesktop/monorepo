@@ -177,8 +177,14 @@ impl Toast {
         // Powierzchnia o wysokim kontraście: w motywie jasnym ciemna, w ciemnym nieco
         // jaśniejsza od tła okna (jak „toast” w libadwaita).
         let (bg, fg) = match theme.appearance {
-            Appearance::Light => (colors.text, colors.view_bg),
-            Appearance::Dark => (colors.card_bg, colors.text),
+            Appearance::Light => (
+                crate::glass::frosted_bg(&theme, colors.text),
+                colors.view_bg,
+            ),
+            Appearance::Dark => (
+                crate::glass::frosted_bg(&theme, colors.card_bg),
+                colors.text,
+            ),
         };
         let bg = bg.scale_alpha(alpha);
         let fg = fg.scale_alpha(alpha);

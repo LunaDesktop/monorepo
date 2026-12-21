@@ -212,6 +212,17 @@ compositor.
   and starts the selected session via `start_session`.
 - `de/session/luna-greeter-session` starts Selene as the greeter compositor and releases DRM
   after the greeter finishes. greetd configuration: `de/greetd/config.toml.example`.
+- USB unlock keys from Settings → Users also work at the greetd login screen via
+  the root PAM helper `luna-usb-pam` (`pam_exec` line; example:
+  `de/greetd/pam.d-greetd.example`). Keys use format `LUNA-USB-KEY-3`
+  (AES-256-GCM + Ed25519, bound to the installation key in `/var/lib/luna`),
+  provisioning uses the root helper `luna-usb-key` (admin approval in Settings).
+  Without a matching key PAM falls back to the normal password prompt; legacy
+  V1/V2 files are rejected and require explicit recreation. USB media are mounted
+  automatically by the udev rule `70-luna-usb-mount.rules` + `luna-usb-mount`
+  helper in `/run/luna/usb-keys/<dev>` (`nosuid,nodev,noexec`), so no manual
+  "Mount" click is needed; detaching unmounts only that mount point. Security
+  model and limitations: `docs/usb-auth.md`.
 - Installation details, requirements (`video`/`render`/`input`, `wlr-layer-shell`) and preview mode:
   [`docs/greeter.md`](../docs/greeter.md).
 

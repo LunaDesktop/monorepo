@@ -1,6 +1,6 @@
 [package]
 name = "luna-package"
-version = "0.1.0"
+version = "0.5.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
 rust-version = "1.80"
@@ -11,7 +11,7 @@ description = "Uniwersalny ekstraktor i launcher pakietów (deb, rpm, Arch, AppI
 resolver = "2"
 
 [dependencies]
-libluna-i18n = { package = "luna-i18n", path = "../../luna-i18n", version = "0.0.9" }
+libluna-i18n = { package = "luna-i18n", path = "../../luna-i18n", version = "0.5.0" }
 
 [lib]
 name = "luna_package"

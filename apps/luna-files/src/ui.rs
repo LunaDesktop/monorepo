@@ -14,10 +14,11 @@ use libluna_core::{
 use libluna_i18n::LunaI18n;
 use libluna_render::{Scene, TextLayout};
 use libluna_widgets::{
-    clipboard_command, icon, AlertDialog, Button, ButtonVariant, ControlsSide, Dialog,
-    Entry as TextEntry, HeaderBar, IconName, Menu, MenuEntry, PaintCtx, PathBar, PreferencesDialog,
-    ScrollDrag, Switch, Tab, TabBar, TextClipboardCommand, TextInput, ViewMode, ViewSwitcher,
-    WindowControl,
+    clipboard_command, edge_scrollbar_viewport, header_bg, hover_fill, icon, paint_frosted_panel,
+    paint_glass_backdrop, paint_soft_glow, scrollbar_hover_at, AlertDialog, Button, ButtonVariant,
+    ControlsSide, Dialog, Entry as TextEntry, HeaderBar, IconButton, IconName, Menu, MenuEntry,
+    PaintCtx, PathBar, PreferencesDialog, ScrollDrag, Switch, Tab, TabBar, TextClipboardCommand,
+    TextInput, ViewMode, ViewSwitcher, WindowControl,
 };
 
 use crate::app::{
@@ -33,12 +34,14 @@ use crate::places::{self, FormatFs};
 use crate::prefs;
 use crate::trash;
 
-const SIDEBAR_W: f64 = 216.0;
-const STATUS_H: f64 = 28.0;
+const SIDEBAR_W: f64 = 228.0;
+const STATUS_H: f64 = 30.0;
 const PREVIEW_W: f64 = 300.0;
-const PAD: f64 = 8.0;
-const BTN: f64 = 28.0;
-const PANE_PATH_H: f64 = 26.0;
+const PAD: f64 = 10.0;
+const BTN: f64 = 32.0;
+const PANE_PATH_H: f64 = 30.0;
+/// Margines wokół kart paneli (żeby tło okna było widoczne naokoło).
+const PANE_PAD: f64 = 10.0;
 
 struct Layout {
     /// Cały pasek tytułu: jeden wiersz albo dwa (gdy otwarte są zakładki).
@@ -81,6 +84,23 @@ fn file_rows(pane: &Pane, items: Rect) -> Rect {
     } else {
         items
     }
+}
+
+/// Viewport paska przewijania panelu: przy krawędzi panelu, w marginesie,
+/// a przy otwartym podglądzie przy krawędzi kolumny plików.
+fn pane_scrollbar_viewport(rows: Rect, pr: &PaneRects, pane: Rect, theme: &Theme) -> Rect {
+    // Pasek ma siedzieć przy ścianie karty (albo przy krawędzi kolumny listy,
+    // gdy otwarty jest podgląd), a nie nachodzić na treść.
+    let frame = match pr.preview {
+        Some(preview) => Rect::from_xywh(
+            pane.x(),
+            pane.y(),
+            (preview.x() - pane.x()).max(0.0),
+            pane.height(),
+        ),
+        None => pane,
+    };
+    edge_scrollbar_viewport(rows, frame, theme)
 }
 
 /// Trafienie w wiersz zależnie od trybu widoku.
@@ -143,12 +163,18 @@ fn layout(app: &App, size: Size, theme: &Theme, text: &dyn TextLayout) -> Layout
     } else {
         Rect::ZERO
     };
-    let status = Rect::from_xywh(
-        0.0,
-        (size.height - STATUS_H).max(nav.bottom()),
-        size.width,
-        STATUS_H,
-    );
+    // Pasek statusu rezerwuje miejsce tylko wtedy, gdy faktycznie jest widoczny:
+    // na stałe (Ustawienia) albo kontekstowo (zaznaczenie / operacja / przeciąganie).
+    let status = if app.status_bar_visible() {
+        Rect::from_xywh(
+            0.0,
+            (size.height - STATUS_H).max(nav.bottom()),
+            size.width,
+            STATUS_H,
+        )
+    } else {
+        Rect::from_xywh(0.0, size.height, size.width, 0.0)
+    };
     let content_h = (status.y() - nav.bottom()).max(0.0);
     let sidebar_w = if app.sidebar_visible && size.width > 720.0 {
         SIDEBAR_W.min(size.width * 0.35)
@@ -156,11 +182,19 @@ fn layout(app: &App, size: Size, theme: &Theme, text: &dyn TextLayout) -> Layout
         0.0
     };
     let sidebar = Rect::from_xywh(0.0, nav.bottom(), sidebar_w, content_h);
-    let area = Rect::from_xywh(
+    let content = Rect::from_xywh(
         sidebar.right(),
         nav.bottom(),
         (size.width - sidebar.right()).max(1.0),
         content_h,
+    );
+    // Karty paneli są odsunięte od krawędzi — jak karty w Ustawieniach libLuny.
+    let pad = PANE_PAD.min((content.width() * 0.04).max(4.0));
+    let area = Rect::from_xywh(
+        content.x() + pad,
+        content.y() + pad,
+        (content.width() - 2.0 * pad).max(1.0),
+        (content.height() - 2.0 * pad).max(1.0),
     );
     let mut panes = [Rect::ZERO; 2];
     if app.split {
@@ -210,11 +244,16 @@ fn chrome(app: &App, lay: &Layout, theme: &Theme) -> Chrome {
     let menu = Rect::from_xywh(right - BTN, cy - BTN / 2.0, BTN, BTN);
     let view = Rect::from_xywh(menu.x() - BTN - 4.0, cy - BTN / 2.0, BTN, BTN);
     let search = Rect::from_xywh(view.x() - BTN - 4.0, cy - BTN / 2.0, BTN, BTN);
+    let path_h = theme
+        .metrics
+        .pathbar
+        .height
+        .min((lay.nav.height() - 4.0).max(20.0));
     let path = Rect::from_xywh(
         up.right() + PAD,
-        lay.nav.y() + 5.0,
+        lay.nav.center().y - path_h / 2.0,
         (search.x() - PAD - (up.right() + PAD)).max(40.0),
-        (lay.nav.height() - 10.0).max(20.0),
+        path_h,
     );
     Chrome {
         sidebar_toggle,
@@ -228,7 +267,7 @@ fn chrome(app: &App, lay: &Layout, theme: &Theme) -> Chrome {
     }
 }
 
-fn pane_rects(app: &App, lay: &Layout, i: usize, theme: &Theme) -> PaneRects {
+fn pane_rects(app: &App, lay: &Layout, i: usize, _theme: &Theme) -> PaneRects {
     let pane = &app.panes[i];
     let rect = lay.panes[i];
     let (path, body) = if app.split {
@@ -249,31 +288,36 @@ fn pane_rects(app: &App, lay: &Layout, i: usize, theme: &Theme) -> PaneRects {
     } else {
         (None, rect)
     };
-    let preview = if pane.preview && body.width() > 560.0 {
+    // Wewnętrzny margines karty: nagłówek kolumn i wiersze nie dotykają krawędzi,
+    // a pasek przewijania mieści się w tym marginesie (nie zasłania treści).
+    let pad_x = 12.0;
+    let pad_y = if app.split { 6.0 } else { 8.0 };
+    let inner = Rect::from_xywh(
+        body.x() + pad_x,
+        body.y() + pad_y,
+        (body.width() - 2.0 * pad_x).max(1.0),
+        (body.height() - 2.0 * pad_y).max(1.0),
+    );
+    let preview = if pane.preview && inner.width() > 560.0 {
+        let w = PREVIEW_W.min((inner.width() * 0.42).max(220.0));
         Some(Rect::from_xywh(
-            body.right() - PREVIEW_W,
-            body.y(),
-            PREVIEW_W,
-            body.height(),
+            inner.right() - w,
+            inner.y(),
+            w,
+            inner.height(),
         ))
     } else {
         None
     };
     let items = match preview {
         Some(p) => Rect::from_xywh(
-            body.x() + 6.0,
-            body.y() + 4.0,
-            (p.x() - body.x() - 12.0).max(1.0),
-            (body.height() - 8.0).max(1.0),
+            inner.x(),
+            inner.y(),
+            (p.x() - inner.x() - 10.0).max(1.0),
+            inner.height(),
         ),
-        None => Rect::from_xywh(
-            body.x() + 6.0,
-            body.y() + 4.0,
-            (body.width() - 12.0).max(1.0),
-            (body.height() - 8.0).max(1.0),
-        ),
+        None => inner,
     };
-    let _ = theme;
     PaneRects {
         path,
         items,
@@ -290,8 +334,12 @@ pub fn paint(app: &App, scene: &mut Scene, size: Size, theme: &Theme, text: &dyn
     let ch = chrome(app, &lay, theme);
     let mut ctx = PaintCtx::new(scene, theme, text);
 
-    ctx.scene
-        .fill_rect(Rect::from_size(size), theme.colors.window_bg);
+    let full = Rect::from_size(size);
+    ctx.scene.fill_rect(full, theme.colors.window_bg);
+    // Motywy z `effects.glass` (np. Aurora) dostają miękkie plamy pod półprzezroczystymi kartami.
+    if theme.glass > 0.01 {
+        paint_glass_backdrop(&mut ctx, full);
+    }
 
     paint_header(&mut ctx, app, &lay);
     paint_nav(&mut ctx, app, &ch);
@@ -328,9 +376,9 @@ pub fn paint(app: &App, scene: &mut Scene, size: Size, theme: &Theme, text: &dyn
 
 fn paint_header(ctx: &mut PaintCtx, app: &App, lay: &Layout) {
     let multi = app.pane().tabs.len() > 1;
-    // Jeden pasek: tło obejmuje też dolny wiersz, gdy są zakładki.
-    ctx.scene
-        .fill_rect(lay.header, ctx.theme.colors.headerbar_bg);
+    // Zunifikowany pasek (jak w macOS): to samo tło co ciało okna, bez własnego odcienia
+    // nagłówka i bez linii oddzielającej.
+    ctx.scene.fill_rect(lay.header, header_bg(ctx.theme));
     // Kontrolki okna rysuje widget — bez tytułu, bo w jednym wierszu jest pasek ścieżki.
     HeaderBar::new()
         .controls(ControlsSide::Right)
@@ -339,20 +387,10 @@ fn paint_header(ctx: &mut PaintCtx, app: &App, lay: &Layout) {
         // Oba wiersze mają wyglądać jak jeden pasek: zamalowuj linię pod górnym.
         ctx.scene.fill_rect(
             Rect::from_xywh(lay.top.x(), lay.top.bottom() - 1.0, lay.top.width(), 1.0),
-            ctx.theme.colors.headerbar_bg,
+            header_bg(ctx.theme),
         );
         paint_tabs(ctx, app, lay);
     }
-    // Jedna linia pod całym paskiem (nie dwie).
-    ctx.scene.fill_rect(
-        Rect::from_xywh(
-            lay.header.x(),
-            lay.header.bottom() - 1.0,
-            lay.header.width(),
-            1.0,
-        ),
-        ctx.theme.colors.border,
-    );
 }
 
 fn paint_tabs(ctx: &mut PaintCtx, app: &App, lay: &Layout) {
@@ -369,18 +407,16 @@ fn paint_tabs(ctx: &mut PaintCtx, app: &App, lay: &Layout) {
 
 fn paint_nav(ctx: &mut PaintCtx, app: &App, ch: &Chrome) {
     let pane = app.pane();
+    let theme = *ctx.theme;
 
-    // Przełącznik paska bocznego (jak w aplikacjach libLuny).
-    let sidebar_bg = if is_hovered(app, ch.sidebar_toggle) {
-        ctx.theme.colors.shade.scale_alpha(1.6)
-    } else {
-        ctx.theme.colors.shade
-    };
-    ctx.scene
-        .fill_rounded_rect(ch.sidebar_toggle, ctx.theme.radius.small, sidebar_bg);
+    // Przełącznik paska bocznego — płaski jak pozostałe IconButtony (tło tylko przy hover).
+    if is_hovered(app, ch.sidebar_toggle) {
+        ctx.scene
+            .fill_rounded_rect(ch.sidebar_toggle, theme.radius.small, hover_fill(&theme));
+    }
     icon::sidebar_icon(
         ctx,
-        ctx.theme.colors.text,
+        theme.colors.text,
         ch.sidebar_toggle,
         app.sidebar_visible,
     );
@@ -409,10 +445,35 @@ fn paint_nav(ctx: &mut PaintCtx, app: &App, ch: &Chrome) {
     );
 
     if let Some(edit) = &pane.edit {
+        ctx.scene.fill_rounded_rect(
+            ch.path,
+            theme.radius.medium,
+            theme.colors.shade.scale_alpha(0.35),
+        );
+        ctx.scene.stroke_rounded_rect(
+            ch.path,
+            theme.radius.medium,
+            1.0,
+            theme.colors.accent.scale_alpha(0.6),
+        );
         edit.entry.paint(ctx, ch.path);
     } else if pane.search_active {
         pane.search.paint(ctx, ch.path);
     } else {
+        // Pole ścieżki w stylu paska narzędzi nowej libLuny.
+        let path_bg = if is_hovered(app, ch.path) {
+            hover_fill(&theme)
+        } else {
+            theme.colors.shade.scale_alpha(0.45)
+        };
+        ctx.scene
+            .fill_rounded_rect(ch.path, theme.radius.medium, path_bg);
+        ctx.scene.stroke_rounded_rect(
+            ch.path,
+            theme.radius.medium,
+            1.0,
+            theme.colors.border.scale_alpha(0.55),
+        );
         let mut bar = PathBar::new(path_components(&pane.dir.path));
         bar.set_hovered(app.path_hover);
         bar.paint(ctx, ch.path);
@@ -452,8 +513,15 @@ fn paint_sidebar(ctx: &mut PaintCtx, app: &App, lay: &Layout) {
     if lay.sidebar.width() <= 0.0 {
         return;
     }
-    ctx.scene
-        .fill_rect(lay.sidebar, ctx.theme.colors.sidebar_bg);
+    let theme = *ctx.theme;
+    let glass = theme.glass > 0.01;
+    // Lekko przytłumione tło („vibrancy”) zamiast ostrego podziału — jak w Ustawieniach.
+    let fill = if glass {
+        theme.colors.sidebar_bg
+    } else {
+        theme.colors.sidebar_bg.lerp(theme.colors.window_bg, 0.28)
+    };
+    ctx.scene.fill_rect(lay.sidebar, fill);
     ctx.scene.fill_rect(
         Rect::from_xywh(
             lay.sidebar.right() - 1.0,
@@ -461,51 +529,95 @@ fn paint_sidebar(ctx: &mut PaintCtx, app: &App, lay: &Layout) {
             1.0,
             lay.sidebar.height(),
         ),
-        ctx.theme.colors.border,
+        theme.colors.border.scale_alpha(0.8),
     );
+    if glass {
+        let sheen = Rect::from_xywh(
+            lay.sidebar.right() - 2.0,
+            lay.sidebar.y(),
+            1.0,
+            lay.sidebar.height(),
+        );
+        ctx.scene.fill_rect(
+            sheen,
+            libluna_core::Color::WHITE.with_alpha(0.05 * theme.glass),
+        );
+    }
     app.sidebar
         .paint(ctx, lay.sidebar.deflate(Insets::splat(6.0)));
 }
 
 fn paint_panes(ctx: &mut PaintCtx, app: &App, lay: &Layout) {
     let count = if app.split { 2 } else { 1 };
+    let theme = *ctx.theme;
     for i in 0..count {
         let pane = &app.panes[i];
         let rect = lay.panes[i];
-        let pr = pane_rects(app, lay, i, ctx.theme);
+        let pr = pane_rects(app, lay, i, &theme);
 
+        // Karta panelu w nowym standardzie libLuny (frosted glass gdy motyw go włącza).
+        paint_frosted_panel(ctx, rect, theme.radius.large);
         if app.split {
             let active = i == app.active;
-            ctx.scene.stroke_rounded_rect(
-                rect,
-                6.0,
-                if active { 1.5 } else { 1.0 },
-                if active {
-                    ctx.theme.colors.accent
-                } else {
-                    ctx.theme.colors.border
-                },
-            );
+            if active {
+                ctx.scene.stroke_rounded_rect(
+                    rect,
+                    theme.radius.large,
+                    1.5,
+                    theme.colors.accent.scale_alpha(0.75),
+                );
+            }
             if let Some(path) = pr.path {
-                ctx.scene.fill_rect(path, ctx.theme.colors.headerbar_bg);
+                let icon_rect = Rect::from_xywh(path.x() + 14.0, path.center().y - 8.0, 16.0, 16.0);
+                icon::paint_icon(
+                    ctx,
+                    IconName::Folder,
+                    icon_rect,
+                    if active {
+                        theme.colors.accent
+                    } else {
+                        theme.colors.dim_text
+                    },
+                );
                 let title = path_text(&pane.dir.path);
+                let max_w = (path.width() - 14.0 - 28.0 - 12.0).max(20.0);
+                let title = libluna_widgets::display::ellipsize(
+                    &title,
+                    max_w,
+                    theme.typography.caption.size,
+                    ctx.text,
+                );
                 ctx.label_left(
-                    path.x() + 10.0,
+                    path.x() + 38.0,
                     path.center().y,
                     &title,
-                    ctx.theme.typography.caption.size,
+                    theme.typography.caption.size,
                     weight::MEDIUM,
-                    ctx.theme.colors.dim_text,
+                    if active {
+                        theme.colors.text
+                    } else {
+                        theme.colors.dim_text
+                    },
+                );
+                ctx.scene.fill_rect(
+                    Rect::from_xywh(
+                        path.x() + 10.0,
+                        path.bottom() - 1.0,
+                        (path.width() - 20.0).max(0.0),
+                        1.0,
+                    ),
+                    theme.colors.border.scale_alpha(0.55),
                 );
             }
         }
 
         // Pasek przewijania i zawartość (lista ma własne kolumny).
         let rows = file_rows(pane, pr.items);
-        let mut sv = pane.scroll.clone();
-        sv.set_content_height(pane.view.content_height(rows, ctx.theme));
+        let bar = pane_scrollbar_viewport(rows, &pr, rect, &theme);
+        let mut sv = pane.scroll;
+        sv.set_content_height(pane.view.content_height(rows, &theme));
         sv.set_offset(pane.view.scroll(), rows);
-        sv.paint_scrollbar(ctx, rows);
+        sv.paint_scrollbar(ctx, bar);
 
         if pane.view.mode() == ViewMode::List {
             let i18n = app.i18n().borrow();
@@ -516,7 +628,7 @@ fn paint_panes(ctx: &mut PaintCtx, app: &App, lay: &Layout) {
                 pane.view.selected_indices(),
                 pane.view.hovered(),
                 pane.view.scroll(),
-                ctx.theme,
+                &theme,
                 &i18n,
             );
         } else {
@@ -524,25 +636,60 @@ fn paint_panes(ctx: &mut PaintCtx, app: &App, lay: &Layout) {
         }
 
         if pane.view.is_empty() {
-            let msg = if !pane.dir.filter().is_empty() {
-                app.tr("No matching files")
-            } else {
-                app.tr("Folder is empty")
-            };
-            ctx.label_center(
-                rows.center().x,
-                rows.center().y,
-                &msg,
-                ctx.theme.typography.body.size,
-                weight::NORMAL,
-                ctx.theme.colors.dim_text,
-            );
+            paint_empty_state(ctx, app, pane, rows, &theme);
         }
 
         if let Some(prect) = pr.preview {
             paint_preview(ctx, app, pane, prect);
         }
     }
+}
+
+fn paint_empty_state(ctx: &mut PaintCtx, app: &App, pane: &Pane, area: Rect, theme: &Theme) {
+    let searching = !pane.dir.filter().is_empty();
+    let (icon_name, title, subtitle) = if searching {
+        (
+            IconName::Search,
+            app.tr("No matching files"),
+            app.tr("Try another phrase or clear the search"),
+        )
+    } else {
+        (
+            IconName::Folder,
+            app.tr("Folder is empty"),
+            app.tr("Drop files here to copy them"),
+        )
+    };
+    let cx = area.center().x;
+    let cy = area.center().y - 10.0;
+    paint_soft_glow(ctx, Point::new(cx, cy), 54.0, theme.colors.accent, 0.10);
+    let tile = Rect::from_xywh(cx - 26.0, cy - 26.0, 52.0, 52.0);
+    ctx.scene
+        .fill_rounded_rect(tile, 26.0, theme.colors.accent.scale_alpha(0.14));
+    ctx.scene
+        .stroke_rounded_rect(tile, 26.0, 1.0, theme.colors.accent.scale_alpha(0.25));
+    icon::paint_icon(
+        ctx,
+        icon_name,
+        tile.deflate(Insets::splat(14.0)),
+        theme.colors.accent,
+    );
+    ctx.label_center(
+        cx,
+        cy + 44.0,
+        &title,
+        theme.typography.body.size,
+        weight::MEDIUM,
+        theme.colors.text,
+    );
+    ctx.label_center(
+        cx,
+        cy + 66.0,
+        &subtitle,
+        theme.typography.caption.size,
+        weight::NORMAL,
+        theme.colors.dim_text,
+    );
 }
 
 /// Podświetlenie celu i „duch” przeciąganych plików.
@@ -696,9 +843,7 @@ fn paint_hover_tip(ctx: &mut PaintCtx, app: &App, size: Size) {
         w,
         h,
     );
-    ctx.scene.fill_rounded_rect(rect, 8.0, theme.colors.card_bg);
-    ctx.scene
-        .stroke_rounded_rect(rect, 8.0, 1.0, theme.colors.border);
+    paint_frosted_panel(ctx, rect, theme.radius.medium);
     for (i, (text, size, weight, color)) in lines.iter().enumerate() {
         ctx.label_left(
             rect.x() + pad,
@@ -712,43 +857,90 @@ fn paint_hover_tip(ctx: &mut PaintCtx, app: &App, size: Size) {
 }
 
 fn paint_preview(ctx: &mut PaintCtx, app: &App, pane: &Pane, rect: Rect) {
-    ctx.scene
-        .fill_rounded_rect(rect, 8.0, ctx.theme.colors.card_bg);
-    ctx.scene
-        .stroke_rounded_rect(rect, 8.0, 1.0, ctx.theme.colors.border);
-    let inner = rect.deflate(Insets::splat(10.0));
+    if rect.width() < 2.0 || rect.height() < 2.0 {
+        return;
+    }
+    let theme = *ctx.theme;
+    // Wewnętrzna „studnia” podglądu zamiast drugiej karty na karcie.
+    ctx.scene.fill_rounded_rect(
+        rect,
+        theme.radius.medium,
+        theme.colors.view_bg.scale_alpha(0.65),
+    );
+    ctx.scene.stroke_rounded_rect(
+        rect,
+        theme.radius.medium,
+        1.0,
+        theme.colors.border.scale_alpha(0.7),
+    );
+    let inner = rect.deflate(Insets::splat(14.0));
     let Some(entry) = pane.primary() else {
         let msg = app.tr("No preview");
         ctx.label_center(
             inner.center().x,
             inner.center().y,
             &msg,
-            ctx.theme.typography.body.size,
+            theme.typography.body.size,
             weight::NORMAL,
-            ctx.theme.colors.dim_text,
+            theme.colors.dim_text,
         );
         return;
     };
-    let body = ctx.theme.typography.body.size;
-    let caption = ctx.theme.typography.caption.size;
+    let body = theme.typography.body.size;
+    let caption = theme.typography.caption.size;
+    let icon_side = 36.0;
+    let icon_rect = Rect::from_xywh(inner.x(), inner.y(), icon_side, icon_side);
+    ctx.scene.fill_rounded_rect(
+        icon_rect,
+        theme.radius.small,
+        theme.colors.accent.scale_alpha(0.14),
+    );
+    list::draw_kind(
+        ctx,
+        entry.kind,
+        icon_rect.deflate(Insets::splat(7.0)),
+        theme.colors.accent,
+        theme.colors.dim_text,
+    );
+    let name_x = icon_rect.right() + 10.0;
+    let name_w = (inner.right() - name_x).max(10.0);
+    let name = libluna_widgets::display::ellipsize(&entry.name, name_w, body, ctx.text);
     ctx.label_left(
-        inner.x(),
-        inner.y() + 8.0,
-        &entry.name,
+        name_x,
+        inner.y() + 11.0,
+        &name,
         body,
         weight::BOLD,
-        ctx.theme.colors.text,
+        theme.colors.text,
+    );
+    let kind = if entry.is_dir {
+        app.tr("Folder")
+    } else {
+        entry.kind.label_in(&app.i18n().borrow())
+    };
+    ctx.label_left(
+        name_x,
+        inner.y() + 28.0,
+        &kind,
+        caption,
+        weight::NORMAL,
+        theme.colors.dim_text,
+    );
+    let divider_y = inner.y() + 46.0;
+    ctx.scene.fill_rect(
+        Rect::from_xywh(inner.x(), divider_y, inner.width(), 1.0),
+        theme.colors.border.scale_alpha(0.55),
     );
     let below = Rect::from_xywh(
         inner.x(),
-        inner.y() + 22.0,
+        divider_y + 10.0,
         inner.width(),
-        (inner.height() - 22.0).max(1.0),
+        (inner.bottom() - divider_y - 10.0).max(1.0),
     );
     match pane.preview_cache.as_ref().map(|(_, p)| p) {
         Some(crate::app::Preview::Text(text)) => {
             ctx.scene.push_clip(below);
-            let line_h = body * 1.25;
+            let line_h = body * 1.3;
             let max_lines = (below.height() / line_h).floor().max(1.0) as usize;
             for (i, line) in text.lines().take(max_lines).enumerate() {
                 ctx.label_left(
@@ -757,7 +949,7 @@ fn paint_preview(ctx: &mut PaintCtx, app: &App, pane: &Pane, rect: Rect) {
                     line,
                     body,
                     weight::NORMAL,
-                    ctx.theme.colors.text,
+                    theme.colors.text,
                 );
             }
             ctx.scene.pop_clip();
@@ -777,7 +969,7 @@ fn paint_preview(ctx: &mut PaintCtx, app: &App, pane: &Pane, rect: Rect) {
             ctx.scene.image(target, std::sync::Arc::clone(img));
         }
         _ => {
-            let mut y = below.y() + 8.0;
+            let mut y = below.y() + 6.0;
             let i18n = app.i18n().borrow();
             let pairs = [
                 (app.tr("Type"), entry.kind.label_in(&i18n)),
@@ -786,29 +978,59 @@ fn paint_preview(ctx: &mut PaintCtx, app: &App, pane: &Pane, rect: Rect) {
                 (app.tr("Path"), entry.path.display().to_string()),
             ];
             drop(i18n);
+            let key_w = (caption * 4.6).max(58.0);
             for (label, value) in pairs {
                 ctx.label_left(
                     below.x(),
                     y,
-                    &format!("{label}: {value}"),
+                    &label,
+                    caption,
+                    weight::MEDIUM,
+                    theme.colors.dim_text,
+                );
+                let value_x = below.x() + key_w;
+                let value_w = (below.right() - value_x).max(10.0);
+                let value = libluna_widgets::display::ellipsize(&value, value_w, caption, ctx.text);
+                ctx.label_left(
+                    value_x,
+                    y,
+                    &value,
                     caption,
                     weight::NORMAL,
-                    ctx.theme.colors.dim_text,
+                    theme.colors.text,
                 );
-                y += caption * 1.8;
+                y += caption * 2.0;
             }
         }
     }
 }
 
 fn paint_status(ctx: &mut PaintCtx, app: &App, lay: &Layout) {
-    let colors = ctx.theme.colors;
-    ctx.scene.fill_rect(lay.status, colors.headerbar_bg);
+    if lay.status.height() <= 0.0 || !app.status_bar_visible() {
+        return;
+    }
+    let theme = *ctx.theme;
+    let colors = theme.colors;
+    // Stopka wtapia się w tło okna — tylko cienka linia oddzielająca i akcent operacji.
+    if theme.glass > 0.01 {
+        ctx.scene
+            .fill_rect(lay.status, colors.window_bg.scale_alpha(0.45));
+    }
+    ctx.scene.fill_rect(
+        Rect::from_xywh(lay.status.x(), lay.status.y(), lay.status.width(), 1.0),
+        colors.border.scale_alpha(0.35),
+    );
+    let content_left = if lay.sidebar.width() > 0.0 {
+        lay.sidebar.right() + PANE_PAD
+    } else {
+        PAD + PANE_PAD
+    };
+    let content_right = lay.status.right() - PAD - PANE_PAD;
     ctx.label_left(
-        lay.status.x() + PAD,
-        lay.status.center().y,
+        content_left,
+        lay.status.center().y + 1.0,
         &app.status,
-        ctx.theme.typography.caption.size,
+        theme.typography.caption.size,
         weight::NORMAL,
         colors.dim_text,
     );
@@ -819,13 +1041,19 @@ fn paint_status(ctx: &mut PaintCtx, app: &App, lay: &Layout) {
             0.0
         };
         if total > 0 {
-            let bar = Rect::from_xywh(
-                lay.status.x(),
-                lay.status.y() - 3.0,
-                lay.status.width() * ratio,
-                3.0,
-            );
-            ctx.scene.fill_rect(bar, colors.accent);
+            let track_w = (content_right - content_left).max(0.0);
+            let track = Rect::from_xywh(content_left, lay.status.y() + 4.0, track_w, 3.0);
+            ctx.scene
+                .fill_rounded_rect(track, 1.5, colors.shade.scale_alpha(0.8));
+            if ratio > 0.0 {
+                let bar = Rect::from_xywh(
+                    track.x(),
+                    track.y(),
+                    (track.width() * ratio).max(3.0).min(track.width()),
+                    track.height(),
+                );
+                ctx.scene.fill_rounded_rect(bar, 1.5, colors.accent);
+            }
         }
         let speed = if app.op_speed > 1.0 {
             format!("{}/s", human_size(app.op_speed as u64))
@@ -862,11 +1090,15 @@ fn paint_status(ctx: &mut PaintCtx, app: &App, lay: &Layout) {
             label.push_str(&app.op_current);
         }
         let cancel = op_cancel_rect(lay);
+        if is_hovered(app, cancel) {
+            ctx.scene
+                .fill_rounded_rect(cancel, theme.radius.small, hover_fill(&theme));
+        }
         ctx.label_right(
             cancel.x() - PAD,
-            lay.status.center().y,
+            lay.status.center().y + 1.0,
             &label,
-            ctx.theme.typography.caption.size,
+            theme.typography.caption.size,
             weight::NORMAL,
             colors.accent,
         );
@@ -887,20 +1119,9 @@ fn icon_button(
     active: bool,
     hover: bool,
 ) {
-    if enabled && !active && hover {
-        ctx.scene
-            .fill_rounded_rect(rect, 6.0, ctx.theme.colors.shade);
-    }
-    if active && enabled {
-        ctx.scene
-            .fill_rounded_rect(rect, 6.0, ctx.theme.colors.shade);
-    }
-    let color = if enabled {
-        ctx.theme.colors.text
-    } else {
-        ctx.theme.colors.dim_text.scale_alpha(0.5)
-    };
-    icon::paint_icon(ctx, name, rect.deflate(Insets::splat(6.0)), color);
+    let mut button = IconButton::new(name).enabled(enabled).active(active);
+    button.set_hovered(hover);
+    button.paint(ctx, rect);
 }
 
 /// Czy kursor jest nad prostokątem (dla podświetlenia przycisków).
@@ -912,7 +1133,7 @@ fn is_hovered(app: &App, rect: Rect) -> bool {
 fn icon_up(ctx: &mut PaintCtx, rect: Rect, enabled: bool, hover: bool) {
     if enabled && hover {
         ctx.scene
-            .fill_rounded_rect(rect, 6.0, ctx.theme.colors.shade);
+            .fill_rounded_rect(rect, ctx.theme.radius.small, hover_fill(ctx.theme));
     }
     let color = if enabled {
         ctx.theme.colors.text
@@ -925,7 +1146,7 @@ fn icon_up(ctx: &mut PaintCtx, rect: Rect, enabled: bool, hover: bool) {
 /// Przycisk anulowania operacji w belce statusu.
 fn op_cancel_rect(lay: &Layout) -> Rect {
     Rect::from_xywh(
-        lay.status.right() - PAD - 18.0,
+        lay.status.right() - PAD - PANE_PAD - 18.0,
         lay.status.center().y - 9.0,
         18.0,
         18.0,
@@ -1014,11 +1235,12 @@ fn segment_path(path: &Path, index: usize) -> PathBuf {
 // ---------------------------------------------------------------------------
 
 struct SettingsLayout {
-    rows: [Rect; 4],
+    rows: [Rect; 5],
     theme_seg: Rect,
     view_seg: Rect,
     lang_seg: Rect,
     hidden_switch: Rect,
+    status_switch: Rect,
     done: Rect,
 }
 
@@ -1037,7 +1259,7 @@ fn settings_layout_with_i18n(size: Size, theme: &Theme, i18n: &LunaI18n) -> Sett
     let pad = theme.spacing.lg;
     let inner = rects.content.deflate(Insets::new(pad, pad, pad, pad));
     let row_h = 46.0;
-    let rows: [Rect; 4] = std::array::from_fn(|i| {
+    let rows: [Rect; 5] = std::array::from_fn(|i| {
         Rect::from_xywh(
             inner.x(),
             inner.y() + i as f64 * row_h,
@@ -1056,6 +1278,7 @@ fn settings_layout_with_i18n(size: Size, theme: &Theme, i18n: &LunaI18n) -> Sett
     };
     let (sw, sh) = Switch::new(false).size(theme);
     let hidden_switch = Rect::from_xywh(inner.right() - sw, rows[3].center().y - sh / 2.0, sw, sh);
+    let status_switch = Rect::from_xywh(inner.right() - sw, rows[4].center().y - sh / 2.0, sw, sh);
     let bh = theme.metrics.button.height;
     let done = Rect::from_xywh(inner.right() - 120.0, inner.bottom() - bh, 120.0, bh);
     SettingsLayout {
@@ -1064,6 +1287,7 @@ fn settings_layout_with_i18n(size: Size, theme: &Theme, i18n: &LunaI18n) -> Sett
         view_seg: seg(1),
         lang_seg: seg(2),
         hidden_switch,
+        status_switch,
         done,
     }
 }
@@ -1085,6 +1309,7 @@ fn paint_settings(ctx: &mut PaintCtx, app: &App, size: Size) {
         i18n.tr("View").to_owned(),
         i18n.tr("Language").to_owned(),
         i18n.tr("Show hidden files").to_owned(),
+        i18n.tr("Show status bar").to_owned(),
     ];
     for (i, label) in labels.iter().enumerate() {
         ctx.label_left(
@@ -1143,6 +1368,9 @@ fn paint_settings(ctx: &mut PaintCtx, app: &App, size: Size) {
     let mut hidden = Switch::new(app.pane().dir.show_hidden());
     hidden.set_hovered(is_hovered(app, lay.hidden_switch));
     hidden.paint(ctx, lay.hidden_switch);
+    let mut status = Switch::new(app.prefs.show_status_bar);
+    status.set_hovered(is_hovered(app, lay.status_switch));
+    status.paint(ctx, lay.status_switch);
     let mut done = Button::new(i18n.tr("Done").to_owned());
     done.set_hovered(is_hovered(app, lay.done));
     done.paint(ctx, lay.done);
@@ -1665,6 +1893,11 @@ fn on_settings_press(app: &mut App, p: Point, size: Size, theme: &Theme) {
     if lay.hidden_switch.contains(p) {
         let on = app.pane().dir.show_hidden();
         app.set_show_hidden(!on);
+        return;
+    }
+    if lay.status_switch.contains(p) {
+        let on = app.prefs.show_status_bar;
+        app.set_show_status_bar(!on);
     }
 }
 
@@ -1839,9 +2072,10 @@ pub fn handle_events(
                     }
                     let pr = pane_rects(app, &lay, index, theme);
                     let rows = file_rows(&app.panes[index], pr.items);
+                    let bar = pane_scrollbar_viewport(rows, &pr, lay.panes[index], theme);
                     let content = app.panes[index].view.content_height(rows, theme);
                     let pane = &mut app.panes[index];
-                    pane.scroll.configure(rows, content);
+                    pane.scroll.configure(bar, content);
                     pane.scroll.drag(p, theme);
                     let offset = pane.scroll.offset();
                     pane.view.set_scroll(offset);
@@ -1850,6 +2084,14 @@ pub fn handle_events(
                 }
                 if scrolled {
                     continue;
+                }
+                let pane_count = if app.split { 2 } else { 1 };
+                for i in 0..pane_count {
+                    let pr = pane_rects(app, &lay, i, theme);
+                    let rows = file_rows(&app.panes[i], pr.items);
+                    let bar = pane_scrollbar_viewport(rows, &pr, lay.panes[i], theme);
+                    let hov = scrollbar_hover_at(bar, p, theme);
+                    app.panes[i].scroll.set_hovered(hov);
                 }
                 // Przeciąganie plików ma pierwszeństwo nad podświetleniami.
                 if let Some(drag) = &mut app.drag {
@@ -2008,6 +2250,7 @@ pub fn handle_events(
                 app.sidebar.set_hovered(None);
                 for pane in &mut app.panes {
                     pane.view.set_hovered(None);
+                    pane.scroll.set_hovered(false);
                 }
             }
             Event::Scroll(se) => {
@@ -2016,7 +2259,8 @@ pub fn handle_events(
                 for i in 0..count {
                     let pr = pane_rects(app, &lay, i, theme);
                     let rows = file_rows(&app.panes[i], pr.items);
-                    if !rows.contains(se.position) {
+                    let bar = pane_scrollbar_viewport(rows, &pr, lay.panes[i], theme);
+                    if !rows.contains(se.position) && !bar.contains(se.position) {
                         continue;
                     }
                     app.active = i;
@@ -2214,9 +2458,10 @@ fn on_left_press(
         let rows = file_rows(&app.panes[i], pr.items);
         // Pasek przewijania ma pierwszeństwo przed klikaniem w zawartość.
         {
+            let bar = pane_scrollbar_viewport(rows, &pr, lay.panes[i], theme);
             let content = app.panes[i].view.content_height(rows, theme);
             let pane = &mut app.panes[i];
-            pane.scroll.configure(rows, content);
+            pane.scroll.configure(bar, content);
             if pane.scroll.press(p, theme) == ScrollDrag::Captured {
                 return;
             }
@@ -3613,6 +3858,114 @@ mod tests {
     }
 
     #[test]
+    fn pane_content_stays_inside_cards_and_above_status() {
+        let mut app = app();
+        let theme = Theme::light();
+        let text = TextEngine::system();
+        let size = Size::new(1120.0, 720.0);
+        for split in [false, true] {
+            app.split = split;
+            let lay = layout(&app, size, &theme, &text);
+            let count = if split { 2 } else { 1 };
+            for i in 0..count {
+                let card = lay.panes[i];
+                let pr = pane_rects(&app, &lay, i, &theme);
+                assert!(
+                    pr.items.x() > card.x() && pr.items.right() < card.right(),
+                    "lista musi mieć margines w karcie"
+                );
+                assert!(
+                    pr.items.y() > card.y() && pr.items.bottom() < card.bottom(),
+                    "treść nie może dotykać krawędzi karty"
+                );
+                assert!(card.bottom() < lay.status.y(), "karta nad paskiem statusu");
+            }
+            if split {
+                assert!(lay.panes[0].right() < lay.panes[1].x());
+            }
+        }
+    }
+
+    #[test]
+    fn scrollbar_hugs_pane_edge_without_covering_rows() {
+        let mut app = app();
+        let theme = Theme::light();
+        let text = TextEngine::system();
+        let size = Size::new(1120.0, 720.0);
+        let lay = layout(&app, size, &theme, &text);
+        let pr = pane_rects(&app, &lay, 0, &theme);
+        let rows = file_rows(&app.panes[0], pr.items);
+        let bar = pane_scrollbar_viewport(rows, &pr, lay.panes[0], &theme);
+        let mut sv = libluna_widgets::ScrollView::new();
+        sv.set_content_height(rows.height() + 500.0);
+        sv.set_offset(0.0, bar);
+        let thumb = sv.thumb_rect(bar, &theme).expect("kciuk paska");
+        assert!(
+            thumb.x() >= rows.right(),
+            "pasek wszedłby w treść: {:?} vs {}",
+            thumb,
+            rows.right()
+        );
+        assert!(thumb.right() <= lay.panes[0].right() - 2.0);
+        assert!(thumb.right() >= lay.panes[0].right() - 8.0);
+
+        // Z otwartym podglądem pasek trzyma się krawędzi kolumny listy.
+        app.panes[0].preview = true;
+        let pr = pane_rects(&app, &lay, 0, &theme);
+        let preview = pr.preview.expect("podgląd");
+        let rows = file_rows(&app.panes[0], pr.items);
+        let bar = pane_scrollbar_viewport(rows, &pr, lay.panes[0], &theme);
+        let mut sv = libluna_widgets::ScrollView::new();
+        sv.set_content_height(rows.height() + 500.0);
+        sv.set_offset(0.0, bar);
+        let thumb = sv.thumb_rect(bar, &theme).expect("kciuk paska");
+        assert!(thumb.x() >= rows.right());
+        assert!(thumb.right() <= preview.x() - 2.0);
+    }
+
+    #[test]
+    fn status_bar_is_contextual_by_default() {
+        let mut app = app();
+        let theme = Theme::light();
+        let text = TextEngine::system();
+        let size = Size::new(1120.0, 720.0);
+        assert!(!app.prefs.show_status_bar);
+        assert!(!app.status_bar_visible());
+        assert_eq!(layout(&app, size, &theme, &text).status.height(), 0.0);
+
+        // Zaznaczenie pokazuje pasek kontekstowo.
+        app.panes[0].view.set_selected(Some(0));
+        assert!(app.status_bar_visible());
+        let lay = layout(&app, size, &theme, &text);
+        assert!(lay.status.height() > 0.0);
+        assert!(lay.panes[0].bottom() < lay.status.y());
+
+        // Operacja w tle też.
+        app.panes[0].view.set_selected(None);
+        assert!(!app.status_bar_visible());
+        app.op_progress = Some((1, 10));
+        assert!(app.status_bar_visible());
+
+        // Tryb stały włącza się z Ustawień.
+        app.op_progress = None;
+        app.prefs.show_status_bar = true;
+        assert!(app.status_bar_visible());
+        assert!(layout(&app, size, &theme, &text).status.height() > 0.0);
+    }
+
+    #[test]
+    fn glass_theme_renders_without_panicking() {
+        let app = app();
+        let mut theme = Theme::dark();
+        theme.glass = 0.7;
+        let text = TextEngine::system();
+        let size = Size::new(1120.0, 720.0);
+        let mut scene = Scene::new();
+        paint(&app, &mut scene, size, &theme, &text);
+        assert!(!scene.is_empty());
+    }
+
+    #[test]
     fn window_controls_track_hover() {
         let mut app = app();
         let theme = Theme::light();
@@ -3697,6 +4050,7 @@ mod tests {
         assert!(panel.contains(lay.view_seg.center()));
         assert!(panel.contains(lay.lang_seg.center()));
         assert!(panel.contains(lay.hidden_switch.center()));
+        assert!(panel.contains(lay.status_switch.center()));
         assert!(panel.contains(lay.done.center()));
         // Kontrolki nie nachodzą na przycisk zamknięcia w nagłówku.
         let close = dialog.rects(size, &theme).close;
@@ -4084,9 +4438,10 @@ mod tests {
         let lay = layout(&app, size, &theme, &text);
         let pr = pane_rects(&app, &lay, 0, &theme);
         let rows = file_rows(&app.panes[0], pr.items);
+        let bar = pane_scrollbar_viewport(rows, &pr, lay.panes[0], &theme);
         let mut scroll = app.panes[0].scroll;
         scroll.set_content_height(app.panes[0].view.content_height(rows, &theme));
-        let thumb = scroll.thumb_rect(rows, &theme).expect("pasek przewijania");
+        let thumb = scroll.thumb_rect(bar, &theme).expect("pasek przewijania");
         assert_eq!(app.panes[0].view.scroll(), 0.0);
 
         let press = Event::PointerButton(libluna_core::PointerEvent {

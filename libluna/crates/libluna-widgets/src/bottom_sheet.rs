@@ -230,7 +230,11 @@ impl BottomSheet {
             settled.height(),
         );
         // Panel: zaokrąglone górne narożniki, dolne „przycięte” do krawędzi.
-        ctx.scene.fill_rounded_rect(sheet, m.radius, colors.card_bg);
+        let sheet_bg = crate::glass::frosted_bg(&theme, colors.card_bg);
+        if crate::glass::enabled(&theme) {
+            crate::glass::paint_panel_shadow(ctx, sheet, m.radius);
+        }
+        ctx.scene.fill_rounded_rect(sheet, m.radius, sheet_bg);
         ctx.scene.fill_rect(
             Rect::from_xywh(
                 sheet.x(),
@@ -238,7 +242,7 @@ impl BottomSheet {
                 sheet.width(),
                 (sheet.height() - m.radius).max(0.0),
             ),
-            colors.card_bg,
+            sheet_bg,
         );
         ctx.scene.fill_rect(
             Rect::from_xywh(sheet.x(), sheet.y(), sheet.width(), 1.0),

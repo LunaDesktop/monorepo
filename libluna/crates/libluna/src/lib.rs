@@ -43,5 +43,9 @@ pub mod prelude {
     };
     pub use crate::platform::{run, AppConfig, Frame};
     pub use crate::render::{Scene, SoftwareRenderer, TextEngine, TextLayout, TextRun};
-    pub use crate::widgets::{NavEntry, NavList, PaintCtx, ViewSwitcher};
+    pub use crate::widgets::{
+        edge_scrollbar_viewport, paint_overlay_scrollbar, scrollbar_hover_at, AppearancePreview,
+        AppearanceTile, ColorSwatches, IconTile, IconTileStyle, NavEntry, NavList, PageHeader,
+        PaintCtx, Toolbar, ToolbarAction, ToolbarLayout, ToolbarState, ViewSwitcher,
+    };
 }

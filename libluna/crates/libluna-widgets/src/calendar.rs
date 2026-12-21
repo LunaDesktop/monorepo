@@ -20,6 +20,8 @@ pub struct Calendar {
     year: i32,
     month: u32,
     selected: u32,
+    /// Optional “today” marker (only shown in the matching month).
+    today: Option<u32>,
 }
 
 impl Calendar {
@@ -29,6 +31,7 @@ impl Calendar {
             year,
             month: month.clamp(1, 12),
             selected: 1,
+            today: None,
         }
     }
 
@@ -47,6 +50,15 @@ impl Calendar {
     /// Selects a day (clamped to the month range).
     pub fn set_selected(&mut self, day: u32) {
         self.selected = day.clamp(1, self.days_in_month());
+    }
+
+    /// Sets the “today” day highlighted with a subtle ring, or `None` to hide it.
+    pub fn set_today(&mut self, day: Option<u32>) {
+        self.today = day.map(|d| d.clamp(1, self.days_in_month()));
+    }
+
+    pub fn today(&self) -> Option<u32> {
+        self.today
     }
 
     /// Number of days in the current month.
@@ -166,6 +178,13 @@ impl Calendar {
                     r,
                     theme.colors.accent,
                 );
+            } else if self.today == Some(day) {
+                ctx.scene.stroke_rounded_rect(
+                    Rect::from_xywh(c.x - r, c.y - r, r * 2.0, r * 2.0),
+                    r,
+                    1.5,
+                    theme.colors.accent.scale_alpha(0.8),
+                );
             }
             let fg = if selected {
                 theme.colors.accent_fg
@@ -219,6 +238,16 @@ mod tests {
         assert_eq!(days_in_month(2023, 2), 28);
         assert_eq!(days_in_month(2024, 4), 30);
         assert_eq!(days_in_month(2024, 1), 31);
+    }
+
+    #[test]
+    fn today_marker_clamps_and_clears() {
+        let mut cal = Calendar::new(2026, 2);
+        assert_eq!(cal.today(), None);
+        cal.set_today(Some(40));
+        assert_eq!(cal.today(), Some(28));
+        cal.set_today(None);
+        assert_eq!(cal.today(), None);
     }
 
     #[test]

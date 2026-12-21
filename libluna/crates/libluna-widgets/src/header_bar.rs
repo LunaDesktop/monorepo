@@ -180,21 +180,25 @@ impl HeaderBar {
         let theme = *ctx.theme;
         let colors = theme.colors;
         let layout = self.controls_layout(rect, &theme);
-        let (bg, fg_default) = self.tint.unwrap_or((colors.headerbar_bg, colors.text));
+        // Unified title bar (macOS-like): the bar shares the window body colour instead of
+        // a separate header shade. With glassmorphism it stays transparent so the same
+        // aurora backdrop as the body shows through.
+        let (bg, fg_default) = self
+            .tint
+            .unwrap_or((crate::glass::header_bg(&theme), colors.text));
         let decorations = self
             .decorations
             .unwrap_or_else(|| libluna_core::effective_decorations(theme.decorations));
 
-        ctx.scene.fill_rect(rect, bg);
-        let border = if self.tint.is_some() {
-            fg_default.scale_alpha(0.18)
-        } else {
-            colors.border
-        };
-        ctx.scene.fill_rect(
-            Rect::from_xywh(rect.x(), rect.bottom() - 1.0, rect.width(), 1.0),
-            border,
-        );
+        if bg.a > 0.0 {
+            ctx.scene.fill_rect(rect, bg);
+        }
+        if self.tint.is_some() {
+            ctx.scene.fill_rect(
+                Rect::from_xywh(rect.x(), rect.bottom() - 1.0, rect.width(), 1.0),
+                fg_default.scale_alpha(0.18),
+            );
+        }
 
         for (control, hit) in [
             (WindowControl::Minimize, layout.minimize),

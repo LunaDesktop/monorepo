@@ -46,18 +46,22 @@ luna-security deny com.play0ad.zeroad all
 luna-security reset firefox
 ```
 
-## Panel i modal
+## Panel i powiadomienia
 
 - Ikony **mikrofonu / kamery** pojawiają się na pasku, gdy aplikacja faktycznie
   ich używa. Ikona sieci pojawia się tylko przy **alercie** (prośba lub odmowa),
   a nie przy każdym dozwolonym połączeniu.
 - Czerwona kropka = oczekująca prośba albo aktywność z polityką `deny`.
-- Gdy aplikacja bez decyzji łączy się z publicznym adresem, powłoka pokazuje
-  **modal „Luna Security”**:
-  - **Zezwól** — zapisuje `allow` w polityce,
-  - **Odmów** — zapisuje `deny` (aktywność nadal jest widoczna jako alert),
-  - `Esc` = **Odmów** (bezpieczna domyślna decyzja).
-- Decyzje są pamiętane w `~/.config/luna/security.conf`.
+- Gdy aplikacja bez decyzji łączy się z publicznym adresem lub chce użyć
+  mikrofonu/kamery, powłoka pokazuje **powiadomienie „Luna Security”**:
+  - **Zezwól** — zgoda tylko na bieżącą aktywność (nie zapisuje polityki),
+  - **Odmów** — odmowa tylko na bieżącą aktywność (aktywność nadal jest widoczna jako alert),
+  - **Zapamiętaj dla tej aplikacji** — przełącznik; gdy jest włączony, wybór
+    Zezwól/Odmów zostaje zapisany w `~/.config/luna/security.conf`.
+- Powiadomienie jest przypięte (nie wygasa samo) i znika po podjęciu decyzji
+  albo gdy aplikacja przestanie być aktywna. Kliknięcie w tło toasta nie zamyka go.
+- Decyzje „tylko teraz” działają do zakończenia aktywności aplikacji (albo do
+  restartu daemona); trwałe trafiają do `~/.config/luna/security.conf`.
 
 ## Pliki
 
@@ -66,7 +70,7 @@ luna-security reset firefox
 | `~/.config/luna/security.conf` | trwała polityka `allow`/`deny` (+ `freeze_on_ask`) |
 | `/etc/luna/security.enabled` | systemowy włącznik (`1`/`0`; brak = włączony) |
 | `$XDG_RUNTIME_DIR/luna-security/state` | migawka dla powłoki (TSV) |
-| `$XDG_RUNTIME_DIR/luna-security/decision` | decyzje z modala/CLI do przetworzenia |
+| `$XDG_RUNTIME_DIR/luna-security/decision` | decyzje z powiadomienia/CLI do przetworzenia |
 | `$XDG_RUNTIME_DIR/luna-security/ready` | PID działającego daemona |
 | `$XDG_RUNTIME_DIR/luna-security/frozen` | PID-y w `SIGSTOP` (odporność na restart) |
 | `~/.local/state/luna/security.log` | dziennik zdarzeń i decyzji |

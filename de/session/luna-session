@@ -571,6 +571,26 @@ fi
 # hotplug Wayland nie przenosi automatycznie istniejącej powierzchni na nowe
 # wyjście, dlatego trzymamy ich PID-y i odtwarzamy je po zmianie topologii.
 surface_pids=""
+# Indeks głównego monitora w kolejności `luna-monitors` (9. pole = 1).
+primary_monitor_index() {
+    if [ -r "$rt/luna-monitors" ]; then
+        idx="$(awk -F'|' '
+            /^[[:space:]]*#/ { next }
+            NF >= 8 {
+                if ($9 == "1" || $9 == "primary") { out = i; found = 1 }
+                i++
+            }
+            END { if (found) print out; else print 0 }
+        ' "$rt/luna-monitors" 2>/dev/null)"
+        case "$idx" in
+            ''|*[!0-9]*) idx=0 ;;
+        esac
+        printf '%s\n' "$idx"
+    else
+        printf '0\n'
+    fi
+}
+
 start_luna_surfaces() {
     output_count=1
     if [ -f "$rt/luna-outputs" ]; then
@@ -580,19 +600,25 @@ start_luna_surfaces() {
         esac
         if [ "$n" -ge 1 ]; then output_count="$n"; fi
     fi
+    primary_index="$(primary_monitor_index)"
+    if [ "$primary_index" -ge "$output_count" ]; then primary_index=0; fi
 
     if command -v luna-shell >/dev/null 2>&1; then
         if [ "${LUNA_PANELS:-primary}" = "all" ]; then
             ts "uruchamiam luna-shell x$output_count (panel na każdym monitorze)"
             i=0
             while [ "$i" -lt "$output_count" ]; do
-                LUNA_OUTPUT="$i" luna-shell &
+                if [ "$i" -eq "$primary_index" ]; then
+                    LUNA_OUTPUT="$i" LUNA_PRIMARY=1 luna-shell &
+                else
+                    LUNA_OUTPUT="$i" LUNA_PRIMARY=0 luna-shell &
+                fi
                 surface_pids="$surface_pids $!"
                 i=$((i + 1))
             done
         else
-            ts "uruchamiam luna-shell (panel na monitorze głównym)"
-            luna-shell &
+            ts "uruchamiam luna-shell (panel na monitorze głównym: $primary_index)"
+            LUNA_OUTPUT="$primary_index" LUNA_PRIMARY=1 luna-shell &
             surface_pids="$surface_pids $!"
         fi
     else
@@ -621,7 +647,17 @@ stop_luna_surfaces() {
 
 monitor_signature() {
     if [ -r "$rt/luna-monitors" ]; then
-        tr '\n' ';' < "$rt/luna-monitors"
+        # Tylko nazwy wyjść i główny monitor — zmiana pozycji/trybu nie może
+        # restartować panelu ani pulpitu.
+        awk -F'|' '
+            BEGIN { printf "outputs=" }
+            /^[[:space:]]*#/ { next }
+            NF >= 2 {
+                printf "%s,", $1
+                if ($9 == "1" || $9 == "primary") primary = $1
+            }
+            END { printf ";primary=%s\n", primary }
+        ' "$rt/luna-monitors" 2>/dev/null
     else
         printf 'unknown\n'
     fi

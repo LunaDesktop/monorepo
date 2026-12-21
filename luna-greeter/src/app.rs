@@ -20,8 +20,9 @@ use libluna_platform::{Frame, WakeHandle};
 use libluna_render::{wallpaper, ImageData, Scene, TextLayout};
 use libluna_widgets::display::ellipsize;
 use libluna_widgets::{
-    icon, paint_icon_themed, Avatar, Button, ButtonVariant, ContentFit, Entry, IconName, Menu,
-    MenuEntry, PaintCtx, PasswordEntry, Picture, TextInput,
+    glass, hover_fill, icon, paint_frosted_panel, paint_icon_themed, paint_inner_surface, Avatar,
+    Button, ButtonVariant, ContentFit, Entry, IconButton, IconName, IconTile, Menu, MenuEntry,
+    PaintCtx, PasswordEntry, Picture, TextInput,
 };
 
 use crate::avatars::Avatars;
@@ -1356,7 +1357,7 @@ pub fn system_layout(size: Size, _theme: &Theme) -> SystemLayout {
     let inner_w = card.width() - 2.0 * pad;
     let mut y = card.y() + pad;
     let back = Rect::from_xywh(inner_x, y + 6.0, 32.0, 32.0);
-    let title = Point::new(inner_x + 42.0, y + header_h / 2.0);
+    let title = Point::new(inner_x + 82.0, y + header_h / 2.0);
     y += header_h + 1.0;
 
     let mut rows = Vec::with_capacity(SYSTEM_ACTIONS.len());
@@ -1456,7 +1457,7 @@ fn paint_top_scrim(ctx: &mut PaintCtx, size: Size) {
 fn paint_top_bar(
     ctx: &mut PaintCtx,
     size: Size,
-    theme: &Theme,
+    _theme: &Theme,
     app: &GreeterApp,
     power: Rect,
     settings: Rect,
@@ -1504,13 +1505,12 @@ fn paint_top_bar(
         (settings, IconName::Settings, TopButton::Settings),
         (wifi, IconName::Wifi, TopButton::Wifi),
     ] {
-        if app.hover_top == Some(hover) {
-            ctx.scene.fill_rounded_rect(
-                rect.deflate(Insets::splat(3.0)),
-                theme.radius.small,
-                Color::WHITE.scale_alpha(0.12),
-            );
-        }
+        let hovered = app.hover_top == Some(hover);
+        ctx.scene.fill_circle(
+            rect.center(),
+            rect.width() / 2.0 + 1.0,
+            Color::WHITE.with_alpha(if hovered { 0.28 } else { 0.14 }),
+        );
         match icon {
             IconName::Settings => icon::gear(ctx, white, rect.center(), rect.width() * 0.72),
             _ => paint_icon_themed(
@@ -1614,9 +1614,9 @@ fn paint_login_card(
             lay.username_label.x,
             lay.username_label.y,
             &app.tr("Username"),
-            theme.typography.body.size,
+            theme.typography.caption.size,
             weight::BOLD,
-            theme.colors.text,
+            theme.colors.dim_text,
         );
         app.username.paint(ctx, lay.username);
         paint_user_chips(ctx, lay, theme, app, compact);
@@ -1626,9 +1626,9 @@ fn paint_login_card(
         lay.password_label.x,
         lay.password_label.y,
         &app.tr("Password"),
-        theme.typography.body.size,
+        theme.typography.caption.size,
         weight::BOLD,
-        theme.colors.text,
+        theme.colors.dim_text,
     );
     app.password.paint(ctx, lay.password);
 
@@ -1656,7 +1656,7 @@ fn paint_account_link(ctx: &mut PaintCtx, lay: &Layout, theme: &Theme, app: &Gre
     };
     if app.hover_account {
         ctx.scene
-            .fill_rounded_rect(lay.account_link, theme.radius.small, theme.colors.shade);
+            .fill_rounded_rect(lay.account_link, theme.radius.small, hover_fill(theme));
     }
     ctx.label_center(
         lay.account_link.center().x,
@@ -1701,9 +1701,17 @@ fn paint_user_chips(
                 if selected {
                     theme.colors.accent.scale_alpha(0.14)
                 } else {
-                    theme.colors.shade
+                    hover_fill(theme)
                 },
             );
+            if selected {
+                ctx.scene.stroke_rounded_rect(
+                    cell,
+                    theme.radius.medium,
+                    1.0,
+                    theme.colors.accent.scale_alpha(0.45),
+                );
+            }
         }
         let avatar = Rect::from_xywh(rect.center().x - chip / 2.0, rect.y(), chip, chip);
         paint_chip_avatar(
@@ -1771,6 +1779,16 @@ fn paint_message(ctx: &mut PaintCtx, lay: &Layout, theme: &Theme, app: &GreeterA
 }
 
 fn paint_footer(ctx: &mut PaintCtx, lay: &Layout, theme: &Theme, app: &GreeterApp) {
+    let line_y = lay.footer_system.y() - 8.0;
+    ctx.scene.fill_rect(
+        Rect::from_xywh(
+            lay.footer_system.x(),
+            line_y,
+            (lay.footer_power.right() - lay.footer_system.x()).max(0.0),
+            1.0,
+        ),
+        theme.colors.border.scale_alpha(0.7),
+    );
     paint_footer_item(
         ctx,
         lay.footer_system,
@@ -1836,13 +1854,15 @@ fn paint_footer_item(
         ctx.scene.fill_rounded_rect(
             rect.deflate(Insets::splat(2.0)),
             theme.radius.small,
-            theme.colors.shade,
+            hover_fill(theme),
         );
     }
-    let color = if enabled {
-        theme.colors.dim_text
-    } else {
+    let color = if !enabled {
         theme.colors.dim_text.scale_alpha(0.5)
+    } else if hovered {
+        theme.colors.text
+    } else {
+        theme.colors.dim_text
     };
     let icon_sz = 14.0;
     let gap = 6.0;
@@ -1876,22 +1896,23 @@ fn paint_system_panel(
     lay: &SystemLayout,
     theme: &Theme,
     app: &GreeterApp,
-    compact: bool,
+    _compact: bool,
 ) {
     paint_card_shell(ctx, &lay.card, theme);
 
-    if app.hover_system_back {
-        ctx.scene
-            .fill_rounded_rect(lay.back, theme.radius.small, theme.colors.shade);
-    }
-    icon::chevron_left(ctx, theme.colors.text, lay.back.center(), 5.0, 1.8);
-    ctx.label_left(
+    let mut back = IconButton::new(IconName::ChevronLeft);
+    back.set_hovered(app.hover_system_back);
+    back.paint(ctx, lay.back);
+    let tile = Rect::from_xywh(lay.back.right() + 10.0, lay.back.y() + 1.0, 30.0, 30.0);
+    IconTile::new(IconName::Settings).accent().paint(ctx, tile);
+    ctx.label_left_fit(
         lay.title.x,
         lay.title.y,
         &app.tr("System options"),
-        if compact { 14.0 } else { 15.0 },
+        theme.typography.heading.size,
         weight::BOLD,
         theme.colors.text,
+        (lay.card.right() - 18.0 - lay.title.x).max(0.0),
     );
 
     let separator_y = lay.rows.first().map(|r| r.y()).unwrap_or(lay.title.y) - 0.5;
@@ -1910,21 +1931,23 @@ fn paint_system_panel(
             continue;
         };
         let hovered = app.hover_system_row == Some(index);
+        let row = rect.deflate(Insets::splat(2.0));
+        paint_inner_surface(ctx, row, theme.radius.medium);
         if hovered {
-            ctx.scene.fill_rounded_rect(
-                rect.deflate(Insets::splat(2.0)),
-                theme.radius.small,
-                theme.colors.shade,
-            );
+            ctx.scene
+                .fill_rounded_rect(row, theme.radius.medium, hover_fill(theme));
         }
-        paint_system_action_icon(
-            ctx,
-            *action,
-            Rect::from_xywh(rect.x() + 10.0, rect.center().y - 10.0, 20.0, 20.0),
-            theme.colors.accent,
-        );
+        let icon = match action {
+            SystemAction::PowerOff => IconName::Power,
+            SystemAction::Restart => IconName::Refresh,
+            SystemAction::Rescue => IconName::Shield,
+            SystemAction::Console => IconName::Terminal,
+            SystemAction::Settings => IconName::Settings,
+        };
+        let tile = Rect::from_xywh(rect.x() + 10.0, rect.center().y - 14.0, 28.0, 28.0);
+        IconTile::new(icon).accent().paint(ctx, tile);
         ctx.label_left(
-            rect.x() + 40.0,
+            rect.x() + 48.0,
             rect.center().y,
             &system_action_label(*action, app),
             theme.typography.body.size,
@@ -1965,20 +1988,6 @@ fn paint_system_panel(
     paint_back_button(ctx, lay.footer, theme, app.hover_system_footer, app);
 }
 
-fn paint_system_action_icon(ctx: &mut PaintCtx, action: SystemAction, rect: Rect, color: Color) {
-    match action {
-        SystemAction::PowerOff => {
-            paint_icon_themed(ctx, IconName::Power, rect, color, IconTheme::Monochrome)
-        }
-        SystemAction::Restart => icon::restart(ctx, color, rect.center(), rect.width()),
-        SystemAction::Rescue => icon::shield(ctx, color, rect.center(), rect.width()),
-        SystemAction::Console => {
-            paint_icon_themed(ctx, IconName::Terminal, rect, color, IconTheme::Monochrome)
-        }
-        SystemAction::Settings => icon::gear(ctx, color, rect.center(), rect.width() * 0.9),
-    }
-}
-
 fn system_action_label(action: SystemAction, app: &GreeterApp) -> String {
     match action {
         SystemAction::PowerOff => app.tr("Power off"),
@@ -1996,15 +2005,11 @@ fn paint_back_button(
     hovered: bool,
     app: &GreeterApp,
 ) {
-    ctx.scene.fill_rounded_rect(
-        rect,
-        theme.radius.medium,
-        if hovered {
-            theme.colors.shade.scale_alpha(1.8)
-        } else {
-            theme.colors.shade
-        },
-    );
+    paint_inner_surface(ctx, rect, theme.radius.medium);
+    if hovered {
+        ctx.scene
+            .fill_rounded_rect(rect, theme.radius.medium, hover_fill(theme));
+    }
     let label = app.tr("Back");
     let size = theme.typography.body.size;
     let text_w = ctx.measure(&label, size, weight::MEDIUM);
@@ -2028,23 +2033,22 @@ fn paint_back_button(
 }
 
 fn paint_card_shell(ctx: &mut PaintCtx, card: &Rect, theme: &Theme) {
-    for (dy, spread, alpha) in [(16.0, 10.0, 0.12), (6.0, 4.0, 0.14)] {
-        let shadow = Rect::from_xywh(
-            card.x() - spread,
-            card.y() + dy - spread,
-            card.width() + 2.0 * spread,
-            card.height() + 2.0 * spread,
-        );
-        ctx.scene.fill_rounded_rect(
-            shadow,
-            CARD_RADIUS + spread,
-            Color::BLACK.scale_alpha(alpha),
-        );
+    if !glass::enabled(theme) {
+        for (dy, spread, alpha) in [(16.0, 10.0, 0.12), (6.0, 4.0, 0.14)] {
+            let shadow = Rect::from_xywh(
+                card.x() - spread,
+                card.y() + dy - spread,
+                card.width() + 2.0 * spread,
+                card.height() + 2.0 * spread,
+            );
+            ctx.scene.fill_rounded_rect(
+                shadow,
+                CARD_RADIUS + spread,
+                Color::BLACK.scale_alpha(alpha),
+            );
+        }
     }
-    ctx.scene
-        .fill_rounded_rect(*card, CARD_RADIUS, theme.colors.card_bg);
-    ctx.scene
-        .stroke_rounded_rect(*card, CARD_RADIUS, 1.0, theme.colors.border);
+    paint_frosted_panel(ctx, *card, CARD_RADIUS);
 }
 
 fn paint_session_menu(

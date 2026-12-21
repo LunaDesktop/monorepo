@@ -360,8 +360,8 @@ Styles are `*.theme` files in the directories (order = priority):
 The format is line-based (`key = value`, `#` = comment), with **dotted keys**:
 
 ```ini
-__name__ = Nord          # name in the UI
-appearance = dark        # light | dark (selects the base palette)
+__name__ = Pastel          # name in the UI
+appearance = dark          # light | dark (legacy: forces a palette)
 colors.card_bg = #3b4252
 colors.text = #eceff4
 accent = teal
@@ -370,18 +370,36 @@ metrics.button.height = 36
 metrics.headerbar.height = 48
 ```
 
+Settings offers three themes: **Default** (built-in), **Pastel** and **Aurora**.
+Each works in **Light**, **Dark** and **Auto** mode. A theme file can define both
+palettes with `[light]` / `[dark]` sections (or `light.*` / `dark.*` keys), so the
+selected theme follows the Theme mode setting:
+
+```ini
+::Name - Aurora
+
+[light]
+colors:
+-window_bg: #f1f7fa
+-text: #1e2a32
+
+[dark]
+colors:
+-window_bg: #131820
+-text: #e8eef7
+```
+
 Keys cover `colors.*`, `spacing.*`, `radius.*`, `typography.*.size` and `metrics.*`
 (e.g. `metrics.switch.width`) — **so a style controls not only colors but also geometry**.
 Unknown keys are ignored (forward compatibility). Loading/applying is done by
 `libluna_core::theme_file` (`ThemePatch`), and the selected style is saved in `theme.conf`
-(`style = <name>`). Examples: `examples/luna/themes/nord.theme`, `paper.theme`.
+(`style = <name>`). Examples: `examples/luna/themes/pastel.theme`, `aurora.theme`.
 
 The same file can also be written more readably — with a name after `::`, sections and dashes:
 
 ```ini
-::Name - RedLuna
-appearance: dark
-accent: red
+::Name - Aurora
+accent: teal
 
 panel:
 -color-bar: red
@@ -393,14 +411,14 @@ panel:
 In the `panel` section, `color-bar`, `round`, `float`, `transparent` (transparency
 percentage) and `opacity` (opacity percentage) work. Colors accept `#rrggbb[aa]`
 or names (`red`, `teal`, `black`…). A full example of all keys is
-`examples/luna/themes/full-example.theme`, and the plan for extending with graphics
+`examples/luna/themes/aurora.theme`, and the plan for extending with graphics
 (PNG/SVG, 9-slice, control states) is in [`THEMING-TODO.md`](THEMING-TODO.md).
 
 Headless preview of the same window in styles:
 
 ```sh
-cargo run --manifest-path apps/luna-demo/Cargo.toml --bin render -- --theme examples/luna/themes/nord.theme docs/images/settings-nord.png
-cargo run --manifest-path apps/luna-demo/Cargo.toml --bin layout -- --theme examples/luna/themes/nord.theme --out docs/images/layout-nord.png
+cargo run --manifest-path apps/luna-demo/Cargo.toml --bin render -- --theme examples/luna/themes/pastel.theme docs/images/settings-pastel.png
+cargo run --manifest-path apps/luna-demo/Cargo.toml --bin layout -- --theme examples/luna/themes/pastel.theme --out docs/images/layout-pastel.png
 ```
 
 What remains to be done is the **live preview window** inside the application (a thumbnail updated
@@ -565,10 +583,10 @@ from a runtime-loaded file:
 ![Settings — dark, DE, purple](docs/images/settings-de-dark.png)
 ![Settings — French from a file](docs/images/settings-fr.png)
 
-Styles installed from files (`examples/luna/themes/nord.theme`, `paper.theme`) — color **and geometry**:
+Styles installed from files (`examples/luna/themes/pastel.theme`, `aurora.theme`) — color **and geometry**, each in light and dark mode:
 
-![Settings — Nord style](docs/images/settings-nord.png)
-![Settings — Paper style](docs/images/settings-paper.png)
+![Settings — Pastel style](docs/images/settings-pastel.png)
+![Settings — Aurora style](docs/images/settings-aurora.png)
 
 Preview of several themes (headless, `cargo run --manifest-path apps/luna-demo/Cargo.toml --bin styles`) — the same real
 interface in each style:

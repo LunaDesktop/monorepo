@@ -126,8 +126,11 @@ zmieniający tabelę **Stable** aktualizuje ten dokument.
 - Katalogi `$XDG_CONFIG_HOME/luna/` i `$XDG_RUNTIME_DIR` (m.in. gniazdo `luna-control`
   Selene do minimalizacji okien); brak `$XDG_RUNTIME_DIR` nie blokuje klienta poza
   akcjami wymagającymi kompozytora.
-- Motywy: trzy wbudowane pliki `.theme` (`nord`, `paper`, `redluna`) instalowane do
-  `share/luna/themes/`; brak pliku = motyw domyślny z `ThemeSettings`.
+- Motywy w Ustawieniach: trzy pozycje — **Domyślny** (wbudowany), **Pastel**
+  (`pastel.theme`) i **Aurora** (`aurora.theme`), instalowane do
+  `share/luna/themes/`; każdy działa w trybie jasnym i ciemnym (`[light]`/`[dark]`
+  w pliku motywu, wybieranym przez „Tryb motywu”); brak pliku = motyw domyślny
+  z `ThemeSettings`.
 - Opcjonalne narzędzia wywoływane asynchronicznie: `gsettings`, `kwriteconfig6/5`
   (propagacja kursora), `xdg-open`/`gio` (tylko aplikacje powłoki).
 

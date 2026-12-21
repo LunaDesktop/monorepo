@@ -44,6 +44,8 @@ impl ThemePatch {
     pub fn parse(src: &str) -> Self {
         let mut patch = ThemePatch::default();
         let mut section = String::new();
+        // Opcjonalny wariant palety: sekcja `[light]` / `[dark]` albo prefiks `light.` / `dark.`.
+        let mut variant: Option<String> = None;
         for raw in src.lines() {
             let line = raw.trim();
             if line.is_empty() || line.starts_with('#') || line.starts_with("//") {
@@ -58,15 +60,35 @@ impl ThemePatch {
                 }
                 continue;
             }
-            // Nagłówek sekcji: `panel:` albo `[panel]`.
+            // Nagłówek sekcji: `panel:` albo `[panel]`; `[light]`/`[dark]`
+            // wybiera wariant palety, a `[light.colors]` łączy oba.
             if let Some(inner) = line.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
-                section = inner.trim().to_ascii_lowercase();
+                let inner = inner.trim().to_ascii_lowercase();
+                if matches!(inner.as_str(), "light" | "dark") {
+                    variant = Some(inner);
+                    section.clear();
+                } else if let Some((head, rest)) = inner.split_once('.') {
+                    if matches!(head, "light" | "dark") {
+                        variant = Some(head.to_owned());
+                        section = rest.to_owned();
+                    } else {
+                        section = inner;
+                    }
+                } else {
+                    section = inner;
+                }
                 continue;
             }
             if let Some(head) = line.strip_suffix(':') {
                 let head = head.trim();
                 if !head.is_empty() && !head.contains([':', '=']) {
-                    section = head.to_ascii_lowercase();
+                    let head = head.to_ascii_lowercase();
+                    if matches!(head.as_str(), "light" | "dark") {
+                        variant = Some(head);
+                        section.clear();
+                    } else {
+                        section = head;
+                    }
                     continue;
                 }
             }
@@ -93,15 +115,20 @@ impl ThemePatch {
                 "spacing.",
                 "radius.",
                 "panel.",
+                "effects.",
                 "decorations.",
                 "window.",
             ]
             .iter()
             .any(|prefix| key.starts_with(prefix));
-            let full = if section.is_empty() || global_dotted {
+            let base = if section.is_empty() || global_dotted {
                 key.to_owned()
             } else {
                 format!("{section}.{key}")
+            };
+            let full = match &variant {
+                Some(variant) => format!("{variant}.{base}"),
+                None => base,
             };
             patch.entries.insert(normalize_key(&full), value.to_owned());
         }
@@ -164,33 +191,52 @@ impl ThemePatch {
     }
 
     /// Buduje motyw: bazą jest wariant z `appearance` (jeśli podany), w przeciwnym razie
-    /// `fallback`. Akcent z `fallback` jest zachowany, o ile styl go nie nadpisuje.
+    /// `fallback` (czyli tryb jasny/ciemny wybrany w Ustawieniach). Akcent z `fallback`
+    /// jest zachowany, o ile styl go nie nadpisuje.
     pub fn build(&self, fallback: Theme) -> Theme {
         let mut theme = match self.appearance() {
             Some("dark") => Theme::dark(),
             Some("light") => Theme::light(),
-            _ => {
-                let mut theme = fallback;
-                self.apply(&mut theme);
-                return theme;
-            }
+            _ => fallback,
         };
         // Zachowaj wybrany przez użytkownika akcent, chyba że styl go nadpisze.
-        theme.colors.accent = fallback.colors.accent;
-        theme.colors.accent_fg = fallback.colors.accent_fg;
+        if self.appearance().is_some() {
+            theme.colors.accent = fallback.colors.accent;
+            theme.colors.accent_fg = fallback.colors.accent_fg;
+        }
         self.apply(&mut theme);
         theme
     }
 
     /// Nakłada nadpisania na istniejący motyw (nieznane klucze są ignorowane).
+    ///
+    /// Klucze wspólne stosuje zawsze, a następnie klucze wariantu
+    /// (`light.*` albo `dark.*`) zgodnego z paletą docelową — dzięki temu jeden styl
+    /// obsługuje tryb jasny i ciemny.
     pub fn apply(&self, theme: &mut Theme) {
         for (key, value) in &self.entries {
-            apply_entry(theme, key, value);
+            if !key.starts_with("light.") && !key.starts_with("dark.") && key != "appearance" {
+                apply_entry(theme, key, value);
+            }
+        }
+        let variant = match theme.appearance {
+            crate::style::Appearance::Light => "light",
+            crate::style::Appearance::Dark => "dark",
+        };
+        let prefix = format!("{variant}.");
+        for (key, value) in &self.entries {
+            if let Some(stripped) = key.strip_prefix(&prefix) {
+                apply_entry(theme, stripped, value);
+            }
         }
         // `color-bar` ma spójnie trafić także do nagłówków okien libLuny,
         // chyba że styl jawnie ustawia własny `colors.headerbar_bg`.
         if let Some(color) = theme.panel.color {
-            if !self.entries.contains_key("colors.headerbar_bg") {
+            let headerbar_set = self.entries.contains_key("colors.headerbar_bg")
+                || self
+                    .entries
+                    .contains_key(&format!("{variant}.colors.headerbar_bg"));
+            if !headerbar_set {
                 theme.colors.headerbar_bg = color;
             }
         }
@@ -229,6 +275,14 @@ fn apply_entry(theme: &mut Theme, key: &str, value: &str) {
     if let Some(field) = key.strip_prefix("syntax.") {
         if let Some(color) = parse_color(value) {
             set_syntax_color(&mut theme.syntax, field, color);
+        }
+        return;
+    }
+    if let Some(field) = key.strip_prefix("effects.") {
+        if field == "glass" {
+            if let Some(strength) = parse_fraction(value) {
+                theme.glass = strength;
+            }
         }
         return;
     }
@@ -413,6 +467,11 @@ fn strip_inline_comment(value: &str) -> &str {
 /// Ujednolica czytelne nazwy (`color-bar`, `background`…) na klucze motywu.
 fn normalize_key(key: &str) -> String {
     let lower = key.trim().to_ascii_lowercase();
+    if let Some((variant, rest)) = lower.split_once('.') {
+        if matches!(variant, "light" | "dark") {
+            return format!("{variant}.{}", normalize_key(rest));
+        }
+    }
     match lower.as_str() {
         "panel.color" | "panel.color-bar" | "panel.color_bar" | "panel.bar-color"
         | "panel.bar_color" | "panel.bar" | "color-bar" | "bar-color" => "panel.color".to_owned(),
@@ -585,7 +644,7 @@ pub fn search_dirs() -> Vec<PathBuf> {
                 dirs.push(prefix.join("share").join("luna").join("themes"));
             }
             let mut current = Some(bin);
-            for _ in 0..4 {
+            for _ in 0..8 {
                 let Some(dir) = current else { break };
                 dirs.push(dir.join("luna").join("themes"));
                 dirs.push(dir.join("examples").join("luna").join("themes"));
@@ -593,6 +652,39 @@ pub fn search_dirs() -> Vec<PathBuf> {
             }
         }
     }
+    dirs
+}
+
+/// Katalogi wbudowanych motywów (instalacja systemowa albo `examples/` w repo).
+///
+/// Celowo pomija `~/.config/luna/themes` i `~/.local/share/luna/themes` — stare
+/// pliki użytkownika (np. z eksperymentalnych pakietów) nie mogą przesłaniać
+/// trzech motywów oferowanych w Ustawieniach.
+fn bundled_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Some(extra) = std::env::var_os("LUNA_THEMES_DIR") {
+        for part in std::env::split_paths(&extra) {
+            if !part.as_os_str().is_empty() {
+                dirs.push(part);
+            }
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(bin) = exe.parent() {
+            if let Some(prefix) = bin.parent() {
+                dirs.push(prefix.join("share").join("luna").join("themes"));
+            }
+            let mut current = Some(bin);
+            for _ in 0..8 {
+                let Some(dir) = current else { break };
+                dirs.push(dir.join("luna").join("themes"));
+                dirs.push(dir.join("examples").join("luna").join("themes"));
+                current = dir.parent();
+            }
+        }
+    }
+    dirs.push(PathBuf::from("/usr/local/share/luna/themes"));
+    dirs.push(PathBuf::from("/usr/share/luna/themes"));
     dirs
 }
 
@@ -604,7 +696,14 @@ pub fn available_in(dirs: &[PathBuf]) -> Vec<StyledTheme> {
             continue;
         };
         let mut entries: Vec<_> = read.flatten().collect();
-        entries.sort_by_key(|entry| entry.file_name());
+        // Pliki `.theme` mają pierwszeństwo przed katalogami o tej samej nazwie
+        // (np. `aurora.theme` przed starym pakietem `aurora/theme.theme`).
+        entries.sort_by_key(|entry| {
+            (
+                entry.path().is_dir(),
+                entry.file_name().to_string_lossy().to_string(),
+            )
+        });
         for entry in entries {
             let candidate = entry.path();
             let file_type = match entry.file_type() {
@@ -671,8 +770,36 @@ pub fn available() -> Vec<StyledTheme> {
     available_in(&search_dirs())
 }
 
-/// Wczytuje styl o danym `id` ze standardowych katalogów.
+/// Wbudowane motywy oferowane w Ustawieniach (poza wewnętrznym „Domyślnym”),
+/// w kolejności prezentacji.
+pub const BUILTIN_THEME_IDS: [&str; 2] = ["pastel", "aurora"];
+
+/// Wbudowane motywy w ustalonej kolejności (tylko te, których pliki są dostępne).
+pub fn builtin() -> Vec<StyledTheme> {
+    builtin_from(&available_in(&bundled_dirs()))
+}
+
+fn builtin_from(all: &[StyledTheme]) -> Vec<StyledTheme> {
+    BUILTIN_THEME_IDS
+        .iter()
+        .filter_map(|id| all.iter().find(|theme| theme.id == *id).cloned())
+        .collect()
+}
+
+fn locate_builtin(id: &str) -> Option<StyledTheme> {
+    if !BUILTIN_THEME_IDS.contains(&id) {
+        return None;
+    }
+    available_in(&bundled_dirs())
+        .into_iter()
+        .find(|theme| theme.id == id)
+}
+
+/// Wczytuje styl o podanym `id` ze standardowych katalogów.
 pub fn load(id: &str) -> Option<ThemePatch> {
+    if let Some(theme) = locate_builtin(id) {
+        return ThemePatch::from_file(&theme.path).ok();
+    }
     available()
         .into_iter()
         .find(|t| t.id == id)
@@ -681,6 +808,9 @@ pub fn load(id: &str) -> Option<ThemePatch> {
 
 /// Assety zainstalowanego pakietu motywu, jeśli wybrany styl jest pakietem.
 pub fn load_assets(id: &str) -> Option<ThemeAssets> {
+    if let Some(theme) = locate_builtin(id) {
+        return Some(theme.assets);
+    }
     available()
         .into_iter()
         .find(|theme| theme.id == id)
@@ -769,6 +899,15 @@ nieznany.klucz = cokolwiek
         assert_eq!(theme.metrics.button.height, 38.0);
         assert_eq!(theme.colors.accent, Accent::Teal.color());
         assert_eq!(theme.colors.card_bg, Color::from_hex("#3b4252").unwrap());
+    }
+
+    #[test]
+    fn glass_effect_is_parsed_for_both_variants() {
+        let patch = ThemePatch::parse(
+            "effects.glass = 0.7\n[light]\neffects:\n-glass: 50%\n[dark]\neffects:\n-glass: 0.85\n",
+        );
+        assert!((patch.build(Theme::light()).glass - 0.5).abs() < 1e-6);
+        assert!((patch.build(Theme::dark()).glass - 0.85).abs() < 1e-6);
     }
 
     #[test]
@@ -886,29 +1025,77 @@ panel:
     }
 
     #[test]
+    fn variant_sections_switch_with_theme_mode() {
+        let patch = ThemePatch::parse(
+            "radius.medium = 12\n[light]\ncolors:\n-text: #101010\ncolors.window_bg = #f0f0f0\n[dark]\ncolors:\n-text: #f0f0f0\ncolors.window_bg = #101010\n",
+        );
+        let light = patch.build(Theme::light());
+        assert_eq!(light.appearance, crate::style::Appearance::Light);
+        assert_eq!(light.colors.text, Color::from_hex("#101010").unwrap());
+        assert_eq!(light.colors.window_bg, Color::from_hex("#f0f0f0").unwrap());
+        assert_eq!(light.radius.medium, 12.0);
+        let dark = patch.build(Theme::dark());
+        assert_eq!(dark.appearance, crate::style::Appearance::Dark);
+        assert_eq!(dark.colors.text, Color::from_hex("#f0f0f0").unwrap());
+        assert_eq!(dark.colors.window_bg, Color::from_hex("#101010").unwrap());
+        assert_eq!(dark.radius.medium, 12.0);
+    }
+
+    #[test]
+    fn prefixed_variant_keys_and_aliases_work() {
+        let patch = ThemePatch::parse(
+            "light.text = #111111\ndark.text = #eeeeee\nlight.panel.color-bar = red\ndark.panel.color-bar = blue\n",
+        );
+        assert_eq!(
+            patch.build(Theme::light()).colors.text,
+            Color::from_hex("#111111").unwrap()
+        );
+        assert_eq!(
+            patch.build(Theme::dark()).colors.text,
+            Color::from_hex("#eeeeee").unwrap()
+        );
+        assert_eq!(
+            patch.build(Theme::light()).panel.color,
+            Some(Accent::Red.color())
+        );
+        assert_eq!(
+            patch.build(Theme::dark()).panel.color,
+            Some(Accent::Blue.color())
+        );
+    }
+
+    #[test]
     fn bundled_example_themes_still_build() {
-        // Regresja stabilnych motywów z `examples/luna/themes/`.
+        // Dwa instalowane motywy (trzeci to wbudowany „Domyślny”) — każdy z
+        // wariantem jasnym i ciemnym.
         let dir =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../examples/luna/themes");
-        let nord = ThemePatch::from_file(&dir.join("nord.theme")).expect("nord.theme");
-        assert_eq!(nord.name(), Some("Nord"));
-        let nord_theme = nord.build(Theme::dark());
+        let pastel = ThemePatch::from_file(&dir.join("pastel.theme")).expect("pastel.theme");
+        assert_eq!(pastel.name(), Some("Pastel"));
+        let pastel_light = pastel.build(Theme::light());
+        let pastel_dark = pastel.build(Theme::dark());
+        assert_eq!(pastel_light.appearance, crate::style::Appearance::Light);
+        assert_eq!(pastel_dark.appearance, crate::style::Appearance::Dark);
+        assert_ne!(pastel_light.colors.window_bg, pastel_dark.colors.window_bg);
+
+        let aurora = ThemePatch::from_file(&dir.join("aurora.theme")).expect("aurora.theme");
+        assert_eq!(aurora.name(), Some("Aurora"));
+        let aurora_light = aurora.build(Theme::light());
+        let aurora_dark = aurora.build(Theme::dark());
+        assert_eq!(aurora_light.appearance, crate::style::Appearance::Light);
+        assert_eq!(aurora_dark.appearance, crate::style::Appearance::Dark);
+        assert_ne!(aurora_light.colors.window_bg, aurora_dark.colors.window_bg);
+        assert_eq!(aurora_dark.metrics.button.height, 34.0);
+
+        // Lista w Ustawieniach: dokładnie Domyślny (wbudowany) + Pastel + Aurora.
+        let catalog = available_in(std::slice::from_ref(&dir));
+        let built = builtin_from(&catalog);
         assert_eq!(
-            nord_theme.colors.accent,
-            Color::from_hex("#88c0d0").unwrap()
+            built
+                .iter()
+                .map(|theme| theme.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["pastel", "aurora"]
         );
-        assert_eq!(nord_theme.metrics.button.height, 36.0);
-
-        let paper = ThemePatch::from_file(&dir.join("paper.theme")).expect("paper.theme");
-        assert_eq!(paper.name(), Some("Paper"));
-        let paper_theme = paper.build(Theme::dark());
-        assert_eq!(paper_theme.appearance, crate::style::Appearance::Light);
-        assert_eq!(paper_theme.spacing.md, 10.0);
-
-        let redluna = ThemePatch::from_file(&dir.join("redluna.theme")).expect("redluna.theme");
-        assert_eq!(redluna.name(), Some("RedLuna"));
-        let red_theme = redluna.build(Theme::light());
-        assert_eq!(red_theme.panel.color, Some(Accent::Red.color()));
-        assert_eq!(red_theme.panel.float, Some(true));
     }
 }

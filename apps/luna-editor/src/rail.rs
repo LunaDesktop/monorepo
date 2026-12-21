@@ -305,11 +305,24 @@ pub fn paint(app: &App, ctx: &mut PaintCtx, rail: Rect, _viewport: Size) {
         return;
     }
     let theme = *ctx.theme;
-    ctx.scene.fill_rect(rail, theme.colors.sidebar_bg);
+    let colors = theme.colors;
+    let glass = theme.glass > 0.01;
+    let fill = if glass {
+        colors.sidebar_bg
+    } else {
+        colors.sidebar_bg.lerp(colors.window_bg, 0.28)
+    };
+    ctx.scene.fill_rect(rail, fill);
     ctx.scene.fill_rect(
         Rect::from_xywh(rail.x(), rail.y(), 1.0, rail.height()),
-        theme.colors.border,
+        colors.border.scale_alpha(0.8),
     );
+    if glass {
+        ctx.scene.fill_rect(
+            Rect::from_xywh(rail.x() + 1.0, rail.y(), 1.0, rail.height()),
+            Color::WHITE.with_alpha(0.05 * theme.glass),
+        );
+    }
 
     let hover = app.pointer.and_then(|point| hit(app, rail, point));
     let count = app.plugins.plugins.len().min(capacity(rail));
@@ -328,10 +341,10 @@ pub fn paint(app: &App, ctx: &mut PaintCtx, rail: Rect, _viewport: Size) {
         paint_tile(ctx, rect, active, hover == Some(Hit::Plugin(index)));
         if plugin.chat {
             // Monochromatycznie jak reszta chrome’u; aktywny panel = akcent.
-            let color = if app.chat.visible {
-                theme.colors.accent
+            let color = if active {
+                colors.accent_fg
             } else {
-                theme.colors.text
+                colors.text
             };
             paint_icon_themed(
                 ctx,
@@ -341,7 +354,7 @@ pub fn paint(app: &App, ctx: &mut PaintCtx, rail: Rect, _viewport: Size) {
                 IconTheme::Monochrome,
             );
         } else {
-            paint_monogram(ctx, rect, &plugin.name);
+            paint_monogram(ctx, rect, &plugin.name, active);
         }
     }
 
@@ -355,7 +368,7 @@ pub fn paint(app: &App, ctx: &mut PaintCtx, rail: Rect, _viewport: Size) {
             rail.width() - 16.0,
             1.0,
         ),
-        theme.colors.border,
+        colors.border.scale_alpha(0.7),
     );
     paint_tile(ctx, manager, false, hover == Some(Hit::Manager));
     paint_icon_themed(
@@ -363,9 +376,9 @@ pub fn paint(app: &App, ctx: &mut PaintCtx, rail: Rect, _viewport: Size) {
         IconName::Grid,
         manager.deflate(Insets::splat(8.0)),
         if hover == Some(Hit::Manager) {
-            theme.colors.text
+            colors.text
         } else {
-            theme.colors.dim_text
+            colors.dim_text
         },
         IconTheme::Monochrome,
     );
@@ -375,9 +388,9 @@ pub fn paint(app: &App, ctx: &mut PaintCtx, rail: Rect, _viewport: Size) {
         IconName::Settings,
         settings.deflate(Insets::splat(8.0)),
         if hover == Some(Hit::Settings) {
-            theme.colors.text
+            colors.text
         } else {
-            theme.colors.dim_text
+            colors.dim_text
         },
         IconTheme::Monochrome,
     );
@@ -422,33 +435,21 @@ pub fn paint_menu(app: &App, ctx: &mut PaintCtx, viewport: Size) {
 fn paint_tile(ctx: &mut PaintCtx, rect: Rect, active: bool, hovered: bool) {
     let theme = *ctx.theme;
     if active {
-        ctx.scene.fill_rounded_rect(
-            rect,
-            theme.radius.small,
-            theme.colors.accent.with_alpha(0.18),
-        );
-        // Wskaźnik po stronie treści (lewa krawędź kafelka).
-        ctx.scene.fill_rounded_rect(
-            Rect::from_xywh(
-                rect.x() - 3.0,
-                rect.y() + 8.0,
-                3.0,
-                (rect.height() - 16.0).max(1.0),
-            ),
-            1.5,
-            theme.colors.accent,
-        );
+        ctx.scene
+            .fill_rounded_rect(rect, theme.radius.medium, theme.colors.accent);
     } else if hovered {
         ctx.scene
-            .fill_rounded_rect(rect, theme.radius.small, hover_fill(&theme));
+            .fill_rounded_rect(rect, theme.radius.medium, hover_fill(&theme));
     }
 }
 
-fn paint_monogram(ctx: &mut PaintCtx, rect: Rect, name: &str) {
+fn paint_monogram(ctx: &mut PaintCtx, rect: Rect, name: &str, active: bool) {
     let theme = *ctx.theme;
-    let inner = rect.deflate(Insets::splat(3.0));
-    ctx.scene
-        .fill_rounded_rect(inner, theme.radius.small, theme.colors.shade);
+    let inner = rect.deflate(Insets::splat(4.0));
+    if !active {
+        ctx.scene
+            .fill_rounded_rect(inner, theme.radius.small, theme.colors.shade);
+    }
     let initial = name
         .chars()
         .find(|c| !c.is_whitespace())
@@ -460,7 +461,11 @@ fn paint_monogram(ctx: &mut PaintCtx, rect: Rect, name: &str) {
         &initial.to_string(),
         theme.typography.body.size,
         weight::MEDIUM,
-        theme.colors.text,
+        if active {
+            theme.colors.accent_fg
+        } else {
+            theme.colors.text
+        },
     );
 }
 
@@ -479,15 +484,7 @@ fn paint_tooltip(ctx: &mut PaintCtx, rail: Rect, anchor: Rect, title: &str, hint
         (rail.bottom() - height - 4.0).max(rail.y() + 4.0),
     );
     let rect = Rect::from_xywh(x, y, width, height);
-    ctx.scene.fill_rounded_rect(
-        Rect::from_xywh(rect.x() + 1.0, rect.y() + 2.0, rect.width(), rect.height()),
-        theme.radius.small,
-        Color::rgba(0.0, 0.0, 0.0, 0.18),
-    );
-    ctx.scene
-        .fill_rounded_rect(rect, theme.radius.small, theme.colors.card_bg);
-    ctx.scene
-        .stroke_rounded_rect(rect, theme.radius.small, 1.0, theme.colors.border);
+    libluna_widgets::paint_glass_card(ctx, rect, theme.radius.small);
     ctx.label_left(
         rect.x() + 10.0,
         rect.y() + 14.0,

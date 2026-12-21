@@ -53,7 +53,7 @@ impl Statusbar {
 
     pub fn paint(&self, ctx: &mut PaintCtx, rect: Rect) {
         let theme = *ctx.theme;
-        ctx.scene.fill_rect(rect, theme.colors.window_bg);
+        ctx.scene.fill_rect(rect, crate::glass::header_bg(&theme));
         let line = Rect::from_xywh(rect.x(), rect.y(), rect.width(), 1.0);
         ctx.scene.fill_rect(line, theme.colors.border);
 

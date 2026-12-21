@@ -96,5 +96,5 @@ Settings shows a missing-helper message — that is why `luna-accounts`
 must be in the same package as `luna-shell` (the metapackage depends on both).
 The file pattern is in `scripts/install.sh` (component `luna`).
 
-> Note: the recipes' `pkgver` (`0.1.0`) corresponds to the version in `libluna/Cargo.toml`,
+> Note: the recipes' `pkgver` (`0.5.0`) corresponds to the version in `libluna/Cargo.toml`,
 > because `make-tarball.sh` takes the tarball name from it (`luna-${pkgver}.tar.gz`).

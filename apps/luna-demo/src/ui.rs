@@ -5,18 +5,19 @@
 use libluna_core::event::ButtonState;
 use libluna_core::style::{weight, Appearance};
 use libluna_core::{
-    Accent, Color, Easing, Event, Insets, KeyEvent, Point, PointerButton, Rect, Size, Theme,
+    Accent, Color, Easing, Event, Insets, KeyEvent, PointerButton, Rect, Size, Theme,
     ThemePreference, ThemeSettings,
 };
 use libluna_i18n::{Locale, LunaI18n};
 use libluna_render::{TextEngine, TextLayout};
 use libluna_widgets::layout::{Layout as Tree, LayoutCtx, Node};
+use libluna_widgets::style::{paint_frosted_panel, ColorSwatches, IconButton, IconName};
 use libluna_widgets::{
-    clipboard_command, ActionRow, BottomSheet, Button, Card, CheckButton, ControlsLayout,
-    ControlsSide, DropDown, Entry, HeaderBar, Item, ItemView, Menu, MenuEntry, NavEntry, NavList,
-    Pager, PaintCtx, PathBar, RadioGroup, ScrollView, SearchEntry, Slider, Stack, StackTransition,
-    StatusPage, Stepper, StepperSide, Switch, Tab, TabBar, TabView, TextClipboardCommand,
-    TextInput, Toast, ViewMode, ViewSwitcher, WindowControl,
+    clipboard_command, sidebar_icon, ActionRow, BottomSheet, Button, Card, CheckButton,
+    ControlsLayout, ControlsSide, DropDown, Entry, HeaderBar, Item, ItemView, Menu, MenuEntry,
+    NavEntry, NavList, Pager, PaintCtx, PathBar, RadioGroup, ScrollView, SearchEntry, Slider,
+    Stack, StackTransition, StatusPage, Stepper, StepperSide, Switch, Tab, TabBar, TabView,
+    TextClipboardCommand, TextInput, Toast, ViewMode, ViewSwitcher, WindowControl,
 };
 
 use crate::gallery_page::GalleryState;
@@ -1308,6 +1309,9 @@ pub fn build_scene(
     let (w, h) = (size.width, size.height);
     let bg = theme.colors.window_bg;
     paint.scene.fill_rect(Rect::from_xywh(0.0, 0.0, w, h), bg);
+    paint
+        .scene
+        .apply_glass_backdrop(Rect::from_xywh(0.0, 0.0, w, h), theme);
 
     draw_headerbar(
         &mut paint,
@@ -1457,7 +1461,7 @@ fn draw_headerbar(paint: &mut PaintCtx, bar: Rect, lay: &Layout, demo: &Demo) {
     paint
         .scene
         .fill_rounded_rect(sidebar_button, theme.radius.small, theme.colors.shade);
-    draw_sidebar_icon(
+    sidebar_icon(
         paint,
         theme.colors.text,
         sidebar_button,
@@ -1471,30 +1475,29 @@ fn draw_headerbar(paint: &mut PaintCtx, bar: Rect, lay: &Layout, demo: &Demo) {
         control,
         control,
     );
-    paint
-        .scene
-        .fill_rounded_rect(plus, theme.radius.small, theme.colors.shade);
-    draw_plus(paint, theme.colors.text, plus, 5.0);
+    IconButton::new(IconName::Plus).paint(paint, plus);
 
     // Przycisk „Opcje ▾” jako widget.
     let mut options = Button::new(demo.tr("Options")).dropdown(true);
     options.set_hovered(demo.options_hover);
     options.paint(paint, lay.options_button);
 
-    // Menu „☰”.
-    let burger = lay.burger;
-    paint
-        .scene
-        .fill_rounded_rect(burger, theme.radius.small, theme.colors.shade);
-    draw_burger(paint, theme.colors.text, burger, 8.0);
+    // Menu „☰” — wspólny `IconButton` z aktywnym stanem po otwarciu popovera.
+    IconButton::new(IconName::Menu)
+        .active(demo.popover == Some(Popover::Menu))
+        .filled(true)
+        .paint(paint, lay.burger);
 }
 
 fn draw_sidebar(paint: &mut PaintCtx, lay: &Layout, demo: &Demo) {
+    let theme = *paint.theme;
     let sb = lay.sidebar;
-    paint.scene.fill_rect(sb, paint.theme.colors.sidebar_bg);
+    // Nowy standard: sidebar lekko wtapia się w ciało okna (szczególnie przy glass).
+    let fill = theme.colors.sidebar_bg.lerp(theme.colors.window_bg, 0.28);
+    paint.scene.fill_rect(sb, fill);
     paint.scene.fill_rect(
         Rect::from_xywh(sb.right() - 1.0, sb.y(), 1.0, sb.height()),
-        paint.theme.colors.border,
+        theme.colors.border,
     );
 
     let mut nav = make_nav(demo);
@@ -1535,7 +1538,10 @@ fn draw_content(
     accent: Accent,
 ) {
     let theme = *paint.theme;
-    paint.scene.fill_rect(area, theme.colors.view_bg);
+    // W motywie szkła nie zamalowujemy aurory pod treścią — karty są półprzezroczyste.
+    if !libluna_widgets::glass::enabled(&theme) {
+        paint.scene.fill_rect(area, theme.colors.view_bg);
+    }
 
     let md = theme.spacing.md;
     let body = theme.typography.body.size;
@@ -1549,7 +1555,19 @@ fn draw_content(
     theme_switcher(demo, preference, demo.theme_hover).paint(paint, lay.theme_switcher);
 
     draw_row_label(paint, card, lay.accents[0], &demo.tr("Accent color"));
-    draw_accent_dots(paint, &lay.accents, accent);
+    let strip = Rect::from_xywh(
+        lay.accents[0].x(),
+        lay.accents[0].y(),
+        (lay.accents[8].right() - lay.accents[0].x()).max(1.0),
+        lay.accents[0].height(),
+    );
+    let colors: Vec<Color> = Accent::ALL.iter().map(|a| a.color()).collect();
+    let selected = Accent::ALL.iter().position(|a| *a == accent);
+    ColorSwatches::new(colors)
+        .selected(selected)
+        .dot(lay.accents[0].width())
+        .gap(10.0)
+        .paint(paint, strip);
 
     draw_row_label(paint, card, lay.language, &demo.tr("Language"));
     let codes = demo.i18n.languages();
@@ -1661,22 +1679,6 @@ fn draw_row_label(paint: &mut PaintCtx, container: Rect, control: Rect, title: &
     ActionRow::new(title).paint(paint, row, suffix);
 }
 
-fn draw_accent_dots(paint: &mut PaintCtx, dots: &[Rect; 9], accent: Accent) {
-    let theme = *paint.theme;
-    for (i, r) in dots.iter().enumerate() {
-        let a = Accent::ALL[i];
-        paint
-            .scene
-            .fill_rounded_rect(*r, r.width() / 2.0, a.color());
-        if a == accent {
-            let ring = r.inflate(Insets::splat(3.0));
-            paint
-                .scene
-                .stroke_rounded_rect(ring, ring.width() / 2.0, 2.0, theme.colors.text);
-        }
-    }
-}
-
 fn draw_statusbar(demo: &Demo, paint: &mut PaintCtx, bar: Rect) {
     let theme = *paint.theme;
     let body = theme.typography.body.size;
@@ -1702,49 +1704,6 @@ fn draw_statusbar(demo: &Demo, paint: &mut PaintCtx, bar: Rect) {
         weight::NORMAL,
         theme.colors.dim_text,
     );
-}
-
-// --- Ikony rysowane wektorowo (bez zależności od fontu) ---
-
-fn draw_plus(paint: &mut PaintCtx, color: Color, box_: Rect, arm: f64) {
-    let c = box_.center();
-    paint.scene.stroke_line(
-        Point::new(c.x - arm, c.y),
-        Point::new(c.x + arm, c.y),
-        2.0,
-        color,
-    );
-    paint.scene.stroke_line(
-        Point::new(c.x, c.y - arm),
-        Point::new(c.x, c.y + arm),
-        2.0,
-        color,
-    );
-}
-
-fn draw_burger(paint: &mut PaintCtx, color: Color, box_: Rect, arm: f64) {
-    let c = box_.center();
-    for dy in [-6.0, 0.0, 6.0] {
-        paint.scene.stroke_line(
-            Point::new(c.x - arm, c.y + dy),
-            Point::new(c.x + arm, c.y + dy),
-            2.0,
-            color,
-        );
-    }
-}
-
-/// Ikona paska bocznego: `◧` gdy widoczny, `▭` (sam kontur) gdy ukryty.
-fn draw_sidebar_icon(paint: &mut PaintCtx, color: Color, box_: Rect, filled: bool) {
-    let c = box_.center();
-    let w = 18.0;
-    let h = 14.0;
-    let outer = Rect::from_xywh(c.x - w / 2.0, c.y - h / 2.0, w, h);
-    paint.scene.stroke_rounded_rect(outer, 3.0, 1.5, color);
-    if filled {
-        let inner = Rect::from_xywh(outer.x() + 2.0, outer.y() + 2.0, w * 0.36, h - 4.0);
-        paint.scene.fill_rounded_rect(inner, 2.0, color);
-    }
 }
 
 // --- Popover „Opcje” (rozmiar ikon, sortowanie, ukryte pliki) ---
@@ -1834,12 +1793,7 @@ fn draw_options(paint: &mut PaintCtx, size: Size, lay: &Layout, demo: &Demo) {
     let body = theme.typography.body.size;
     let ol = options_layout(size, &theme, lay);
 
-    paint
-        .scene
-        .fill_rounded_rect(ol.panel, theme.radius.medium, theme.colors.card_bg);
-    paint
-        .scene
-        .stroke_rounded_rect(ol.panel, theme.radius.medium, 1.0, theme.colors.border);
+    paint_frosted_panel(paint, ol.panel, theme.radius.medium);
 
     paint.label_left(
         ol.panel.x() + md,

@@ -1,6 +1,6 @@
 [package]
 name = "xdg-desktop-portal-luna"
-version = "0.1.0"
+version = "0.5.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
 rust-version = "1.87"
@@ -11,12 +11,12 @@ description = "Natywny backend portali XDG dla Luny (FileChooser i Settings, bez
 resolver = "2"
 
 [dependencies]
-libluna-core = { path = "../../libluna/crates/libluna-core", version = "0.1.0" }
-libluna-services = { path = "../../libluna/crates/libluna-services", version = "0.1.0" }
-libluna-i18n = { package = "luna-i18n", path = "../../luna-i18n", version = "0.0.9" }
-libluna-render = { path = "../../libluna/crates/libluna-render", version = "0.1.0" }
-libluna-platform = { path = "../../libluna/crates/libluna-platform", version = "0.1.0" }
-libluna-widgets = { path = "../../libluna/crates/libluna-widgets", version = "0.1.0" }
+libluna-core = { path = "../../libluna/crates/libluna-core", version = "0.5.0" }
+libluna-services = { path = "../../libluna/crates/libluna-services", version = "0.5.0" }
+libluna-i18n = { package = "luna-i18n", path = "../../luna-i18n", version = "0.5.0" }
+libluna-render = { path = "../../libluna/crates/libluna-render", version = "0.5.0" }
+libluna-platform = { path = "../../libluna/crates/libluna-platform", version = "0.5.0" }
+libluna-widgets = { path = "../../libluna/crates/libluna-widgets", version = "0.5.0" }
 zbus = { version = "5.12.0", features = ["blocking-api"] }
 async-channel = "2.5"
 image = { version = "0.24.9", default-features = false, features = ["png", "jpeg", "gif", "webp"] }

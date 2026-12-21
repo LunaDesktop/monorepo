@@ -18,3 +18,6 @@ Clear history = Wyczyść historię
 No calculations yet = Brak obliczeń
 Standard and scientific calculator for the Luna desktop. = Kalkulator standardowy i naukowy środowiska Luna.
 All calculations run locally. No history is saved and no network requests are made. = Wszystkie obliczenia wykonują się lokalnie. Aplikacja nie zapisuje historii i nie łączy się z siecią.
+Click an entry to insert its result = Kliknij wpis, aby wstawić wynik
+Angle unit and start mode = Jednostka kąta i tryb startowy
+All calculations run locally. History stays on this device and no network requests are made. = Wszystkie obliczenia wykonują się lokalnie. Historia zostaje na tym urządzeniu i nie ma żadnych połączeń sieciowych.
