@@ -36,6 +36,7 @@ uninstall=0
 keep_old=0
 with_demo=0
 purge_stale=0
+install_deps=1
 
 say() { printf '%s\n' "$*"; }
 step() { printf '\n\033[1m%s\033[0m\n' "$*"; }
@@ -54,6 +55,8 @@ Użycie: $prog [opcje]
   --system           instalacja systemowa (domyślnie /usr/local, przez sudo)
   --prefix DIR       prefiks instalacji systemowej (domyślnie /usr/local)
   --no-build         nie buduj — użyj istniejących binarek z target/release
+  --no-deps          nie sprawdzaj/nie instaluj zależności systemowych
+  --install-deps     instaluj brakujące zależności systemowe (domyślnie w trybie systemowym)
   --dry-run          pokaż plan, nic nie zmieniaj
   --no-tui           bez dialog/whiptail — prosty wybór tekstowy
   --yes, -y          bez pytań (domyślne komponenty/tryb, albo z opcji)
@@ -156,6 +159,8 @@ while [ $# -gt 0 ]; do
         --prefix) prefix="$2"; prefix_explicit=1; shift 2 ;;
         --prefix=*) prefix="${1#*=}"; prefix_explicit=1; shift ;;
         --no-build) do_build=0; shift ;;
+        --no-deps) install_deps=0; shift ;;
+        --install-deps) install_deps=1; shift ;;
         --dry-run) dry_run=1; shift ;;
         --no-tui) no_tui=1; shift ;;
         --yes|-y) assume_yes=1; shift ;;
@@ -431,11 +436,12 @@ say "  tryb:       $mode"
 [ "$mode" = "system" ] && say "  prefiks:    $prefix"
 if [ "$uninstall" = 0 ]; then
     say "  budowanie:  $([ "$do_build" = 1 ] && echo tak || echo 'nie (--no-build)')"
+    say "  zależności: $([ "$install_deps" = 1 ] && echo 'sprawdź/instaluj' || echo 'pomijam (--no-deps)')"
 fi
 say "  dry-run:    $([ "$dry_run" = 1 ] && echo tak || echo nie)"
 
 if [ "$uninstall" = 0 ] && [ "$assume_yes" = 0 ] && [ -n "$TUI_TOOL" ]; then
-    plan_text="Komponenty: ${selected_components// /, }\nTryb: $mode$([ "$mode" = system ] && printf '\nPrefiks: %s' "$prefix")\nBudowanie: $([ "$do_build" = 1 ] && echo tak || echo nie)"
+    plan_text="Komponenty: ${selected_components// /, }\nTryb: $mode$([ "$mode" = system ] && printf '\nPrefiks: %s' "$prefix")\nBudowanie: $([ "$do_build" = 1 ] && echo tak || echo nie)\nZależności: $([ "$install_deps" = 1 ] && echo 'sprawdź/instaluj' || echo 'pomijam')"
     tui_confirm "$plan_text\n\nRozpocząć?" || { echo "Anulowano." >&2; exit 1; }
 elif [ "$uninstall" = 0 ] && [ "$assume_yes" = 0 ] && [ -t 0 ]; then
     plain_confirm "Rozpocząć?" || { echo "Anulowano." >&2; exit 1; }
@@ -465,6 +471,32 @@ if [ "$uninstall" = 1 ]; then
         run_as_target_user "${cmd[@]}"
     fi
     exit 0
+fi
+
+# ── Zależności systemowe ─────────────────────────────────────────────────────
+if [ "$install_deps" = 1 ]; then
+    if [ "$mode" = "system" ]; then
+        step "Zależności systemowe"
+        dep_cmd=(bash "$root/scripts/deps.sh" --components "$components_csv")
+        [ "$do_build" = 1 ] && dep_cmd+=(--build)
+        [ "$dry_run" = 1 ] && dep_cmd+=(--dry-run)
+        if [ "$dry_run" = 1 ] || [ "$(id -u)" -eq 0 ]; then
+            LUNA_BUILD_USER="$target_user" "${dep_cmd[@]}" \
+                || say "  UWAGA: nie udało się zainstalować zależności — kontynuuję"
+        else
+            ensure_sudo
+            sudo env "LUNA_BUILD_USER=$target_user" "${dep_cmd[@]}" \
+                || say "  UWAGA: nie udało się zainstalować zależności — kontynuuję"
+        fi
+    else
+        step "Sprawdzanie zależności systemowych (tryb --user)"
+        dep_cmd=(bash "$root/scripts/deps.sh" --check --components "$components_csv")
+        [ "$do_build" = 1 ] && dep_cmd+=(--build)
+        if ! LUNA_BUILD_USER="$target_user" "${dep_cmd[@]}"; then
+            say "  W trybie --user nie instaluję pakietów systemowych."
+            say "  Użyj trybu systemowego albo uruchom: sudo ./scripts/deps.sh --components $components_csv$([ "$do_build" = 1 ] && echo ' --build')"
+        fi
+    fi
 fi
 
 # ── Budowanie (jako zwykły użytkownik) ───────────────────────────────────────

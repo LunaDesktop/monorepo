@@ -275,8 +275,10 @@ reports this and does **not** touch the displays. When the session is started by
 may still hold master for a moment — Selene waits for it for up to ~5 s, then gives up.
 
 Environment installer (binaries + the "Luna" session + translations + themes).
-The main root installer has a TUI with component selection (builds as your user, installs
-system-wide via sudo or per-user into `~/.local`, and configures greetd when `greeter` is selected):
+The main root installer has a TUI with component selection (installs missing system dependencies
+for the selected components, builds as your user, installs system-wide via sudo or per-user into
+`~/.local`, and configures greetd when `greeter` is selected). libLuna itself is linked statically
+into the binaries; the installer only lays down its data files and the `libluna-eq.so` plugin:
 
 ```sh
 ./install.sh                                                 # TUI: choose components and mode
@@ -290,6 +292,7 @@ Lower-level CLI (`scripts/install.sh`) is still available for advanced use:
 ./scripts/install.sh --destdir /tmp/luna-test --prefix /usr   # test without system changes
 sudo ./scripts/install.sh --prefix /usr                        # system installation
 ./scripts/install.sh --components selene,luna,terminal        # selected components only
+./scripts/deps.sh --check --components selene,luna --build    # check system dependencies
 ```
 
 Session files: `de/session/luna-session` (launcher) and `de/session/selene.desktop`

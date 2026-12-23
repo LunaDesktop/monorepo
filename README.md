@@ -102,6 +102,7 @@ luna/                        # meta-repository (dev + integration)
   packaging/                 # PaganOS recipes
   install.sh                 # main installer: TUI, component selection, build + install + configure
   scripts/install.sh         # advanced installer: whole environment / selected components
+  scripts/deps.sh            # system dependency check/install (pag/pacman/apt/dnf)
   Makefile                   # shared build/test/install
 ```
 
@@ -241,6 +242,16 @@ Components are grouped as:
 - optional: `installer`, `iso`, `demo` — **off by default**. `installer` and `iso` are only
   needed for live/ISO images, and `demo` is widget documentation for developers.
 
+**libLuna and dependencies:** libLuna is a Rust library linked statically into every binary, so
+there is no separate libLuna runtime package to install. The installer places its runtime data
+(translations, themes, license) and the `libluna-eq.so` LADSPA plugin, and it checks/installs the
+system dependencies needed by the selected components (`libxkbcommon`, DejaVu fonts, Mesa/GBM,
+libinput, libseat, systemd/udev, XWayland, xdg-desktop-portal backends, per-app tools such as
+`ffmpeg`/`poppler`/`bsdtar`/`bubblewrap`, plus build dependencies: Rust, `pkg-config` and headers).
+This uses `pag` on PaganOS, `pacman` on Arch, `apt-get` on Debian/Ubuntu or `dnf` on Fedora;
+`--no-deps` skips it and `./scripts/deps.sh --components ...` can be run standalone. In `--user`
+mode the installer only reports missing system packages.
+
 The default selection is the environment plus the applications (no `installer`, `iso` or
 `demo`). You can also pass everything on the command line:
 
@@ -260,9 +271,10 @@ sudo ./install.sh --uninstall --components files
 ```
 
 Useful flags: `--components LIST` (comma- or space-separated, repeatable), `--only NAME`,
-`--user`, `--system`, `--prefix DIR`, `--no-build`, `--dry-run`, `--no-tui`, `--yes`,
-`--uninstall`, `--keep-old`, `--with-demo`, `--purge-stale`. Run `./install.sh --help` for
-the full list.
+`--user`, `--system`, `--prefix DIR`, `--no-build`, `--no-deps`, `--install-deps`, `--dry-run`,
+`--no-tui`, `--yes`, `--uninstall`, `--keep-old`, `--with-demo`, `--purge-stale`.
+Run `./install.sh --help` for the full list. System dependency check/install can also be run
+alone: `./scripts/deps.sh --check --components selene,luna,files --build`.
 
 ### Advanced: `scripts/install.sh`
 
@@ -289,6 +301,10 @@ sudo ./scripts/install.sh --prefix /usr --only terminal
 # preview the plan without changes / build only
 ./scripts/install.sh --dry-run
 ./scripts/install.sh --build-only --components files
+
+# check/install system dependencies for selected components
+sudo ./scripts/deps.sh --components selene,luna,files --build
+./scripts/deps.sh --check --components media --build
 
 # system installation / removal
 sudo ./scripts/install.sh --prefix /usr

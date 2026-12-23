@@ -39,6 +39,7 @@ wpisy `.desktop`, portale XDG, przykładowy greetd).
 ./install.sh --user --components files,editor  # aplikacje do ~/.local
 ./scripts/install.sh --components selene,luna,terminal  # zaawansowane CLI
 ./scripts/install.sh --only terminal  # nadal działa: tylko terminal
+./scripts/deps.sh --check --components selene,luna --build  # sprawdź zależności systemowe
 ```
 
 Odpowiedniki przez `make`: `make build`, `make check`, `make test`,

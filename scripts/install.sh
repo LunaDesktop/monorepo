@@ -72,6 +72,7 @@ user_install=0
 components=""
 with_demo=0
 build_only=0
+install_deps=0
 
 # Znajduje cargo: $CARGO → PATH → typowe lokalizacje rustup/systemowe.
 find_cargo() {
@@ -114,6 +115,7 @@ Użycie: $prog [opcje]
   --components LIST  to samo co --only, ale dla listy komponentów
                    (np. --components selene,luna,files,editor)
   --build-only     tylko zbuduj wybrane komponenty (bez instalowania)
+  --install-deps   doinstaluj brakujące zależności systemowe (scripts/deps.sh)
   --with-demo      doinstaluj demo/galerię widgetów (luna-demo, luna-gallery,
                    luna-showcase). Domyślnie pomijane — to narzędzie dla
                    deweloperów, nie część pulpitu dla zwykłego użytkownika.
@@ -163,6 +165,7 @@ while [ $# -gt 0 ]; do
         --components) add_component_list "$2"; shift 2 ;;
         --components=*) add_component_list "${1#*=}"; shift ;;
         --build-only) build_only=1; shift ;;
+        --install-deps) install_deps=1; shift ;;
         --with-demo) with_demo=1; shift ;;
         -h|--help) usage; exit 0 ;;
         *) echo "nieznana opcja: $1" >&2; usage; exit 2 ;;
@@ -517,6 +520,19 @@ if [ "$uninstall" = 1 ]; then
     remove_installed
     say "Gotowe."
     exit 0
+fi
+
+if [ "$install_deps" = 1 ]; then
+    step "Zależności systemowe"
+    deps_components="${components:-base selene luna greeter portal icons settings files media clock calculator tasks store welcome installer iso editor email terminal clipboard package}"
+    dep_cmd=(bash "$root/scripts/deps.sh" --components "${deps_components// /,}")
+    [ "$do_build" = 1 ] && dep_cmd+=(--build)
+    [ "$dry_run" = 1 ] && dep_cmd+=(--dry-run)
+    if [ "$user_install" = 1 ]; then
+        "${dep_cmd[@]}" --check || say "  (tryb --user: zainstaluj zależności systemowo)"
+    else
+        LUNA_BUILD_USER="${SUDO_USER:-}" "${dep_cmd[@]}" || true
+    fi
 fi
 
 if [ "$do_build" = 1 ]; then
