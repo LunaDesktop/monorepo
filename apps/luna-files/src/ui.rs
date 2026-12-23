@@ -2080,6 +2080,9 @@ pub fn handle_events(
         match event {
             Event::PointerButton(pe) => match (pe.button, pe.state) {
                 (PointerButton::Left, ButtonState::Pressed) => {
+                    // Nowe wciśnięcie zawsze kończy ewentualny stary prostokąt
+                    // (np. gdy zwolnienie przycisku przyszło poza oknem).
+                    app.marquee = None;
                     on_left_press(app, pe.position, pe.modifiers, &lay, &ch, size, theme, text)
                 }
                 (PointerButton::Left, ButtonState::Released) => {
@@ -2282,6 +2285,7 @@ pub fn handle_events(
             }
             Event::PointerLeave => {
                 app.pointer = None;
+                app.marquee = None;
                 app.controls_hover = None;
                 app.tab_hover = None;
                 app.path_hover = None;
@@ -2322,6 +2326,10 @@ pub fn handle_events(
                 }
             }
             Event::Key(ke) if ke.state == ButtonState::Pressed => {
+                // Klawiatura przejmuje kontrolę: nie zostawiaj aktywnego
+                // zaznaczania prostokątem (inaczej kolejny ruch myszy nadpisałby
+                // np. wynik Ctrl+A).
+                app.marquee = None;
                 on_key(app, ke, &lay, &ch, size, theme, text)
             }
             Event::Paste(text) => paste_text_into(app, &text),
@@ -2628,17 +2636,17 @@ fn on_left_release(
     size: Size,
     theme: &Theme,
 ) {
+    if app.marquee.is_some() {
+        update_marquee(app, p, lay, theme);
+        app.marquee = None;
+        app.tooltip = None;
+        return;
+    }
     if app
         .panes
         .iter_mut()
         .any(|pane| pane.scroll.release() == ScrollDrag::Captured)
     {
-        return;
-    }
-    if app.marquee.is_some() {
-        update_marquee(app, p, lay, theme);
-        app.marquee = None;
-        app.tooltip = None;
         return;
     }
     let Some(drag) = app.drag.take() else {
@@ -2802,6 +2810,7 @@ fn on_right_press(
     theme: &Theme,
     text: &dyn TextLayout,
 ) {
+    app.marquee = None;
     app.tooltip = None;
     app.drag = None;
     if let Some(context) = &app.context {
@@ -2869,8 +2878,6 @@ fn on_right_press(
     }
 }
 
-/// Środkowy przycisk myszy: otwiera folder (albo miejsce z panelu bocznego)
-/// w nowej karcie — jak w Nautilusie. Dla plików nic nie robi.
 /// Updates the rubber-band selection rectangle and selects every item it touches.
 fn update_marquee(app: &mut App, p: Point, lay: &Layout, theme: &Theme) {
     let Some(marquee) = app.marquee.as_mut() else {
@@ -2947,6 +2954,8 @@ fn on_middle_paste(app: &mut App, p: Point, ch: &Chrome) -> bool {
     false
 }
 
+/// Środkowy przycisk myszy: otwiera folder (albo miejsce z panelu bocznego)
+/// w nowej karcie — jak w Nautilusie. Dla plików nic nie robi.
 fn on_middle_press(app: &mut App, p: Point, lay: &Layout, theme: &Theme) {
     app.tooltip = None;
     app.drag = None;
@@ -4982,6 +4991,103 @@ mod tests {
             &text,
         );
         assert!(app.panes[0].view.selected_indices().is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn ctrl_a_selects_all_and_survives_pointer_motion() {
+        let root = std::env::temp_dir().join(format!("luna-files-ctrl-a-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        for name in ["a.txt", "b.txt", "c.txt"] {
+            std::fs::write(root.join(name), b"x").unwrap();
+        }
+        let mut app = App::new(root.clone());
+        let theme = Theme::light();
+        let text = TextEngine::system();
+        let size = Size::new(1120.0, 720.0);
+        let keys = libluna_core::Modifiers {
+            ctrl: true,
+            ..libluna_core::Modifiers::default()
+        };
+        handle_events(
+            &mut app,
+            &[
+                Event::Key(KeyEvent {
+                    keysym: 0x61,
+                    keycode: 0,
+                    text: None,
+                    state: ButtonState::Pressed,
+                    modifiers: keys,
+                    repeat: false,
+                }),
+                Event::PointerMotion {
+                    position: Point::new(100.0, 300.0),
+                    modifiers: libluna_core::Modifiers::default(),
+                },
+            ],
+            size,
+            &theme,
+            &text,
+        );
+        assert_eq!(app.panes[0].view.selected_indices().len(), 3);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn pointer_leave_cancels_marquee_so_ctrl_a_stays_selected() {
+        let root =
+            std::env::temp_dir().join(format!("luna-files-ctrl-a-marquee-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        for name in ["a.txt", "b.txt"] {
+            std::fs::write(root.join(name), b"x").unwrap();
+        }
+        let mut app = App::new(root.clone());
+        let theme = Theme::light();
+        let text = TextEngine::system();
+        let size = Size::new(1120.0, 720.0);
+        let lay = layout(&app, size, &theme, &text);
+        let pr = pane_rects(&app, &lay, 0, &theme);
+        let rows = file_rows(&app.panes[0], pr.items);
+        let empty = Point::new(
+            rows.x() + 30.0,
+            rows.y() + 2.0 * theme.metrics.itemview.row_h + 16.0,
+        );
+        let none = libluna_core::Modifiers::default();
+        let ctrl = libluna_core::Modifiers {
+            ctrl: true,
+            ..libluna_core::Modifiers::default()
+        };
+        handle_events(
+            &mut app,
+            &[
+                Event::PointerButton(libluna_core::PointerEvent {
+                    position: empty,
+                    button: PointerButton::Left,
+                    state: ButtonState::Pressed,
+                    modifiers: none,
+                }),
+                Event::PointerLeave,
+                Event::Key(KeyEvent {
+                    keysym: 0x61,
+                    keycode: 0,
+                    text: None,
+                    state: ButtonState::Pressed,
+                    modifiers: ctrl,
+                    repeat: false,
+                }),
+                Event::PointerMotion {
+                    position: Point::new(120.0, 320.0),
+                    modifiers: none,
+                },
+            ],
+            size,
+            &theme,
+            &text,
+        );
+        assert!(app.marquee.is_none());
+        assert_eq!(app.panes[0].view.selected_indices().len(), 2);
         let _ = std::fs::remove_dir_all(&root);
     }
 
