@@ -332,6 +332,23 @@ a running session, you can run `SELENE_BACKEND=nested selene` (a window on the c
 `luna-shell`. If the session immediately returns to the login manager, check `XDG_RUNTIME_DIR` —
 Selene and `luna-session` pick it as a fallback themselves. Details: `de/README.md`.
 
+## CI and release artifacts
+
+- `.github/workflows/ci.yml` runs on pushes, pull requests and manual dispatches: the
+dependency-direction guard, installer/shell syntax checks, a non-interactive installer
+dry-run, systemd unit verification (`luna-store-update`) and the test suite split into
+parallel workspace groups (libLuna, shell/logon, Selene and the applications).
+- `.github/workflows/release.yml` runs for `v*` tags (and manually via dispatcher): it builds
+all workspaces in release mode, stages the default desktop set with
+`scripts/install.sh --no-build --destdir ... --prefix /usr`, and publishes
+`luna-desktop-<version>-linux-x86_64.tar.gz` with a matching `.sha256` file as a GitHub
+Release asset (or as a workflow artifact on manual runs).
+
+```bash
+tar -xzf luna-desktop-0.5.0-linux-x86_64.tar.gz   # paths starting with usr/
+sudo tar -xzf luna-desktop-0.5.0-linux-x86_64.tar.gz -C /
+```
+
 ## Building your own app on libLuna
 
 The fastest path is the **`libluna` facade** — one dependency instead of four. Three ways:

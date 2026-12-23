@@ -8,14 +8,98 @@ on:
 permissions:
   contents: write
 
+env:
+  CARGO_TERM_COLOR: always
+
 jobs:
   release:
+    name: Build i wydanie
     runs-on: ubuntu-24.04
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
     steps:
       - uses: actions/checkout@v4
 
-      - name: Release
-        if: startsWith(github.ref, 'refs/tags/')
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-release-cargo-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-release-cargo-
+
+      - name: Zależności budowania i pakowania
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config librsvg2-bin \
+            libxkbcommon-dev libwayland-dev libinput-dev libsystemd-dev \
+            libudev-dev libseat-dev libdrm-dev libgbm-dev libegl-dev \
+            libgl-dev libx11-dev
+
+      - name: Build release
+        run: ./scripts/workspaces.sh build --release
+
+      - name: Zbuduj paczkę LunaDesktop
+        run: |
+          set -eu
+          VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' libluna/Cargo.toml | head -n1)"
+          if [ "${GITHUB_REF_TYPE:-}" = "tag" ]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+          fi
+          [ -n "$VERSION" ] || { echo "nie wykryto wersji" >&2; exit 1; }
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+
+          STAGE="$RUNNER_TEMP/luna-stage"
+          rm -rf "$STAGE"
+          ./scripts/install.sh --no-build --destdir "$STAGE" --prefix /usr \
+            --components base,selene,luna,greeter,portal,icons,settings,files,media,clock,calculator,tasks,store,welcome,editor,email,terminal,clipboard,package
+
+          mkdir -p "$STAGE/usr/share/doc/luna-desktop"
+          cp README.md LICENSE "$STAGE/usr/share/doc/luna-desktop/"
+          cat > "$STAGE/usr/share/doc/luna-desktop/INSTALL.txt" <<EOF
+          LunaDesktop ${VERSION} — paczka binarna (Linux x86_64)
+
+          1. Rozpakuj archiwum do katalogu głównego (wymaga uprawnień administratora):
+
+                 sudo tar -xzf luna-desktop-${VERSION}-linux-x86_64.tar.gz -C /
+
+             Pliki trafiają do /usr/bin, /usr/share, /usr/lib/systemd/user
+             oraz /usr/share/luna.
+
+          2. Zależności systemowe możesz doinstalować z drzewa źródeł:
+
+                 sudo ./scripts/deps.sh --components base,selene,luna,greeter,portal,icons,settings,files,media,clock,calculator,tasks,store,welcome,editor,email,terminal,clipboard,package
+
+          3. Timer aktualizacji Sklepu włącza sesja Luna przy logowaniu. Ręcznie:
+
+                 systemctl --user enable --now luna-store-update.timer
+
+          Szczegóły: README.md w repozytorium https://github.com/LunaDesktop/monorepo
+          EOF
+
+          OUTPUT="luna-desktop-${VERSION}-linux-x86_64.tar.gz"
+          tar -C "$STAGE" -czf "$OUTPUT" usr
+          sha256sum "$OUTPUT" > "${OUTPUT%.tar.gz}.sha256"
+          ls -lh "$OUTPUT" "${OUTPUT%.tar.gz}.sha256"
+
+      - name: Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: luna-desktop-linux-x86_64
+          path: |
+            luna-desktop-*.tar.gz
+            luna-desktop-*.sha256
+
+      - name: GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
+          files: |
+            luna-desktop-*.tar.gz
+            luna-desktop-*.sha256

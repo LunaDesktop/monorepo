@@ -123,6 +123,14 @@ make install-terminal
 sudo ./scripts/install.sh --prefix /usr --only terminal
 ```
 
+## CI i wydania z GitHub Actions
+
+- `ci.yml` — guard zależności, składnia skryptów, dry-run instalatora, weryfikacja
+  jednostek systemd i testy workspace'ów w równoległych grupach.
+- `release.yml` — na tagu `v*` (albo ręcznie) buduje `--release`, składa domyślny
+  zestaw pulpitu przez `scripts/install.sh --destdir` i publikuje
+  `luna-desktop-<wersja>-linux-x86_64.tar.gz` + `.sha256` w GitHub Release.
+
 ## Kolejność wydań
 
 Ponieważ pakiety zależą od siebie, przy zmianie API libLuny zachowaj kolejność:

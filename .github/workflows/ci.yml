@@ -1,0 +1,102 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  guard:
+    name: Guard zależności i skryptów
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Guard architektury zależności
+        run: python3 scripts/check-deps.py
+
+      - name: Składnia i pomoc skryptów
+        run: |
+          bash -n install.sh scripts/install.sh scripts/deps.sh
+          sh -n de/session/luna-session
+          ./install.sh --help >/dev/null
+          ./scripts/install.sh --help >/dev/null
+          ./scripts/deps.sh --help >/dev/null
+          ./scripts/deps.sh --print --components selene,luna,files >/dev/null
+
+      - name: Dry-run instalatora
+        run: ./install.sh --dry-run --yes --no-deps --user --components base
+
+      - name: Jednostki systemd
+        run: |
+          mkdir -p .ci-bin
+          printf '#!/bin/sh\n' > .ci-bin/luna-store-update
+          chmod +x .ci-bin/luna-store-update
+          sed "s|@LUNA_STORE_UPDATE@|$PWD/.ci-bin/luna-store-update|" \
+            de/systemd/luna-store-update.service > /tmp/luna-store-update.service
+          systemd-analyze verify /tmp/luna-store-update.service \
+            de/systemd/luna-store-update.timer
+
+  test:
+    name: Testy (${{ matrix.name }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: libluna
+            workspaces: libluna luna-i18n luna-region
+          - name: shell-logon
+            workspaces: luna luna-greeter
+          - name: selene
+            workspaces: selene
+          - name: apps-1
+            workspaces: apps/luna-files apps/luna-media apps/luna-editor apps/luna-terminal apps/luna-clock apps/luna-calculator
+          - name: apps-2
+            workspaces: apps/luna-store apps/luna-settings apps/luna-welcome apps/luna-installer apps/luna-iso apps/luna-tasks
+          - name: apps-3
+            workspaces: apps/email apps/clipboard apps/luna-package apps/luna-package-gui apps/luna-eq apps/luna-demo apps/xdg-desktop-portal-luna
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-cargo-
+
+      - name: Zależności systemowe (nagłówki)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config \
+            libxkbcommon-dev libwayland-dev libinput-dev libsystemd-dev \
+            libudev-dev libseat-dev libdrm-dev libgbm-dev libegl-dev \
+            libgl-dev libx11-dev
+
+      - name: Testy workspace'ów
+        run: |
+          set -eu
+          for ws in ${{ matrix.workspaces }}; do
+            echo "::group::cargo test $ws"
+            # Na llvmpipe (CPU) znany jest środowiskowy fail testu eksportu dmabuf —
+            # pomijamy go w CI, reszta testów GPU/CPU musi przejść.
+            cargo test --manifest-path "$ws/Cargo.toml" --locked --tests -- \
+              --skip dmabuf_import_roundtrip_from_egl_export
+            echo "::endgroup::"
+          done
