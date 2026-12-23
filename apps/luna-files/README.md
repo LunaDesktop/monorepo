@@ -27,8 +27,11 @@ Available binaries:
 - **tiles with truncated names** (ellipsis, without overlapping neighboring tiles)
   and an **info tooltip** after hovering for a moment (name, type, size, date, path);
 - **dragging files** with the mouse: dropping onto a folder (including the other panel),
-  a sidebar place, a mounted medium or the Trash moves the selection;
-  `Ctrl` while dragging copies, and the target is highlighted (Trash in red);
+  a sidebar place, a mounted medium or the Trash moves the selection — including a
+  **multi-selection grabbed by any of its selected items** (a plain click on an
+  already-selected item keeps the group so it can be dragged; releasing without
+  movement narrows the selection to that one item); `Ctrl` while dragging copies,
+  and the target is highlighted (Trash in red);
 - **dragging outside the window** (Wayland DnD): when the drag leaves the window, files
   go to the compositor as `text/uri-list` + `text/plain` (`file://…`), so they can
   be dropped into a browser (upload field), another file manager, an editor

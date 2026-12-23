@@ -322,6 +322,14 @@ pub struct ExternalDrag {
 #[derive(Debug, Clone)]
 pub struct DragState {
     pub paths: Vec<PathBuf>,
+    /// Panel, z którego rozpoczęto przeciąganie.
+    pub pane: usize,
+    /// Po zwolnieniu bez przeciągania zaznacz tylko ten element.
+    ///
+    /// Zwykły klik na elemencie będącym częścią wielokrotnego zaznaczenia
+    /// zachowuje cały wybór (żeby dało się przeciągnąć wszystkie pozycje
+    /// razem); dopiero kliknięcie bez ruchu zawęża zaznaczenie do jednej pozycji.
+    pub collapse_to: Option<usize>,
     /// Punkt wciśnięcia (do progu rozpoczęcia przeciągania).
     pub start: Point,
     /// Czy przekroczono próg ruchu (dopiero wtedy rysujemy „ducha”).

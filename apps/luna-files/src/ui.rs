@@ -2519,10 +2519,19 @@ fn on_left_press(
                 }
             } else {
                 app.last_click = Some((index, now));
+                let was_selected = app.panes[i].view.is_selected(index);
+                let multi = app.panes[i].view.selected_indices().len() > 1;
+                let mut collapse_to = None;
                 if mods.ctrl {
                     app.panes[i].view.toggle_selected(index);
                 } else if mods.shift {
                     app.panes[i].view.select_range(index);
+                } else if was_selected && multi {
+                    // Standardowe zachowanie menedżerów plików: klik na elemencie
+                    // już zaznaczonym w wielokrotnym wyborze nie zeruje zaznaczenia
+                    // od razu — można chwycić i przeciągnąć wszystkie zaznaczone
+                    // pozycje razem. Dopiero puszczenie bez ruchu zawęża wybór.
+                    collapse_to = Some(index);
                 } else {
                     app.panes[i].view.set_selected(Some(index));
                 }
@@ -2532,6 +2541,8 @@ fn on_left_press(
                 if !paths.is_empty() {
                     app.drag = Some(DragState {
                         paths,
+                        pane: i,
+                        collapse_to,
                         start: p,
                         active: false,
                         copy: mods.ctrl,
@@ -2568,6 +2579,14 @@ fn on_left_release(
         return;
     };
     if !drag.active {
+        // Kliknięcie (bez przeciągnięcia) zaznaczonego elementu zawęża
+        // wielokrotny wybór do tej jednej pozycji.
+        if let Some(index) = drag.collapse_to {
+            if let Some(pane) = app.panes.get_mut(drag.pane) {
+                pane.view.set_selected(Some(index));
+                pane.preview_cache = None;
+            }
+        }
         return;
     }
     // Awaryjnie: puszczenie poza oknem bez wcześniejszego ruchu granicznego.
@@ -4308,6 +4327,8 @@ mod tests {
         let path = std::env::temp_dir().join("przenies.txt");
         app.drag = Some(DragState {
             paths: vec![path.clone()],
+            pane: 0,
+            collapse_to: None,
             start: Point::new(10.0, 10.0),
             active: true,
             copy: false,
@@ -4333,6 +4354,8 @@ mod tests {
         let path = std::env::temp_dir().join("poza-oknem.txt");
         app.drag = Some(DragState {
             paths: vec![path.clone()],
+            pane: 0,
+            collapse_to: None,
             start: Point::new(10.0, 10.0),
             active: true,
             copy: false,
@@ -4415,6 +4438,152 @@ mod tests {
             app.drain_ops();
         }
         assert!(target.exists(), "plik powinien zostać przeniesiony");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn dragging_multi_selection_moves_all_selected_items() {
+        let root =
+            std::env::temp_dir().join(format!("luna-files-drag-multi-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("cel")).unwrap();
+        for name in ["a.txt", "b.txt", "c.txt"] {
+            std::fs::write(root.join(name), b"x").unwrap();
+        }
+        let mut app = App::new(root.clone());
+        let theme = Theme::light();
+        let text = TextEngine::system();
+        let size = Size::new(1120.0, 720.0);
+        let lay = layout(&app, size, &theme, &text);
+        let pr = pane_rects(&app, &lay, 0, &theme);
+        let rows = file_rows(&app.panes[0], pr.items);
+        let entries = app.panes[0].dir.visible_entries();
+        let index_of = |name: &str| entries.iter().position(|e| e.name == name).unwrap();
+        let pos_of = |name: &str| {
+            app.panes[0]
+                .view
+                .slot_rect(rows, index_of(name), &theme)
+                .center()
+        };
+        let a_pos = pos_of("a.txt");
+        let b_pos = pos_of("b.txt");
+        let cel_pos = pos_of("cel");
+        let ctrl = Modifiers {
+            ctrl: true,
+            ..Modifiers::default()
+        };
+        let none = Modifiers::default();
+        let button = |position, state, modifiers| {
+            Event::PointerButton(libluna_core::PointerEvent {
+                position,
+                button: PointerButton::Left,
+                state,
+                modifiers,
+            })
+        };
+
+        // Ctrl+klik zaznacza dwa pliki (a.txt i b.txt).
+        handle_events(
+            &mut app,
+            &[
+                button(a_pos, ButtonState::Pressed, ctrl),
+                button(a_pos, ButtonState::Released, ctrl),
+                button(b_pos, ButtonState::Pressed, ctrl),
+                button(b_pos, ButtonState::Released, ctrl),
+            ],
+            size,
+            &theme,
+            &text,
+        );
+        assert_eq!(app.panes[0].view.selected_indices().len(), 2);
+
+        // Zwykły klik na już zaznaczonym pliku + ruch + upuszczenie na folder:
+        // cały wielokrotny wybór powinien zostać przeniesiony razem.
+        handle_events(
+            &mut app,
+            &[
+                button(a_pos, ButtonState::Pressed, none),
+                Event::PointerMotion {
+                    position: Point::new(a_pos.x + 12.0, a_pos.y + 6.0),
+                    modifiers: none,
+                },
+                Event::PointerMotion {
+                    position: cel_pos,
+                    modifiers: none,
+                },
+                button(cel_pos, ButtonState::Released, none),
+            ],
+            size,
+            &theme,
+            &text,
+        );
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline
+            && !(root.join("cel/a.txt").exists() && root.join("cel/b.txt").exists())
+        {
+            std::thread::sleep(Duration::from_millis(10));
+            app.drain_ops();
+        }
+        assert!(root.join("cel/a.txt").exists(), "a.txt powinien być w cel");
+        assert!(root.join("cel/b.txt").exists(), "b.txt powinien być w cel");
+        assert!(!root.join("a.txt").exists() && !root.join("b.txt").exists());
+        assert!(root.join("c.txt").exists(), "niezaznaczony c.txt zostaje");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn plain_click_on_multi_selection_collapses_after_release() {
+        let root =
+            std::env::temp_dir().join(format!("luna-files-click-collapse-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("a.txt"), b"x").unwrap();
+        std::fs::write(root.join("b.txt"), b"x").unwrap();
+        let mut app = App::new(root.clone());
+        let theme = Theme::light();
+        let text = TextEngine::system();
+        let size = Size::new(1120.0, 720.0);
+        let lay = layout(&app, size, &theme, &text);
+        let pr = pane_rects(&app, &lay, 0, &theme);
+        let rows = file_rows(&app.panes[0], pr.items);
+        let entries = app.panes[0].dir.visible_entries();
+        let a_index = entries.iter().position(|e| e.name == "a.txt").unwrap();
+        let b_index = entries.iter().position(|e| e.name == "b.txt").unwrap();
+        let a_pos = app.panes[0].view.slot_rect(rows, a_index, &theme).center();
+        let b_pos = app.panes[0].view.slot_rect(rows, b_index, &theme).center();
+        let ctrl = Modifiers {
+            ctrl: true,
+            ..Modifiers::default()
+        };
+        let none = Modifiers::default();
+        let button = |position, state, modifiers| {
+            Event::PointerButton(libluna_core::PointerEvent {
+                position,
+                button: PointerButton::Left,
+                state,
+                modifiers,
+            })
+        };
+        handle_events(
+            &mut app,
+            &[
+                button(a_pos, ButtonState::Pressed, ctrl),
+                button(a_pos, ButtonState::Released, ctrl),
+                button(b_pos, ButtonState::Pressed, ctrl),
+                button(b_pos, ButtonState::Released, ctrl),
+                button(a_pos, ButtonState::Pressed, none),
+                button(a_pos, ButtonState::Released, none),
+            ],
+            size,
+            &theme,
+            &text,
+        );
+        assert_eq!(
+            app.panes[0].view.selected_indices(),
+            &[a_index],
+            "kliknięcie bez przeciągania zawęża zaznaczenie do jednej pozycji"
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 
