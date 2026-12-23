@@ -10,7 +10,7 @@
 
 pkgname: luna-package
 pkgver: '0.5.0'
-pkgrel: '1'
+pkgrel: '2'
 pkgdesc: 'Uniwersalny launcher paczek (deb, rpm, Arch, AppImage, pag) z sandboxem bubblewrap'
 url: 'https://git.paganlinux.eu/luna.git'
 arch: x86_64
@@ -48,7 +48,13 @@ build: |
   install -Dm644 apps/luna-package/README.md \
       "${PKGDIR}/usr/share/doc/${pkgname}/README.md"
   install -Dm644 LICENSE "${PKGDIR}/usr/share/licenses/${pkgname}/LICENSE"
+hooks:
+  post-install: |
+    if command -v update-mime-database >/dev/null 2>&1; then
+        update-mime-database /usr/share/mime 2>/dev/null || true
+    fi
+    if command -v update-desktop-database >/dev/null 2>&1; then
+        update-desktop-database -q /usr/share/applications 2>/dev/null || true
+    fi
 package: |
-  # Odświeżenie baz MIME/menu w katalogu pakunku (jeśli narzędzia są dostępne).
-  update-mime-database "${PKGDIR}/usr/share/mime" 2>/dev/null || true
-  update-desktop-database "${PKGDIR}/usr/share/applications" 2>/dev/null || true
+  true
