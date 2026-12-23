@@ -35,8 +35,10 @@ wpisy `.desktop`, portale XDG, przykładowy greetd).
 ./scripts/workspaces.sh test-doc   # doctesty (wymaga rustdoc w PATH)
 ./scripts/workspaces.sh lock       # odśwież Cargo.lock po zmianie wersji
 
-./scripts/install.sh                  # całe środowisko
-./scripts/install.sh --only terminal  # tylko terminal
+./install.sh                          # TUI: wybór komponentów, build + instalacja + konfiguracja
+./install.sh --user --components files,editor  # aplikacje do ~/.local
+./scripts/install.sh --components selene,luna,terminal  # zaawansowane CLI
+./scripts/install.sh --only terminal  # nadal działa: tylko terminal
 ```
 
 Odpowiedniki przez `make`: `make build`, `make check`, `make test`,

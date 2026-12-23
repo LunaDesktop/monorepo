@@ -274,11 +274,22 @@ Note: DRM mode takes over the screen (page-flip); when your session holds master
 reports this and does **not** touch the displays. When the session is started by a login manager, the greeter
 may still hold master for a moment — Selene waits for it for up to ~5 s, then gives up.
 
-Environment installer (binaries + the "Luna" session + translations + themes) — `scripts/install.sh`:
+Environment installer (binaries + the "Luna" session + translations + themes).
+The main root installer has a TUI with component selection (builds as your user, installs
+system-wide via sudo or per-user into `~/.local`, and configures greetd when `greeter` is selected):
+
+```sh
+./install.sh                                                 # TUI: choose components and mode
+./install.sh --user --components files,editor                # selected apps into ~/.local
+./install.sh --system --components selene,luna,greeter       # system install
+```
+
+Lower-level CLI (`scripts/install.sh`) is still available for advanced use:
 
 ```sh
 ./scripts/install.sh --destdir /tmp/luna-test --prefix /usr   # test without system changes
 sudo ./scripts/install.sh --prefix /usr                        # system installation
+./scripts/install.sh --components selene,luna,terminal        # selected components only
 ```
 
 Session files: `de/session/luna-session` (launcher) and `de/session/selene.desktop`

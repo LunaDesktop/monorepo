@@ -45,6 +45,8 @@
 #   ./scripts/install.sh --dry-run            # tylko pokaż, co zostanie zrobione
 #   sudo ./scripts/install.sh --uninstall     # usuń zainstalowane pliki
 #   sudo ./scripts/install.sh --only terminal # aktualizuj TYLKO terminal (nie całe środowisko)
+#   ./scripts/install.sh --components selene,luna,files,editor  # wybrane komponenty
+#   ./scripts/install.sh --build-only --components files        # tylko zbuduj (bez instalacji)
 #   sudo ./scripts/install.sh --with-demo     # doinstaluj demo/galerię widgetów (dev)
 #   sudo ./scripts/install.sh --keep-old      # nadpisz pliki bez usuwania starej wersji
 #   ./scripts/install.sh --user --only store  # instalacja bez roota do ~/.local
@@ -67,8 +69,9 @@ uninstall=0
 keep_old=0
 purge_stale=0
 user_install=0
-only=""
+components=""
 with_demo=0
+build_only=0
 
 # Znajduje cargo: $CARGO → PATH → typowe lokalizacje rustup/systemowe.
 find_cargo() {
@@ -103,10 +106,14 @@ Użycie: $prog [opcje]
   --purge-stale    usuń z PATH inne kopie selene/luna-* (np. stare /usr/bin/selene),
                    które sesja mogłaby uruchomić zamiast nowej instalacji
   --user           instalacja bez roota do ~/.local (bin, share, aplikacje)
-  --only NAME      tylko jeden komponent: base, selene, luna, greeter,
-                   demo, settings, files, media, clock, calculator, tasks,
-                   store, welcome, installer, editor, email, terminal, portal,
-                   package, clipboard, icons, iso
+  --only NAME      wybrany komponent (można podawać wielokrotnie lub listę
+                   po przecinku): base, selene, luna, greeter, demo, settings,
+                   files, media, clock, calculator, tasks, store, welcome,
+                   installer, editor, email, terminal, portal, package,
+                   clipboard, icons, iso
+  --components LIST  to samo co --only, ale dla listy komponentów
+                   (np. --components selene,luna,files,editor)
+  --build-only     tylko zbuduj wybrane komponenty (bez instalowania)
   --with-demo      doinstaluj demo/galerię widgetów (luna-demo, luna-gallery,
                    luna-showcase). Domyślnie pomijane — to narzędzie dla
                    deweloperów, nie część pulpitu dla zwykłego użytkownika.
@@ -115,6 +122,28 @@ Użycie: $prog [opcje]
 Zmienne: CARGO (domyślnie: cargo), PREFIX, DESTDIR,
          LUNA_SYSTEM_NAME (nadpisuje nazwę systemu w tytule/launcherze)
 EOF
+}
+
+allowed_components="base selene luna greeter demo settings files media clock calculator tasks store welcome installer editor email terminal portal package clipboard icons iso"
+
+add_component() {
+    local c="$1"
+    case " $allowed_components " in
+        *" $c "*) ;;
+        *) echo "nieznany komponent: $c (dozwolone: ${allowed_components// /, })" >&2; exit 2 ;;
+    esac
+    case " $components " in
+        *" $c "*) ;;
+        *) components="${components:+$components }$c" ;;
+    esac
+}
+
+add_component_list() {
+    local raw="${1//,/ }" item
+    for item in $raw; do
+        [ -n "$item" ] || continue
+        add_component "$item"
+    done
 }
 
 while [ $# -gt 0 ]; do
@@ -129,23 +158,30 @@ while [ $# -gt 0 ]; do
         --keep-old) keep_old=1; shift ;;
         --purge-stale) purge_stale=1; shift ;;
         --user) prefix="${HOME:?brak HOME}/.local"; user_install=1; shift ;;
-        --only) only="$2"; shift 2 ;;
-        --only=*) only="${1#*=}"; shift ;;
+        --only) add_component_list "$2"; shift 2 ;;
+        --only=*) add_component_list "${1#*=}"; shift ;;
+        --components) add_component_list "$2"; shift 2 ;;
+        --components=*) add_component_list "${1#*=}"; shift ;;
+        --build-only) build_only=1; shift ;;
         --with-demo) with_demo=1; shift ;;
         -h|--help) usage; exit 0 ;;
         *) echo "nieznana opcja: $1" >&2; usage; exit 2 ;;
     esac
 done
 
-case "$only" in
-    ""|base|selene|luna|greeter|demo|settings|files|media|clock|calculator|tasks|store|welcome|installer|editor|email|terminal|portal|package|clipboard|icons|iso) ;;
-    *) echo "nieznany komponent: $only (dozwolone: base, selene, luna, greeter, demo, settings, files, media, clock, calculator, tasks, store, welcome, installer, editor, email, terminal, portal, package, clipboard, icons, iso)" >&2; exit 2 ;;
+# `--only demo` / `--components ...,demo,...` jest równoważne `--with-demo`.
+case " $components " in
+    *" demo "*) with_demo=1 ;;
 esac
 
-# `--only demo` jest równoważne `--with-demo` (wybór komponentu to jawna zgoda).
-if [ "$only" = "demo" ]; then
-    with_demo=1
-fi
+# Pusta lista komponentów = wszystkie. Inaczej wybór jest przecięciem.
+comp_selected() {
+    [ -z "$components" ] && return 0
+    case " $components " in
+        *" $1 "*) return 0 ;;
+        *) return 1 ;;
+    esac
+}
 
 # Nie budujemy jako root: pliki w `target/` i cache Cargo byłyby root-owned,
 # a kompilacja uruchamia build-script'y. Build robi użytkownik, instalacja root.
@@ -423,10 +459,10 @@ icon_sizes="16 24 32 48 64 128 256 512"
 # wersja już nie buduje (np. usunięta aplikacja albo zmieniona nazwa binarki).
 remove_installed() {
     while IFS='|' read -r comp _ dst _; do
-        [ -z "$only" ] || [ "$comp" = "$only" ] || continue
+        comp_selected "$comp" || continue
         do_cmd rm -f "$dst"
     done < <(files all)
-    if [ -z "$only" ] || [ "$only" = "luna" ]; then
+    if comp_selected luna; then
         if [ "$destdir" = "" ] && [ "$(id -u)" -eq 0 ] && [ "$user_install" = 0 ]; then
             do_cmd rm -f "/etc/udev/rules.d/70-luna-usb-mount.rules"
             if command -v udevadm >/dev/null 2>&1; then
@@ -434,7 +470,7 @@ remove_installed() {
             fi
         fi
     fi
-    if [ -z "$only" ] || [ "$only" = "store" ]; then
+    if comp_selected store; then
         do_cmd rmdir "$dest/share/luna/store" 2>/dev/null || true
         do_cmd rmdir "$dest/share/polkit-1/rules.d" 2>/dev/null || true
         do_cmd rmdir "$dest/share/polkit-1" 2>/dev/null || true
@@ -442,7 +478,7 @@ remove_installed() {
             do_cmd rm -f "/etc/polkit-1/rules.d/49-luna-store.rules"
         fi
     fi
-    if [ -z "$only" ] || [ "$only" = "base" ]; then
+    if comp_selected base; then
         # Całe drzewa danych Luna: nowa wersja może nie mieć starych plików
         # językowych/motywów, a `rmdir` zostawiał je w systemie.
         do_cmd rm -rf "$dest/share/luna/i18n" "$dest/share/luna/themes" "$dest/share/luna/greetd"
@@ -471,7 +507,7 @@ remove_installed() {
         fi
     fi
     # Pastelowy pakiet ikon (freedesktop) instalowany jako całe drzewo.
-    if [ -z "$only" ] || [ "$only" = "base" ] || [ "$only" = "icons" ]; then
+    if comp_selected base || comp_selected icons; then
         do_cmd rm -rf "$dest/share/icons/Luna-Icons"
     fi
 }
@@ -534,8 +570,10 @@ EOF
         esac
     }
 
-    if [ -n "$only" ]; then
-        build_component "$only"
+    if [ -n "$components" ]; then
+        for c in $components; do
+            build_component "$c"
+        done
     else
         # Demo pomijamy domyślnie — buduje je dopiero `--with-demo`.
         for c in selene luna greeter settings files media clock calculator tasks store welcome installer iso editor email terminal portal package clipboard; do
@@ -553,8 +591,14 @@ EOF
     fi
 fi
 
-# Brak binarek przy --no-build to błąd.
-if [ "$dry_run" = 0 ] && [ "$do_build" = 0 ]; then
+if [ "$build_only" = 1 ]; then
+    step "Build zakończony (--build-only)"
+    exit 0
+fi
+
+# Brak binarek przy --no-build to błąd — ale tylko gdy budujemy środowisko
+# bazowe (selene). Przy wyborze samych aplikacji wystarczy ich własny target.
+if [ "$dry_run" = 0 ] && [ "$do_build" = 0 ] && comp_selected selene; then
     [ -x "$lib/selene" ] || { echo "brak $lib/selene — zbuduj lub usuń --no-build" >&2; exit 1; }
 fi
 
@@ -608,7 +652,7 @@ if [ "$keep_old" = 0 ]; then
     # i tak by się przerwała w połowie.
     missing=""
     while IFS='|' read -r comp src _ _; do
-        [ -z "$only" ] || [ "$comp" = "$only" ] || continue
+        comp_selected "$comp" || continue
         if [ "$dry_run" = 0 ] && [ ! -f "$src" ]; then
             missing="$missing $src"
         fi
@@ -646,7 +690,7 @@ sources_for() {
 if [ "$do_build" = 0 ] && [ "$dry_run" = 0 ]; then
     stale=""
     while IFS='|' read -r comp src dst mode; do
-        [ -z "$only" ] || [ "$comp" = "$only" ] || continue
+        comp_selected "$comp" || continue
         [ -f "$src" ] || continue
         case "$src" in "$lib"/*) ;; *) continue ;; esac
         for dir in $(sources_for "$(basename "$src")"); do
@@ -671,7 +715,7 @@ fi
 
 step "Kopiowanie nowych plików"
 while IFS='|' read -r comp src dst mode; do
-    [ -z "$only" ] || [ "$comp" = "$only" ] || continue
+    comp_selected "$comp" || continue
     if [ "$dry_run" = 0 ] && [ ! -f "$src" ]; then
         echo "brak pliku źródłowego: $src" >&2
         exit 1
@@ -688,7 +732,7 @@ done < <(files)
 
 # Jednostki systemd dla automatycznego montowania USB: podstawiamy rzeczywistą
 # ścieżkę pomocnika w prefiksie instalacji (domyślnie /usr/local/lib/luna).
-if [ "$user_install" = 0 ] && { [ -z "$only" ] || [ "$only" = "luna" ]; }; then
+if [ "$user_install" = 0 ] && comp_selected luna; then
     usb_mount_helper="${prefix}/lib/luna/luna-usb-mount"
     for unit in luna-usb-mount@.service luna-usb-mount-detach@.service; do
         unit_path="$dest/lib/systemd/system/$unit"
@@ -710,7 +754,7 @@ fi
 # — wtedy startował stary systemowy skrypt sesji. Wpis w `~/.local/share`
 # wskazujemy więc na bezwzględną ścieżkę nowej instalacji.
 if [ "$user_install" = 1 ] && [ "$dry_run" = 0 ] \
-    && { [ -z "$only" ] || [ "$only" = "selene" ] || [ "$only" = "base" ]; }; then
+    && { comp_selected selene || comp_selected base; }; then
     session_desktop="$dest/share/wayland-sessions/selene.desktop"
     if [ -f "$session_desktop" ]; then
         sed -i \
@@ -722,7 +766,7 @@ fi
 
 # Migracja wpisów sesji: usuwamy dawne warianty „Luna (bez GPU)” i
 # „Luna (eksperymentalna GPU)” — zostaje jedna sesja „Luna” (GPU + fallback CPU).
-if [ -z "$only" ] || [ "$only" = "selene" ] || [ "$only" = "base" ]; then
+if comp_selected selene || comp_selected base; then
     for legacy in \
         "$dest/share/wayland-sessions/selene-cpu.desktop" \
         "$dest/share/wayland-sessions/selene-gpu.desktop" \
@@ -738,7 +782,7 @@ fi
 
 # Launcher nie może czytać /etc/os-release, więc nazwę systemu wstawiamy do
 # wpisu .desktop już przy instalacji (runtime robi to samo w tytule okna).
-if [ -z "$only" ] || [ "$only" = "settings" ]; then
+if comp_selected settings; then
     settings_desktop="$dest/share/applications/eu.luna.Settings.desktop"
     if [ "$dry_run" = 1 ]; then
         if [ -f "$lib/luna-settings" ]; then
@@ -760,7 +804,7 @@ if [ -z "$only" ] || [ "$only" = "settings" ]; then
     fi
 fi
 
-if [ -z "$only" ] || [ "$only" = "installer" ]; then
+if comp_selected installer; then
     installer_desktop="$dest/share/applications/eu.luna.Installer.desktop"
     if [ "$dry_run" = 1 ]; then
         if [ -f "$lib/luna-installer" ]; then
@@ -790,7 +834,7 @@ fi
 # (m.in. Zed) pokazywały X zamiast strzałki. Nie nadpisujemy istniejącego pliku:
 # dystrybucja albo użytkownik mogą mieć własny wybór. Sesja Luny dodaje
 # `<prefix>/share/icons` do `XCURSOR_PATH`, więc prefiks inny niż /usr też działa.
-if [ -z "$only" ] || [ "$only" = "base" ]; then
+if comp_selected base; then
     default_theme="$dest/share/icons/default/index.theme"
     if [ ! -e "$default_theme" ]; then
         do_cmd install -d "$dest/share/icons/default"
@@ -805,7 +849,7 @@ fi
 # Aktywacja D-Bus usługi sekretów. Bez tego pliku D-Bus nie potrafi „wskrzesić”
 # `luna-keyring`, gdy ten padnie albo zostanie uruchomiony później niż aplikacja,
 # która pyta o hasła — objawia się to jako „keyring nie działa”.
-if [ -z "$only" ] || [ "$only" = "luna" ] || [ "$only" = "base" ]; then
+if comp_selected luna || comp_selected base; then
     dbus_dir="$dest/share/dbus-1/services"
     do_cmd install -d "$dbus_dir"
     if [ "$dry_run" = 1 ]; then
@@ -823,7 +867,7 @@ fi
 # przez D-Bus; bez pliku `.service` żądanie wyboru pliku (np. z Flatpaka) kończy
 # się timeoutem. Jednostka `systemd --user` pozwala też startować portal razem
 # z sesją (`luna-session.target`).
-if [ -z "$only" ] || [ "$only" = "portal" ] || [ "$only" = "base" ]; then
+if comp_selected portal || comp_selected base; then
     dbus_dir="$dest/share/dbus-1/services"
     do_cmd install -d "$dbus_dir"
     unit_dir="$systemd_user_dir"
@@ -904,7 +948,7 @@ fi
 # w katalogu czytanym przez systemowy udevd (/etc/udev/rules.d), a udev musi
 # zobaczyć jednostki systemd. Pomiń przy instalacji użytkownika i w destdir.
 if [ "$destdir" = "" ] && [ "$(id -u)" -eq 0 ] && [ "$user_install" = 0 ] \
-        && { [ -z "$only" ] || [ "$only" = "luna" ]; }; then
+        && comp_selected luna; then
     if [ -f "$root/de/udev/70-luna-usb-mount.rules" ]; then
         do_cmd install -D -m 644 "$root/de/udev/70-luna-usb-mount.rules" "/etc/udev/rules.d/70-luna-usb-mount.rules"
         if command -v udevadm >/dev/null 2>&1; then
@@ -979,7 +1023,7 @@ say "Uwaga: działająca sesja ma w pamięci STARE procesy — wyloguj się i za
 say "żeby nowy selene/luna-shell faktycznie wystartował."
 
 # Ikona sesji w rozmiarach rastrowych — dla greeterów bez rsvg.
-if [ -z "$only" ] || [ "$only" = "base" ]; then
+if comp_selected base; then
 step "Ikona sesji (rastrowa)"
 if command -v rsvg-convert >/dev/null 2>&1; then
     for s in $icon_sizes; do
@@ -1001,7 +1045,7 @@ fi
 # Skojarzenia plików: kliknięcie paczki ma otwierać „Paczki”.
 # `xdg-mime default` zapisuje wybór w profilu użytkownika, więc robimy to
 # wyłącznie przy instalacji `--user` (pod sudo trafiłby do profilu roota).
-if { [ -z "$only" ] || [ "$only" = "package" ]; } && [ "$user_install" = 1 ] && [ "$dry_run" = 0 ]; then
+if comp_selected package && [ "$user_install" = 1 ] && [ "$dry_run" = 0 ]; then
     step "Skojarzenia plików (deb, rpm, AppImage, pag, Arch, exe, msi)"
     if command -v update-mime-database >/dev/null 2>&1; then
         update-mime-database "$dest/share/mime" >/dev/null 2>&1 || true

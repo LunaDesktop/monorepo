@@ -8,7 +8,7 @@ use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use libluna_core::style::{weight, Appearance};
 use libluna_core::{
@@ -167,6 +167,8 @@ pub struct GreeterApp {
     pub settings: GreeterSettings,
     /// Zdekodowana tapeta (raz na proces); `None` = gradient akcentu.
     pub wallpaper: Option<Arc<ImageData>>,
+    /// Kiedy ostatnio sprawdzaliśmy zmiany plików awatarów.
+    last_avatar_check: Instant,
     /// Bieżący ekran: logowanie albo opcje systemowe.
     pub screen: Screen,
     /// Czy pokazywać pole nazwy użytkownika (tryb „Inne konto”).
@@ -289,6 +291,7 @@ impl GreeterApp {
             socket,
             settings,
             wallpaper,
+            last_avatar_check: Instant::now(),
             screen: Screen::Login,
             show_username,
             hover_top: None,
@@ -477,6 +480,17 @@ impl GreeterApp {
             }
         }
         frame.set_motion_redraw(true);
+
+        // Awatar może zmienić się w trakcie działania greetera (np. ustawienie
+        // zdjęcia w Ustawieniach) — odświeżamy tanio po metadanych pliku.
+        if self.last_avatar_check.elapsed() >= Duration::from_secs(2) {
+            self.last_avatar_check = Instant::now();
+            self.avatars.refresh(&self.users);
+            let current = self.username.text().trim().to_owned();
+            if !current.is_empty() {
+                self.avatars.refresh_user(&current);
+            }
+        }
 
         match self.screen {
             Screen::Login => {
@@ -2545,6 +2559,43 @@ mod tests {
             },
         );
         assert!(app.wallpaper.is_none());
+    }
+
+    #[test]
+    fn avatar_images_are_painted_in_card_and_chips() {
+        use crate::avatars::Avatars;
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let base = std::env::temp_dir().join(format!(
+            "luna-greeter-app-avatar-{}-{stamp}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(base.join("icons")).unwrap();
+        let mut scene = Scene::new();
+        scene.fill_rect(
+            Rect::from_xywh(0.0, 0.0, 8.0, 8.0),
+            Color::from_rgba8(30, 130, 220, 255),
+        );
+        let mut renderer = SoftwareRenderer::new(8, 8);
+        renderer.draw(&scene, 1.0, Color::TRANSPARENT);
+        let png = renderer.encode_png().unwrap();
+        std::fs::write(base.join("icons/patryk"), png).unwrap();
+
+        let mut app = sample_app();
+        app.avatars = Avatars::load_from(&sample_users(), &base);
+        assert!(app.avatars.get("patryk").is_some());
+        app.show_username = true;
+        let mut scene = Scene::new();
+        app.paint(
+            &mut scene,
+            Size::new(1200.0, 800.0),
+            &Theme::dark(),
+            &TextEngine::none(),
+        );
+        assert!(!scene.is_empty());
+        let _ = std::fs::remove_dir_all(base);
     }
 
     /// Podgląd ekranów greetera do PNG (bez Waylanda i greetd).

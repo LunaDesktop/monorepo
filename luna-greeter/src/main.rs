@@ -56,8 +56,14 @@ fn main() -> Result<(), Box<dyn Error>> {
             );
         }
         println!("Konta:");
-        for user in users::local_users() {
-            println!("  {:<20} {}", user.name, user.display);
+        let local = users::local_users();
+        let avatars = luna_greeter::avatars::Avatars::load(&local);
+        for user in local {
+            let avatar = avatars
+                .get(&user.name)
+                .map(|image| format!("awatar {}×{}", image.width, image.height))
+                .unwrap_or_else(|| "inicjały".to_owned());
+            println!("  {:<20} {:<32} {}", user.name, user.display, avatar);
         }
         let settings = libluna_core::GreeterSettings::load();
         println!("Ekran logowania:");

@@ -90,9 +90,12 @@ Greeter czyta zdjęcie profilowe z AccountsService:
 1. `Icon=` z `/var/lib/AccountsService/users/<login>` (jeśli wskazuje istniejący plik),
 2. fallback: `/var/lib/AccountsService/icons/<login>`.
 
-Obsługiwane są PNG (maks. 8 MiB); obraz jest przycinany do okręgu. Gdy pliku nie ma,
+Obsługiwane są PNG, JPEG, WebP i GIF (maks. 8 MiB; obraz do 4096 px jest
+przeskalowany do 512 px); zdjęcie jest przycinane do okręgu. Gdy pliku nie ma,
 greeter nie ma uprawnień albo dekodowanie się nie uda, zostają inicjały z GECOS.
-Dzięki temu greeter nie czyta samodzielnie katalogów domowych użytkowników.
+Greeter nie czyta samodzielnie katalogów domowych użytkowników, a zmiana
+zdjęcia jest wykrywana po metadanych pliku (bez ponownego uruchamiania ekranu
+logowania).
 
 ## Wygląd ekranu logowania
 
@@ -158,14 +161,21 @@ Zmiany działają od następnego uruchomienia greetera (przy wylogowaniu/restarc
 
 ## Instalacja
 
-1. Zainstaluj Lunę i greetd:
+1. Zainstaluj greetd oraz Lunę z greeterem:
 
    ```bash
-   sudo ./scripts/install.sh --prefix /usr
    sudo pacman -S greetd        # albo apt/dnf install greetd
+   ./install.sh --system --components selene,luna,greeter
+   # albo niżej poziomowo: sudo ./scripts/install.sh --prefix /usr --components selene,luna,greeter
    ```
 
-2. Utwórz konto greetera i daj mu dostęp do urządzeń (tryb DRM Selene):
+   Główny instalator (`./install.sh`) w trybie systemowym sam tworzy konto
+   `greeter`, dodaje je do grup `video,render,input`, zapisuje
+   `/etc/greetd/config.toml` (jeśli plik jeszcze nie istnieje) i włącza usługę
+   `greetd`, gdy nie jest włączony inny menedżer logowania. Kroki 2 i 3 możesz
+   wtedy pominąć.
+
+2. (Ręcznie) Utwórz konto greetera i daj mu dostęp do urządzeń (tryb DRM Selene):
 
    ```bash
    sudo useradd --system --home /var/lib/greetd --create-home \
@@ -173,7 +183,7 @@ Zmiany działają od następnego uruchomienia greetera (przy wylogowaniu/restarc
    sudo usermod -aG video,render,input greeter
    ```
 
-3. Skopiuj konfigurację greetd:
+3. (Ręcznie) Skopiuj konfigurację greetd:
 
    ```bash
    sudo install -D -m 644 /usr/share/luna/greetd/config.toml.example /etc/greetd/config.toml

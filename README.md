@@ -100,7 +100,8 @@ luna/                        # meta-repository (dev + integration)
   web/luna.paganlinux.eu/    # project site + developer documentation (PL)
   examples/                  # sample themes and translations
   packaging/                 # PaganOS recipes
-  scripts/install.sh         # installer for the whole environment / a single package
+  install.sh                 # main installer: TUI, component selection, build + install + configure
+  scripts/install.sh         # advanced installer: whole environment / selected components
   Makefile                   # shared build/test/install
 ```
 
@@ -219,39 +220,89 @@ cargo test --manifest-path apps/luna-demo/Cargo.toml --test interaction       # 
 
 ## Installing the environment on a PC (test / permanent)
 
-`scripts/install.sh` builds binaries in release mode and installs the **Luna environment**
-(compositor `selene`, shell `luna-shell`, session `luna-session`, translations, themes,
-Wayland session entry, **session icon** and login screen `luna-greeter`).
-The widget demo/gallery (`luna-demo`, `luna-gallery`, `luna-showcase`) is a developer
-tool — it is **not** installed by default; `--with-demo` enables it.
+Run the main installer from the repository root:
 
 ```bash
+./install.sh
+```
+
+It opens a TUI (`dialog`/`whiptail`, with a plain-text fallback) where you choose the
+components and the installation mode. Selected components are built in release mode as
+**your user** (never as root), then installed system-wide through `sudo` (`/usr/local` by
+default) or per-user into `~/.local`. On a system install the installer also configures
+what is needed for the selected components, e.g. `/etc/greetd/config.toml`, the `greeter`
+account and its `video,render,input` groups when `greeter` is selected.
+
+Components are grouped as:
+
+- environment: `base`, `selene`, `luna`, `greeter`, `portal`, `icons`,
+- applications: `settings`, `files`, `media`, `clock`, `calculator`, `tasks`, `store`,
+  `welcome`, `editor`, `email`, `terminal`, `clipboard`, `package`,
+- optional: `installer`, `iso`, `demo` — **off by default**. `installer` and `iso` are only
+  needed for live/ISO images, and `demo` is widget documentation for developers.
+
+The default selection is the environment plus the applications (no `installer`, `iso` or
+`demo`). You can also pass everything on the command line:
+
+```bash
+# install without root — e.g. just files and editor in ~/.local
+./install.sh --user --components files,editor
+
+# system installation into a custom prefix
+./install.sh --system --prefix /usr --components selene,luna,greeter,files
+
+# non-interactive with defaults, or preview without changes
+./install.sh --yes
+./install.sh --dry-run --yes --components selene,luna,files
+
+# removal (selected components; omit --components to remove everything)
+sudo ./install.sh --uninstall --components files
+```
+
+Useful flags: `--components LIST` (comma- or space-separated, repeatable), `--only NAME`,
+`--user`, `--system`, `--prefix DIR`, `--no-build`, `--dry-run`, `--no-tui`, `--yes`,
+`--uninstall`, `--keep-old`, `--with-demo`, `--purge-stale`. Run `./install.sh --help` for
+the full list.
+
+### Advanced: `scripts/install.sh`
+
+`scripts/install.sh` is the lower-level installer used by `./install.sh`. It builds and
+installs the **Luna environment** (compositor `selene`, shell `luna-shell`, session
+`luna-session`, translations, themes, Wayland session entry, **session icon**, applications
+and the login screen `luna-greeter`). The widget demo/gallery (`luna-demo`, `luna-gallery`,
+`luna-showcase`) is a developer tool — it is **not** installed by default; `--with-demo`
+enables it.
+
+```bash
+# update ONLY selected components — without rebuilding/installing the whole environment
+sudo ./scripts/install.sh --prefix /usr --components selene,luna,files,editor
+
+# a single component (old syntax, still supported)
+sudo ./scripts/install.sh --prefix /usr --only terminal
+
 # install without root — e.g. just the store in ~/.local
 ./scripts/install.sh --user --only store
 
 # test install into a directory (without touching the system) — requires no privileges
 ./scripts/install.sh --destdir /tmp/luna-test --prefix /usr
 
-# preview the plan without changes
+# preview the plan without changes / build only
 ./scripts/install.sh --dry-run
+./scripts/install.sh --build-only --components files
 
-# system installation
+# system installation / removal
 sudo ./scripts/install.sh --prefix /usr
-
-# removal
 sudo ./scripts/install.sh --prefix /usr --uninstall
-
-# update ONLY one component (e.g. the terminal) — without the whole environment
-sudo ./scripts/install.sh --prefix /usr --only terminal
 
 # install the widget demo/gallery (developer documentation)
 sudo ./scripts/install.sh --prefix /usr --with-demo
 ```
 
-Components for `--only`: `base`, `selene`, `luna`, `greeter`, `settings`,
-`files`, `media`, `clock`, `store`, `editor`, `terminal`, `icons` and `demo`
-(widget documentation, on demand only). `base` installs only shared resources (session, translations, themes,
-icon, license), and `icons` installs just the pastel icon pack (`share/icons/Luna-Icons`:
+Components: `base`, `selene`, `luna`, `greeter`, `portal`, `icons`, `settings`, `files`,
+`media`, `clock`, `calculator`, `tasks`, `store`, `welcome`, `installer`, `editor`,
+`email`, `terminal`, `clipboard`, `package` and `demo` (widget documentation, on demand
+only). `base` installs only shared resources (session, translations, themes, icon,
+license), and `icons` installs just the pastel icon pack (`share/icons/Luna-Icons`:
 PNG 16–512 px + scalable SVG).
 
 After installation, the "Luna" session appears in the login manager (`share/wayland-sessions/selene.desktop`),
