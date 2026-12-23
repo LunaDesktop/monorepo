@@ -17,6 +17,21 @@ libLuna is a lightweight, pure-Rust GUI toolkit for the **Luna** desktop — a f
 | `libluna-i18n` | Instance-based translation engine without global state |
 | `luna-text` | Text shaping with harfrust, bidi and line breaking |
 
+## Why there is no `libluna.so`?
+
+libLuna is a **separate project/repository and Cargo workspace** (published as
+[`LunaDesktop/libLuna`](https://github.com/LunaDesktop/libLuna)), but it is a Rust
+library, not an executable. Rust has no stable ABI, so crates are linked **statically**
+into each application binary at build time (`libluna` is a normal Cargo dependency, not
+a runtime shared library). This is the same model used by the applications in the Luna
+meta-repository; the standalone repositories rewrite path dependencies to this Git
+repository (see `.publish/sync_standalone.py`).
+
+The system package `libluna` therefore ships the toolkit's runtime data in
+`share/luna` (translations, themes, license) rather than a `.so`. A dynamically linked
+`libluna.so` would require a new stable C ABI (`cdylib` + headers + FFI wrappers for all
+applications), which is a separate architectural project — not a packaging change.
+
 ## Building
 
 ```sh
