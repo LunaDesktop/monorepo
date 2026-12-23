@@ -342,6 +342,19 @@ pub struct DragState {
     pub target_rect: Option<Rect>,
 }
 
+/// Rubber-band selection rectangle dragged over the empty area of a pane.
+#[derive(Debug, Clone)]
+pub struct Marquee {
+    /// Pane in which the drag started.
+    pub pane: usize,
+    pub start: Point,
+    pub current: Point,
+    /// Ctrl was held: keep the previous selection and add intersecting items.
+    pub additive: bool,
+    /// Selection present when the drag started (used with `additive`).
+    pub base: Vec<usize>,
+}
+
 impl Clone for Clipboard {
     fn clone(&self) -> Self {
         Self {
@@ -452,6 +465,8 @@ pub struct App {
     pub pending_properties: Option<PendingProperties>,
     /// Przeciąganie plików (portal wewnętrzny, nie Wayland DnD).
     pub drag: Option<DragState>,
+    /// Zaznaczanie prostokątem (przeciąganie po pustym miejscu panelu).
+    pub marquee: Option<Marquee>,
     /// Pliki, które trzeba przekazać kompozytorowi jako przeciąganie poza okno.
     pub pending_external_drag: Option<Vec<PathBuf>>,
     /// Przeciąganie z innej aplikacji (podświetlenie celu i upuszczenie).
@@ -548,6 +563,7 @@ impl App {
             tooltip: None,
             pending_properties: None,
             drag: None,
+            marquee: None,
             pending_external_drag: None,
             extern_drag: None,
             clipboard: None,
@@ -770,6 +786,7 @@ impl App {
         if !path.is_dir() {
             return;
         }
+        self.marquee = None;
         if debug() {
             eprintln!("luna-files: navigate {}", path.display());
         }

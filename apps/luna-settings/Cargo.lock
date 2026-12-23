@@ -880,6 +880,22 @@ dependencies = [
  "libluna-widgets",
  "luna",
  "luna-i18n",
+ "luna-store",
+ "zbus",
+]
+
+[[package]]
+name = "luna-store"
+version = "0.5.0"
+dependencies = [
+ "libluna-core",
+ "libluna-platform",
+ "libluna-render",
+ "libluna-services",
+ "libluna-widgets",
+ "luna-i18n",
+ "serde",
+ "serde_json",
  "zbus",
 ]
 

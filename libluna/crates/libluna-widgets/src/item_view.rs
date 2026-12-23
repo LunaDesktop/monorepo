@@ -168,6 +168,22 @@ impl ItemView {
         self.selected = Some(to);
     }
 
+    /// Replaces the whole selection with `indices` (sorted, deduplicated, out of range
+    /// entries ignored). The last selected item becomes the anchor.
+    pub fn set_selection<I>(&mut self, indices: I)
+    where
+        I: IntoIterator<Item = usize>,
+    {
+        let mut set: Vec<usize> = indices
+            .into_iter()
+            .filter(|index| *index < self.items.len())
+            .collect();
+        set.sort_unstable();
+        set.dedup();
+        self.selected = set.last().copied();
+        self.selected_set = set;
+    }
+
     pub fn select_all(&mut self) {
         self.selected_set = (0..self.items.len()).collect();
         self.selected = self.items.len().checked_sub(1);
@@ -403,6 +419,14 @@ mod tests {
 
     fn rect() -> Rect {
         Rect::from_xywh(0.0, 0.0, 400.0, 200.0)
+    }
+
+    #[test]
+    fn set_selection_sorts_deduplicates_and_ignores_out_of_range() {
+        let mut v = ItemView::new(items());
+        v.set_selection([3, 1, 3, 99]);
+        assert_eq!(v.selected_indices(), &[1, 3]);
+        assert_eq!(v.selected(), Some(3));
     }
 
     #[test]

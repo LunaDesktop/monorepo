@@ -95,6 +95,19 @@ pub fn load_state() -> Option<UpdateState> {
     load_from(&state_path()?)
 }
 
+/// Runs one full update check and saves the state without sending notifications.
+/// Settings uses this when the user clicks “Check now”; `luna-store-update` adds
+/// the notification layer on top of the same state file.
+pub fn refresh() -> Result<UpdateState, String> {
+    let config = StoreConfig::load();
+    if config.active_repos().is_empty() {
+        return Err("no active package sources".to_owned());
+    }
+    let state = check(&config);
+    save_state(&state).map_err(|err| err.to_string())?;
+    Ok(state)
+}
+
 /// Zapisuje stan atomowo (tmp + rename).
 pub fn save_state(state: &UpdateState) -> std::io::Result<()> {
     let Some(path) = state_path() else {
