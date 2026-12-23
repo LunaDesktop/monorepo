@@ -74,8 +74,9 @@ Format jest celowo prosty (INI/TOML-podobny):
 
 ```ini
 [store]
-refresh_minutes = 60   # co ile minut sprawdzać aktualizacje w tle
-privilege = auto          # auto | pkexec | sudo | none
+refresh_minutes = 60      # co ile minut sprawdzać aktualizacje w tle
+metadata_refresh_hours = 24  # co ile daemon może odświeżyć indeksy repo (0 = wyłączone)
+privilege = auto             # auto | pkexec | sudo | none
 featured = firefox, gimp, vlc, steam
 
 [repository.pagan]
@@ -113,6 +114,12 @@ Aktualizacje: `pacman -Qu`, `apt list --upgradable`, `dnf list --upgrades`,
 metadanych repozytoriów systemowych bywa operacją roota — robi je `apt-get update`
 (dodawane przed `apt-get upgrade`), `pacman -Syu`/`pag update`, `dnf upgrade`
 i `flatpak update`. Dla Gentoo warto okresowo uruchomić `emerge --sync`.
+
+Daemon aktualizacji (`luna-store-update`, patrz niżej) może dodatkowo raz na
+`metadata_refresh_hours` odświeżyć indeksy bez pytania o hasło — wyłącznie gdy
+dostępne są `pkexec`, reguła polkit `49-luna-store.rules` i użytkownik należy do
+grupy `wheel`/`sudo`. Używa wtedy dokładnie: `pag sync`, `apt-get update`,
+`pacman -Sy`, `dnf makecache` lub `emerge --sync`.
 
 ## Własny menedżer (dowolna dystrybucja)
 
@@ -171,6 +178,41 @@ wymaga powłoki, użyj jawnie `sh -c '…'` — plik konfiguracji jest zaufany.
   odświeża tylko wtedy, gdy cache jest starszy niż ten interwał. Sync jest
   pomijany w trakcie instalacji/aktualizacji i gdy otwarte jest okno hasła.
   Ręczne odświeżenie (przycisk w headerbarze) resetuje licznik.
+
+### Daemon systemd (`luna-store-update`)
+
+Gdy Sklep jest zamknięty, o nowe aktualizacje dba `luna-store-update` — lekka
+binarka bez okna, instalowana razem z komponentem `store`. Działa jako
+**timer użytkownika systemd** (`luna-store-update.timer` + jednorazowa usługa
+`luna-store-update.service`): pierwsze sprawdzenie ~2 minuty po zalogowaniu,
+potem co godzinę (`OnUnitActiveSec=60min`, losowe opóźnienie do 5 min).
+`luna-session` przy logowaniu wykonuje
+`systemctl --user enable --now luna-store-update.timer`; można też uruchomić
+ręcznie:
+
+```bash
+systemctl --user start luna-store-update.service   # jedno sprawdzenie teraz
+systemctl --user list-timers luna-store-update.timer
+journalctl --user -u luna-store-update.service
+luna-store-update --no-notify --json             # diagnostyka bez powiadomienia
+```
+
+Co robi jeden przebieg:
+
+1. opcjonalnie odświeża metadane repozytoriów (`metadata_refresh_hours`),
+2. odświeża katalogi w cache, jeśli są puste lub starsze niż `refresh_minutes`,
+3. odpytuje `status` (zainstalowane + aktualizacje) każdego aktywnego źródła,
+4. zapisuje wyniki do `$XDG_CACHE_HOME/luna/store/updates-state.json`,
+5. gdy liczba aktualizacji wzrosła od ostatniego powiadomienia — wysyła
+   powiadomienie systemowe „Dostępne aktualizacje” (`org.freedesktop.Notifications`).
+
+Sklep i daemon współdzielą `notified-updates` w cache, więc to samo powiadomienie
+nie pojawi się dwa razy (raz z daemona, raz z otwartego Sklepu). Powiadomienie ma
+hint `luna-page=updates` i `desktop-entry=eu.luna.Store.desktop`; kliknięcie
+uruchamia `luna-store --updates` (albo aktywuje istniejące okno Sklepu). Otwarty
+Sklep co 5 sekund sprawdza czas modyfikacji `updates-state.json` i natychmiast
+dokłada świeże aktualizacje do listy i licznika na pasku bocznym — nie czekając
+na wolne odpowiedzi menedżerów pakietów.
 - Po instalacji/usunięciu/aktualizacji Sklep wysyła **powiadomienie systemowe**
   (`org.freedesktop.Notifications`, hint `desktop-entry = eu.luna.Store.desktop`).
   Błąd jest powiadomieniem trwałym. Gdy pojawią się nowe aktualizacje, przychodzi
@@ -235,14 +277,22 @@ Bez roota (najprościej, od razu działa w sesji użytkownika):
 ~/.local/bin/luna-store
 ```
 
-Instalator kładzie `~/.local/bin/luna-store`, wpis
-`~/.local/share/applications/eu.luna.Store.desktop` oraz domyślny
-`~/.local/share/luna/store/repositories.conf`. Sklep pojawi się też w launcherze Luny.
+Instalator kładzie `~/.local/bin/luna-store`, `~/.local/bin/luna-store-update`
+(daemon sprawdzania aktualizacji), wpis
+`~/.local/share/applications/eu.luna.Store.desktop`, domyślny
+`~/.local/share/luna/store/repositories.conf` oraz jednostki systemd --user
+`luna-store-update.service` i `luna-store-update.timer`
+(`~/.local/share/systemd/user/`). Przy instalacji `--user` próbuje od razu
+włączyć timer; przy systemowej robi to `luna-session` przy logowaniu
+(`systemctl --user enable --now luna-store-update.timer`).
+Sklep pojawi się też w launcherze Luny.
 
 Systemowo:
 
 ```bash
 sudo ./scripts/install.sh --prefix /usr --only store
+# jednostki trafiają do /usr/lib/systemd/user/; timer włącza luna-session
+sudo ./scripts/deps.sh --components store --build   # zależności (m.in. dbus)
 ```
 
 Można też przez `make`:

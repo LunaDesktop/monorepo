@@ -333,6 +333,12 @@ if command -v systemctl >/dev/null 2>&1; then
     # backend portalu GTK blokował `systemctl start` przez ~90 s, zanim
     # w ogóle wystartowała powłoka.
     systemctl --user start --no-block luna-session.target >/dev/null 2>&1 || true
+
+    # Sprawdzanie aktualizacji Luna Store (timer użytkownika). Jednostki są
+    # instalowane razem z komponentem `store`; brak jednostki nie jest błędem.
+    # daemon-reload wykrywa je także po instalacji w trakcie trwającej sesji.
+    systemctl --user daemon-reload >/dev/null 2>&1 || true
+    systemctl --user enable --now luna-store-update.timer >/dev/null 2>&1 || true
 fi
 
 # Portal XDG (aplikacje GTK4/flatpak/Steam): startujemy jawnie, z poprawnym

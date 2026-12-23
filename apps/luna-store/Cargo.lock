@@ -689,6 +689,7 @@ dependencies = [
  "libluna-services",
  "libluna-widgets",
  "luna-i18n",
+ "serde",
  "serde_json",
  "zbus",
 ]

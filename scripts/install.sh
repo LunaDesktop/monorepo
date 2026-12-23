@@ -6,6 +6,7 @@
 #   bin/luna-greeter, bin/luna-greeter-config, bin/luna-greeter-session (ekran logowania dla greetd)
 #   bin/luna-settings (centrum ustawień; zapis ekranu logowania przez pkexec)
 #   bin/luna-store (sklep: pacman/pag/apt/dnf/emerge/Flatpak + aktualizacje)
+#   bin/luna-store-update + jednostki systemd --user (okresowe sprawdzanie aktualizacji)
 #   bin/luna-welcome (powitanie, nowości, skrót do instalatora na live ISO)
 #   bin/luna-installer (kreator instalacji systemu Luna z obrazu live)
 #   bin/luna-iso (kreator własnej dystrybucji / live ISO z luna-installer;
@@ -380,9 +381,15 @@ files() {
     # Sklep z oprogramowaniem Luna Store (+ domyślny plik repozytoriów, reguła polkit).
     if [ "$all" = "all" ] || [ -f "$lib/luna-store" ]; then
         emit "store" "$lib/luna-store" "$dest/bin/luna-store" "755"
+        if [ "$all" = "all" ] || [ -f "$lib/luna-store-update" ]; then
+            emit "store" "$lib/luna-store-update" "$dest/bin/luna-store-update" "755"
+        fi
         emit "store" "$root/de/session/eu.luna.Store.desktop" "$dest/share/applications/eu.luna.Store.desktop" "644"
         emit "store" "$root/apps/luna-store/data/repositories.conf" "$dest/share/luna/store/repositories.conf" "644"
         emit "store" "$root/apps/luna-store/data/49-luna-store.rules" "$dest/share/polkit-1/rules.d/49-luna-store.rules" "644"
+        # Timer użytkownika: okresowe sprawdzanie aktualizacji w tle.
+        emit "store" "$root/de/systemd/luna-store-update.service" "$systemd_user_dir/luna-store-update.service" "644"
+        emit "store" "$root/de/systemd/luna-store-update.timer" "$systemd_user_dir/luna-store-update.timer" "644"
     fi
     # Powitanie: nowości i (na obrazie live) przejście do instalatora.
     if [ "$all" = "all" ] || [ -f "$lib/luna-welcome" ]; then
@@ -644,6 +651,7 @@ if [ -f "$lib/selene" ]; then
     check_stale "$lib/luna-greeter" "$root/luna-greeter/src"
     check_stale "$lib/luna-package" "$root/apps/luna-package/src"
     check_stale "$lib/luna-package-gui" "$root/apps/luna-package-gui/src"
+    check_stale "$lib/luna-store-update" "$root/apps/luna-store/src"
     for app in files media settings store editor email terminal clock calculator tasks welcome installer iso; do
         check_stale "$lib/luna-$app" "$root/apps/luna-$app/src"
     done
@@ -695,6 +703,7 @@ sources_for() {
     xdg-desktop-portal-luna) printf '%s\n' "$root/apps/xdg-desktop-portal-luna" "$root/libluna" ;;
     luna-package) printf '%s\n' "$root/apps/luna-package" ;;
     luna-package-gui) printf '%s\n' "$root/apps/luna-package-gui" "$root/libluna" ;;
+    luna-store | luna-store-update) printf '%s\n' "$root/apps/luna-store" "$root/libluna" ;;
     luna-shell | luna-desktop | luna-panel | luna-apps | luna-lock | luna-keyring | luna-polkit | luna-eq | luna-accounts | luna-usb-pam | luna-usb-key | luna-usb-mount | luna-security)
         printf '%s\n' "$root/luna" "$root/libluna"
         ;;
@@ -745,6 +754,23 @@ while IFS='|' read -r comp src dst mode; do
         exit 1
     fi
 done < <(files)
+
+# Jednostka systemd użytkownika dla daemona aktualizacji: podstawiamy ścieżkę
+# binarki w prefiksie instalacji (systemowym lub ~/.local).
+if comp_selected store; then
+    update_unit="$systemd_user_dir/luna-store-update.service"
+    update_bin="$prefix/bin/luna-store-update"
+    if [ "$dry_run" = 1 ]; then
+        if [ -f "$update_unit" ] || [ -f "$root/de/systemd/luna-store-update.service" ]; then
+            say "  [dry-run] systemd --user: luna-store-update.service -> $update_unit (ExecStart=$update_bin)"
+        fi
+    elif [ -f "$update_unit" ]; then
+        tmp="$update_unit.tmp.$$"
+        sed "s|@LUNA_STORE_UPDATE@|$update_bin|g" "$update_unit" > "$tmp"
+        chmod 644 "$tmp"
+        mv "$tmp" "$update_unit"
+    fi
+fi
 
 # Jednostki systemd dla automatycznego montowania USB: podstawiamy rzeczywistą
 # ścieżkę pomocnika w prefiksie instalacji (domyślnie /usr/local/lib/luna).
@@ -977,7 +1003,7 @@ if [ "$destdir" = "" ] && [ "$(id -u)" -eq 0 ] && [ "$user_install" = 0 ] \
     fi
 fi
 
-managed_bins="selene luna-shell luna-desktop luna-lock luna-keyring luna-polkit luna-eq luna-accounts luna-usb-pam luna-usb-key luna-usb-mount luna-security luna-greeter luna-greeter-config luna-demo luna-settings luna-files luna-media luna-clock luna-calculator luna-tasks luna-clipboard luna-store luna-welcome luna-installer luna-iso luna-editor luna-email luna-terminal luna-session"
+managed_bins="selene luna-shell luna-desktop luna-lock luna-keyring luna-polkit luna-eq luna-accounts luna-usb-pam luna-usb-key luna-usb-mount luna-security luna-greeter luna-greeter-config luna-demo luna-settings luna-files luna-media luna-clock luna-calculator luna-tasks luna-clipboard luna-store luna-store-update luna-welcome luna-installer luna-iso luna-editor luna-email luna-terminal luna-session"
 
 # ── Inne kopie naszych binarek w PATH ────────────────────────────────────────
 # Typowa pułapka: w /usr/bin leży stary `selene` z poprzedniej instalacji,
@@ -1080,6 +1106,20 @@ if comp_selected package && [ "$user_install" = 1 ] && [ "$dry_run" = 0 ]; then
         say "  ustawiono domyślną aplikację dla paczek deb/rpm/AppImage/pag/Arch/exe/msi"
     else
         say "  (brak xdg-mime — w menu „Otwórz za pomocą” wybierz Paczki)"
+    fi
+fi
+
+# Timer sprawdzania aktualizacji Luna Store (systemd --user).
+# Przy instalacji systemowej timer włącza `luna-session` przy zalogowaniu;
+# przy `--user` próbujemy od razu, jeśli działa sesyjny menedżer systemd.
+if [ "$user_install" = 1 ] && [ "$dry_run" = 0 ] && [ "$destdir" = "" ] \
+    && comp_selected store && command -v systemctl >/dev/null 2>&1; then
+    step "Włączanie timera aktualizacji (systemd --user)"
+    systemctl --user daemon-reload >/dev/null 2>&1 || true
+    if systemctl --user enable --now luna-store-update.timer >/dev/null 2>&1; then
+        say "  timer luna-store-update.timer włączony (sprawdzanie co godzinę)"
+    else
+        say "  (nie udało się włączyć timera — zrobi to luna-session przy logowaniu)"
     fi
 fi
 

@@ -19,6 +19,7 @@ libluna-i18n = { package = "luna-i18n", path = "../../luna-i18n", version = "0.5
 libluna-render = { path = "../../libluna/crates/libluna-render", version = "0.5.0" }
 libluna-platform = { path = "../../libluna/crates/libluna-platform", version = "0.5.0" }
 libluna-widgets = { path = "../../libluna/crates/libluna-widgets", version = "0.5.0" }
+serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 # Powiadomienia systemowe (`org.freedesktop.Notifications`) — bez `notify-send`,
 # żeby działały również wtedy, gdy nie ma narzędzi XDG w `PATH`.

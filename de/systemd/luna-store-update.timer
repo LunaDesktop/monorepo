@@ -1,0 +1,15 @@
+[Unit]
+Description=Okresowe sprawdzanie aktualizacji Luna Store
+
+[Timer]
+# Pierwsze sprawdzenie 2 minuty po uruchomieniu timera (czyli po zalogowaniu),
+# potem co godzinę. `refresh_minutes` w repositories.conf nadal steruje tym,
+# jak często odświeżane są katalogi (cache) w trakcie sprawdzania.
+OnActiveSec=2min
+OnUnitActiveSec=60min
+RandomizedDelaySec=5min
+AccuracySec=1min
+Unit=luna-store-update.service
+
+[Install]
+WantedBy=timers.target

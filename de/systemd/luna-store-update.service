@@ -1,0 +1,14 @@
+[Unit]
+Description=Luna Store — sprawdzanie aktualizacji
+Documentation=https://luna.paganlinux.eu/docs/store.html
+# Nie wymagamy graphical-session.target: sprawdzenie ma działać w tle.
+# Gdy powłoka nie działa, powiadomienia nie da się wysłać — daemon zapisze
+# jednak świeży stan w cache i spróbuje ponownie przy kolejnym przebiegu.
+
+[Service]
+Type=oneshot
+ExecStart=@LUNA_STORE_UPDATE@
+SyslogIdentifier=luna-store-update
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=300

@@ -151,7 +151,7 @@ for comp in $components; do
             ;;
         store)
             add_common
-            add_deps "pag flatpak polkit sudo xdg_utils"
+            add_deps "dbus pag flatpak polkit sudo xdg_utils"
             ;;
         welcome)
             add_common
