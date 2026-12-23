@@ -376,8 +376,26 @@ pub fn variant_required_packages(variant: LiveVariant) -> Vec<&'static str> {
                 "networkmanager",
             ]);
         }
-        LiveVariant::LiveWithInstaller | LiveVariant::MinimalInstaller => {
+        LiveVariant::LiveWithInstaller => {
             packages.push("luna-installer");
+        }
+        LiveVariant::MinimalInstaller => {
+            // Minimalne ISO: tylko baza + instalator i narzędzia potrzebne do
+            // instalacji z repozytorium (partycjonowanie, systemy plików, sieć).
+            // Środowisko graficzne i pakiety użytkowe wybiera się w luna-installer.
+            packages.extend([
+                "luna-installer",
+                "networkmanager",
+                "iproute2",
+                "rsync",
+                "parted",
+                "gptfdisk",
+                "btrfs-progs",
+                "xfsprogs",
+                "cryptsetup",
+                "syslinux",
+                "shadow",
+            ]);
         }
         LiveVariant::LiveNoInstaller => {}
     }
@@ -708,6 +726,16 @@ mod tests {
                 .join("etc/dracut.conf.d/50-luna-live.conf")
                 .exists()
         );
+    }
+
+    #[test]
+    fn minimal_variant_includes_installer_tools() {
+        let list = variant_required_packages(LiveVariant::MinimalInstaller);
+        assert!(list.contains(&"luna-installer"));
+        assert!(list.contains(&"networkmanager"));
+        assert!(list.contains(&"parted"));
+        assert!(list.contains(&"btrfs-progs"));
+        assert!(!list.contains(&"luna-desktop"));
     }
 
     #[test]

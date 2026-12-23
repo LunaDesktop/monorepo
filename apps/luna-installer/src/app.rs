@@ -15,12 +15,13 @@ use libluna_widgets::{Entry, WindowControl};
 use crate::backend::{self, Job, JobEvent};
 use crate::checks::{self, Check};
 use crate::disk::{self, Disk, Partition, MIN_FREE_BYTES};
+use crate::gpu::Graphics;
 use crate::keyboard::{self, Keyboard, XkbLists};
 use crate::live::LiveEnvironment;
 use crate::network::{self, NetworkState};
 use crate::plan::{
-    self, Account, Bootloader, Field, FileSystem, InstallOptions, InstallPlan, Issue,
-    PartitionMode, RootMode, SwapChoice,
+    self, Account, Bootloader, DesktopEnvironment, Field, FileSystem, InstallOptions, InstallPlan,
+    Issue, PackageGroup, PartitionMode, RootMode, SwapChoice,
 };
 use crate::translations::{self, LanguageOption};
 
@@ -33,6 +34,7 @@ pub enum Step {
     Network,
     Requirements,
     Disk,
+    Packages,
     Account,
     Summary,
     Progress,
@@ -41,13 +43,14 @@ pub enum Step {
 
 impl Step {
     /// Kroki widoczne w nagłówku kreatora.
-    pub const WIZARD: [Step; 8] = [
+    pub const WIZARD: [Step; 9] = [
         Self::Welcome,
         Self::Language,
         Self::Region,
         Self::Network,
         Self::Requirements,
         Self::Disk,
+        Self::Packages,
         Self::Account,
         Self::Summary,
     ];
@@ -60,6 +63,7 @@ impl Step {
             Self::Network => i18n.tr("Network").to_owned(),
             Self::Requirements => i18n.tr("Requirements").to_owned(),
             Self::Disk => i18n.tr("Disk & partitioning").to_owned(),
+            Self::Packages => i18n.tr("Desktop & packages").to_owned(),
             Self::Account => i18n.tr("Account").to_owned(),
             Self::Summary => i18n.tr("Summary").to_owned(),
             Self::Progress => {
@@ -122,10 +126,13 @@ pub enum Hit {
     Filesystem(FileSystem),
     Swap(SwapChoice),
     Bootloader(Bootloader),
+    Desktop(DesktopEnvironment),
+    PackageGroup(PackageGroup),
     RootMode(RootMode),
     EncryptionToggle,
     AutologinToggle,
     UpdateToggle,
+    NvidiaToggle,
     ConnectWifi,
     ConfirmErase,
     ToggleLog,
@@ -149,6 +156,7 @@ pub enum PickerKind {
     Filesystem,
     SwapSize,
     Bootloader,
+    Desktop,
     RootMode,
 }
 
@@ -171,6 +179,7 @@ impl PickerKind {
             Self::Filesystem => i18n.tr("Filesystem").to_owned(),
             Self::SwapSize => i18n.tr("Swap file").to_owned(),
             Self::Bootloader => i18n.tr("Boot loader").to_owned(),
+            Self::Desktop => i18n.tr("Desktop environment").to_owned(),
             Self::RootMode => i18n.tr("Root account").to_owned(),
         }
     }
@@ -329,6 +338,7 @@ pub struct App {
     pub network: NetworkState,
     pub selected_wifi: Option<usize>,
     pub checks: Vec<Check>,
+    pub graphics: Graphics,
     pub disks: Vec<Disk>,
     pub selected_disk: Option<usize>,
     pub partitions: Vec<Partition>,
@@ -412,8 +422,10 @@ impl App {
             keyboard_model: keyboard.model.clone(),
             ..Account::default()
         };
+        let graphics = Graphics::detect();
         let options = InstallOptions {
             uefi: checks::is_uefi(),
+            nvidia_driver: graphics.nvidia_needs_driver(),
             ..InstallOptions::default()
         };
         let backend = backend::locate_backend();
@@ -442,6 +454,7 @@ impl App {
             network,
             selected_wifi: None,
             checks: Vec::new(),
+            graphics,
             disks,
             selected_disk,
             partitions,
@@ -565,6 +578,7 @@ impl App {
             network,
             selected_wifi: None,
             checks: Vec::new(),
+            graphics: Graphics::default(),
             disks,
             selected_disk,
             partitions,
@@ -846,6 +860,30 @@ impl App {
         self.refresh_checks();
     }
 
+    pub fn set_desktop(&mut self, desktop: DesktopEnvironment) {
+        self.options.desktop = desktop;
+    }
+
+    pub fn toggle_package_group(&mut self, group: PackageGroup) {
+        if let Some(index) = self
+            .options
+            .package_groups
+            .iter()
+            .position(|existing| *existing == group)
+        {
+            self.options.package_groups.remove(index);
+        } else {
+            self.options.package_groups.push(group);
+        }
+    }
+
+    pub fn toggle_nvidia_driver(&mut self) {
+        if !self.graphics.nvidia_needs_driver() {
+            return;
+        }
+        self.options.nvidia_driver = !self.options.nvidia_driver;
+    }
+
     pub fn set_root_mode(&mut self, mode: RootMode) {
         self.root_mode = mode;
         if mode != RootMode::Custom
@@ -1122,8 +1160,9 @@ impl App {
                     return;
                 }
                 self.issues.clear();
-                self.enter(Step::Account);
+                self.enter(Step::Packages);
             }
+            Step::Packages => self.enter(Step::Account),
             Step::Account => {
                 let account = self.current_account();
                 let mut issues = plan::validate_account(&account, &self.i18n.borrow());
@@ -1177,6 +1216,13 @@ impl App {
                     self.banner = Some(self.tr("System updates require an internet connection"));
                     return;
                 }
+                if self.options.requires_network()
+                    && !(self.network.connected && self.network.internet)
+                {
+                    self.banner =
+                        Some(self.tr("Installing packages requires an internet connection"));
+                    return;
+                }
                 let issues = plan::validate_with_disk(&plan, &self.i18n.borrow());
                 if !issues.is_empty() {
                     self.issues = issues;
@@ -1219,6 +1265,7 @@ impl App {
             | Step::Network
             | Step::Requirements
             | Step::Disk
+            | Step::Packages
             | Step::Summary
             | Step::Progress
             | Step::Done => Vec::new(),
@@ -1363,6 +1410,7 @@ impl App {
             PickerKind::Bootloader => {
                 self.set_bootloader([Bootloader::Grub, Bootloader::None][value.min(1)])
             }
+            PickerKind::Desktop => self.set_desktop(DesktopEnvironment::ALL[value.min(4)]),
             PickerKind::RootMode => {
                 self.set_root_mode(
                     [RootMode::Locked, RootMode::SamePassword, RootMode::Custom][value.min(2)],
@@ -1757,6 +1805,16 @@ fn picker_items_for(app: &App, kind: PickerKind, query: &str) -> Vec<PickerItem>
                 );
             }
         }
+        PickerKind::Desktop => {
+            for (index, desktop) in DesktopEnvironment::ALL.into_iter().enumerate() {
+                push(
+                    desktop.label(&i18n),
+                    index,
+                    app.options.desktop == desktop,
+                    true,
+                );
+            }
+        }
         PickerKind::RootMode => {
             for (index, mode) in [RootMode::Locked, RootMode::SamePassword, RootMode::Custom]
                 .into_iter()
@@ -1976,6 +2034,51 @@ mod tests {
     }
 
     #[test]
+    fn packages_step_toggles_desktop_and_groups() {
+        let mut app = app();
+        app.set_desktop(DesktopEnvironment::Xfce);
+        app.toggle_package_group(PackageGroup::Office);
+        assert!(app.options.requires_network());
+        let packages = app.options.selected_packages();
+        assert!(packages.iter().any(|name| name == "xfce4"));
+        assert!(packages.iter().any(|name| name == "libreoffice"));
+        app.toggle_package_group(PackageGroup::Office);
+        assert!(app.options.package_groups.is_empty());
+        app.set_desktop(DesktopEnvironment::Keep);
+        assert!(!app.options.requires_network());
+    }
+
+    #[test]
+    fn nvidia_gpu_autoselects_driver_when_missing() {
+        let mut app = app();
+        app.graphics = Graphics {
+            nvidia: true,
+            nvidia_driver_installed: false,
+        };
+        app.options.nvidia_driver = app.graphics.nvidia_needs_driver();
+        assert!(app.options.nvidia_driver);
+        app.toggle_nvidia_driver();
+        assert!(!app.options.nvidia_driver);
+        app.graphics.nvidia_driver_installed = true;
+        app.toggle_nvidia_driver();
+        assert!(!app.options.nvidia_driver);
+    }
+
+    #[test]
+    fn packages_require_network_before_summary() {
+        let mut app = app();
+        app.step = Step::Summary;
+        fill_account(&mut app);
+        app.options.desktop = DesktopEnvironment::Luna;
+        app.network.connected = false;
+        app.network.internet = false;
+        app.confirm_erase = true;
+        app.next();
+        assert_eq!(app.step, Step::Summary);
+        assert!(app.banner.is_some());
+    }
+
+    #[test]
     fn plan_uses_form_values_and_options() {
         let mut app = app();
         fill_account(&mut app);
@@ -1992,6 +2095,8 @@ mod tests {
         app.step = Step::Summary;
         app.back();
         assert_eq!(app.step, Step::Account);
+        app.back();
+        assert_eq!(app.step, Step::Packages);
         app.back();
         assert_eq!(app.step, Step::Disk);
     }

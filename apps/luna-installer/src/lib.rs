@@ -10,6 +10,7 @@ pub mod app;
 pub mod backend;
 pub mod checks;
 pub mod disk;
+pub mod gpu;
 pub mod keyboard;
 pub mod live;
 pub mod network;
@@ -20,12 +21,13 @@ pub mod ui;
 pub use app::{App, Hit, Step};
 pub use checks::Check;
 pub use disk::{Disk, Partition};
+pub use gpu::Graphics;
 pub use keyboard::Keyboard;
 pub use live::LiveEnvironment;
 pub use network::NetworkState;
 pub use plan::{
-    Account, Bootloader, Field, FileSystem, InstallOptions, InstallPlan, Issue, PartitionMode,
-    RootMode, SwapChoice,
+    Account, Bootloader, DesktopEnvironment, Field, FileSystem, InstallOptions, InstallPlan, Issue,
+    PackageGroup, PartitionMode, RootMode, SwapChoice,
 };
 
 use std::cell::RefCell;

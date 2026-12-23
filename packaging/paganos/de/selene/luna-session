@@ -557,6 +557,15 @@ else
     ts "brak luna-desktop w PATH"
 fi
 
+# Minimalne ISO instalacyjne: brak pulpitu i powłoki — uruchom instalator
+# bezpośrednio w sesji Selene, żeby użytkownik od razu mógł zainstalować system.
+if [ -e /etc/luna/live ] && command -v luna-installer >/dev/null 2>&1 \
+    && ! command -v luna-shell >/dev/null 2>&1 \
+    && ! command -v luna-desktop >/dev/null 2>&1; then
+    ts "minimalne ISO — uruchamiam luna-installer"
+    luna-installer >/dev/null 2>&1 &
+fi
+
 # Powitanie: „Co nowego” i (na obrazie live) skrót do instalatora.
 #
 # Okno pokazuje się przy każdym logowaniu, chyba że użytkownik zaznaczył

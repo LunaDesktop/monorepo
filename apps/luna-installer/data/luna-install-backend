@@ -8,6 +8,7 @@
 #   --full-name "IMIĘ NAZWISKO" --locale pl_PL.UTF-8 --timezone Europe/Warsaw
 #   --keyboard-layout pl --keyboard-variant "" --keyboard-model pc105
 #   --autologin yes|no --root-mode locked|same|custom
+#   --desktop keep|luna|xfce|pagande|none --packages pkg1,pkg2,...
 #   [--root-partition /dev/... --efi-partition /dev/... --swap-partition /dev/...
 #    --boot-partition /dev/...]
 
@@ -31,6 +32,8 @@ KB_VARIANT=
 KB_MODEL=pc105
 AUTOLOGIN=no
 ROOT_MODE=locked
+DESKTOP=keep
+PACKAGES=
 ROOT_PART=
 EFI_PART=
 SWAP_PART=
@@ -148,6 +151,8 @@ while [ "$#" -gt 0 ]; do
         --keyboard-model)   KB_MODEL=${2:-}; shift 2 ;;
         --autologin)        AUTOLOGIN=${2:-}; shift 2 ;;
         --root-mode)        ROOT_MODE=${2:-}; shift 2 ;;
+        --desktop)          DESKTOP=${2:-}; shift 2 ;;
+        --packages)         PACKAGES=${2:-}; shift 2 ;;
         --root-partition)   ROOT_PART=${2:-}; shift 2 ;;
         --efi-partition)    EFI_PART=${2:-}; shift 2 ;;
         --swap-partition)   SWAP_PART=${2:-}; shift 2 ;;
@@ -184,6 +189,22 @@ case "$UPDATE" in yes|no) ;; *) die "unsupported update flag: $UPDATE" ;; esac
 case "$FIRMWARE" in uefi|bios) ;; *) die "unsupported firmware: $FIRMWARE" ;; esac
 case "$AUTOLOGIN" in yes|no) ;; *) die "unsupported autologin flag: $AUTOLOGIN" ;; esac
 case "$ROOT_MODE" in locked|same|custom) ;; *) die "unsupported root mode: $ROOT_MODE" ;; esac
+case "$DESKTOP" in keep|luna|xfce|pagande|none) ;; *) die "unsupported desktop environment: $DESKTOP" ;; esac
+if [ -n "$PACKAGES" ]; then
+    [ "${#PACKAGES}" -le 4096 ] || die "package list is too long"
+    case "$PACKAGES" in
+        ,*|*,|*,,*|*..*|*[!a-z0-9,._+-]*) die "invalid package list" ;;
+    esac
+    _old_ifs=$IFS
+    IFS=,
+    for _pkg in $PACKAGES; do
+        case "$_pkg" in
+            ''|.*|-*) die "invalid package name: $_pkg" ;;
+        esac
+        [ "${#_pkg}" -le 64 ] || die "package name is too long: $_pkg"
+    done
+    IFS=$_old_ifs
+fi
 
 case "$HOSTNAME_VALUE" in *[!A-Za-z0-9-]*|-*|*-) die "invalid hostname" ;; esac
 case "$USERNAME" in *[!a-z0-9_-]*|[!a-z_]*|"") die "invalid username" ;; esac
@@ -603,6 +624,11 @@ rsync -aHAX --one-file-system \
 # Obraz live nie może zostawić markera live w zainstalowanym systemie — inaczej
 # luna-welcome i instalator dalej uważają go za sesję live.
 rm -f "$TARGET/etc/luna/live" "$TARGET/etc/luna/iso-info.json"
+# Stary swapfile z rootu (@) nigdy nie może zostać w kopii — na Btrfs musi być
+# w osobnym subwolumenie @swap, inaczej pag pomija snapshoty.
+if [ "$USE_SWAPFILE" = "1" ]; then
+    rm -f "$TARGET/swapfile"
+fi
 
 progress 60
 step "Preparing the new system"
@@ -649,17 +675,31 @@ if [ "$USE_SWAPFILE" = "1" ]; then
     step "Creating ${SWAP_SIZE} GiB swap file"
     SWAPFILE_PATH="$TARGET/swapfile"
     if [ "$FILESYSTEM" = btrfs ]; then
+        # Swapfile MUSI być w @swap, nigdy w @ (root). Weryfikujemy montowanie,
+        # żeby błąd nie przeszedł po cichu do fstab/instalacji.
+        mountpoint -q "$TARGET/swap" || die "btrfs @swap is not mounted at $TARGET/swap"
         SWAPFILE_PATH="$TARGET/swap/swapfile"
+        rm -f "$SWAPFILE_PATH"
     fi
-    if [ "$FILESYSTEM" = btrfs ] && command -v btrfs >/dev/null 2>&1; then
-        btrfs filesystem mkswapfile --size "${SWAP_SIZE}g" "$SWAPFILE_PATH" >/dev/null
+    if [ "$FILESYSTEM" = btrfs ] && command -v btrfs >/dev/null 2>&1 \
+            && btrfs filesystem mkswapfile --size "${SWAP_SIZE}g" "$SWAPFILE_PATH" >/dev/null 2>&1; then
+        :
     else
+        rm -f "$SWAPFILE_PATH"
+        if [ "$FILESYSTEM" = btrfs ] && command -v chattr >/dev/null 2>&1; then
+            : > "$SWAPFILE_PATH"
+            chattr +C "$SWAPFILE_PATH" 2>/dev/null || true
+        fi
         if ! fallocate -l "${SWAP_SIZE}G" "$SWAPFILE_PATH" 2>/dev/null; then
             dd if=/dev/zero of="$SWAPFILE_PATH" bs=1M count=$((SWAP_SIZE * 1024)) status=none
         fi
     fi
     chmod 600 "$SWAPFILE_PATH"
     mkswap "$SWAPFILE_PATH" >/dev/null
+    if [ "$FILESYSTEM" = btrfs ]; then
+        [ ! -e "$TARGET/swapfile" ] \
+            || die "swapfile ended up in the root btrfs subvolume (@)"
+    fi
     printf '%s none swap sw 0 0\n' "${SWAPFILE_PATH#"$TARGET"}" >> "$TARGET/etc/fstab"
 fi
 
@@ -718,11 +758,44 @@ if [ -d /sys/firmware/efi/efivars ]; then
         || die "cannot bind-mount efivars into $TARGET"
 fi
 
+progress 65
+if [ -n "$PACKAGES" ]; then
+    step "Installing preferred software packages"
+    _old_ifs=$IFS
+    IFS=,
+    set -- $PACKAGES
+    IFS=$_old_ifs
+    if chroot "$TARGET" sh -c 'command -v pag' >/dev/null 2>&1; then
+        chroot "$TARGET" env LC_ALL=C LANG=C PAG_YES=1 pag update >/dev/null 2>&1 || true
+        chroot "$TARGET" env LC_ALL=C LANG=C PAG_YES=1 pag install -- "$@" \
+            || die "package installation failed (pag)"
+    elif chroot "$TARGET" sh -c 'command -v pacman' >/dev/null 2>&1; then
+        chroot "$TARGET" env LC_ALL=C LANG=C pacman -Sy --noconfirm --needed "$@" \
+            || die "package installation failed (pacman)"
+    elif chroot "$TARGET" sh -c 'command -v apt-get' >/dev/null 2>&1; then
+        chroot "$TARGET" env LC_ALL=C LANG=C DEBIAN_FRONTEND=noninteractive apt-get update \
+            && chroot "$TARGET" env LC_ALL=C LANG=C DEBIAN_FRONTEND=noninteractive \
+                apt-get install -y --no-install-recommends "$@" \
+            || die "package installation failed (apt-get)"
+    elif chroot "$TARGET" sh -c 'command -v dnf' >/dev/null 2>&1; then
+        chroot "$TARGET" env LC_ALL=C LANG=C dnf -y install "$@" \
+            || die "package installation failed (dnf)"
+    elif chroot "$TARGET" sh -c 'command -v emerge' >/dev/null 2>&1; then
+        chroot "$TARGET" env LC_ALL=C LANG=C emerge --quiet "$@" \
+            || die "package installation failed (emerge)"
+    else
+        die "no supported package manager found to install: $PACKAGES"
+    fi
+fi
+
 # Przed wejściem w chroot upewnij się, że system docelowy jest kompletny:
 # @, @home (btrfs) oraz partycja EFI muszą być podmontowane.
 mountpoint -q "$TARGET" || die "$TARGET is not mounted"
 if [ "$FILESYSTEM" = btrfs ]; then
     mountpoint -q "$TARGET/home" || die "btrfs @home is not mounted at $TARGET/home"
+    if [ "$USE_SWAPFILE" = "1" ]; then
+        mountpoint -q "$TARGET/swap" || die "btrfs @swap is not mounted at $TARGET/swap"
+    fi
     btrfs subvolume list "$TARGET" >/dev/null 2>&1 || true
 else
     mkdir -p "$TARGET/home"
@@ -803,8 +876,19 @@ TZ=$TIMEZONE
 EOF
 chroot "$TARGET" chown -R "$USERNAME:$USERNAME" "/home/$USERNAME/.config"
 
+SESSION_COMMAND=
+LIGHTDM_SESSION=
+case "$DESKTOP" in
+    keep|luna) SESSION_COMMAND=luna-session; LIGHTDM_SESSION=selene ;;
+    xfce) SESSION_COMMAND=startxfce4; LIGHTDM_SESSION=xfce ;;
+    pagande) SESSION_COMMAND=pagande-session; LIGHTDM_SESSION=pagande ;;
+    none) SESSION_COMMAND=; LIGHTDM_SESSION= ;;
+esac
+
 if [ "$AUTOLOGIN" = "yes" ]; then
-    if [ -f "$TARGET/etc/greetd/config.toml" ]; then
+    if [ -z "$SESSION_COMMAND" ]; then
+        say "No desktop environment selected — skipping automatic login."
+    elif [ -f "$TARGET/etc/greetd/config.toml" ]; then
         step "Enabling automatic login for $USERNAME"
         awk 'BEGIN { skip = 0 } /^\[initial_session\]/ { skip = 1; next } /^\[/ { skip = 0 } !skip { print }' \
             "$TARGET/etc/greetd/config.toml" > "$TARGET/etc/greetd/config.toml.luna"
@@ -812,11 +896,20 @@ if [ "$AUTOLOGIN" = "yes" ]; then
         cat >> "$TARGET/etc/greetd/config.toml" <<EOF
 
 [initial_session]
-command = "luna-session"
+command = "$SESSION_COMMAND"
 user = "$USERNAME"
 EOF
+    elif [ -n "$LIGHTDM_SESSION" ] && [ -d "$TARGET/etc/lightdm" ]; then
+        step "Enabling LightDM automatic login for $USERNAME"
+        mkdir -p "$TARGET/etc/lightdm/lightdm.conf.d"
+        cat > "$TARGET/etc/lightdm/lightdm.conf.d/50-luna-autologin.conf" <<EOF
+[Seat:*]
+autologin-user=$USERNAME
+autologin-user-timeout=0
+autologin-session=$LIGHTDM_SESSION
+EOF
     else
-        say "greetd config not found — skipping automatic login."
+        say "greetd/lightdm config not found — skipping automatic login."
     fi
 fi
 

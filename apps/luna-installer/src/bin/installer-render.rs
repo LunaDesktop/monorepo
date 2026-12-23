@@ -2,7 +2,7 @@
 //!
 //! Użycie:
 //!   `cargo run --bin installer-render -- [--dark] [--lang CODE] \
-//!      [--step welcome|language|region|network|requirements|disk|account|summary|progress|done] \
+//!      [--step welcome|language|region|network|requirements|disk|packages|account|summary|progress|done] \
 //!      [--error] [wyjście.png]`
 
 use std::cell::RefCell;
@@ -13,10 +13,11 @@ use std::rc::Rc;
 use libluna_core::{Accent, Size, ThemePreference};
 use libluna_render::{Scene, SoftwareRenderer, TextEngine};
 use luna_installer::app::{App, PickerKind, Step};
+use luna_installer::gpu::Graphics;
 use luna_installer::keyboard::{Keyboard, XkbLists, XkbOption};
 use luna_installer::live::LiveEnvironment;
 use luna_installer::network::{NetworkState, Wifi};
-use luna_installer::plan::{FileSystem, PartitionMode, RootMode};
+use luna_installer::plan::{DesktopEnvironment, FileSystem, PackageGroup, PartitionMode, RootMode};
 use luna_installer::translations::LanguageOption;
 use luna_installer::{ui, Disk, Partition};
 
@@ -53,6 +54,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                     Some("network") => Step::Network,
                     Some("requirements") => Step::Requirements,
                     Some("disk") => Step::Disk,
+                    Some("packages") => Step::Packages,
                     Some("account") => Step::Account,
                     Some("summary") => Step::Summary,
                     Some("progress") => Step::Progress,
@@ -76,6 +78,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                     Some("filesystem") => Some(PickerKind::Filesystem),
                     Some("swap") => Some(PickerKind::SwapSize),
                     Some("bootloader") => Some(PickerKind::Bootloader),
+                    Some("desktop") => Some(PickerKind::Desktop),
                     Some("root-mode") => Some(PickerKind::RootMode),
                     _ => None,
                 };
@@ -266,6 +269,10 @@ fn main() -> Result<(), Box<dyn Error>> {
         PartitionMode::EraseDisk
     };
     app.options.filesystem = FileSystem::Btrfs;
+    if step == Step::Packages {
+        app.options.desktop = DesktopEnvironment::Luna;
+        app.options.package_groups = vec![PackageGroup::Office, PackageGroup::Internet];
+    }
     app.options.encrypt = matches!(step, Step::Summary | Step::Disk);
     app.options.root_partition = Some("/dev/nvme0n1p3".to_owned());
     app.options.efi_partition = Some("/dev/nvme0n1p1".to_owned());
@@ -306,6 +313,13 @@ fn main() -> Result<(), Box<dyn Error>> {
         });
         app.progress = 1.0;
     }
+    if matches!(step, Step::Packages | Step::Summary) {
+        app.graphics = Graphics {
+            nvidia: true,
+            nvidia_driver_installed: false,
+        };
+        app.options.nvidia_driver = true;
+    }
     app.refresh_checks();
     if let Some(kind) = picker {
         app.open_picker(kind);
@@ -341,6 +355,7 @@ fn step_name(step: Step) -> &'static str {
         Step::Network => "network",
         Step::Requirements => "requirements",
         Step::Disk => "disk",
+        Step::Packages => "packages",
         Step::Account => "account",
         Step::Summary => "summary",
         Step::Progress => "progress",

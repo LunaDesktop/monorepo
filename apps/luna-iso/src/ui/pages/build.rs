@@ -102,12 +102,21 @@ pub fn show(app: &mut LunaIsoApp, ui: &mut egui::Ui) {
             &mut app.profile.live.enabled,
             RichText::new(tr("Enable Live mode")).strong(),
         );
+        let mut chosen_variant = None;
         ui.horizontal_wrapped(|ui| {
             for variant in LiveVariant::all() {
                 let label = tr(variant.key());
-                ui.selectable_value(&mut app.profile.live.variant, *variant, label);
+                if ui
+                    .selectable_label(app.profile.live.variant == *variant, label)
+                    .clicked()
+                {
+                    chosen_variant = Some(*variant);
+                }
             }
         });
+        if let Some(variant) = chosen_variant {
+            app.set_live_variant(variant);
+        }
         if !app.profile.live.enabled {
             widgets::hint(ui, &tr("Live mode disabled — the ISO will not be built."));
             return;

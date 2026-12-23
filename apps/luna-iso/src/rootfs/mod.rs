@@ -116,9 +116,27 @@ pub struct RootfsBuildResult {
     pub snapshot_used: bool,
 }
 
+/// Rdzenie krytyczne pomijane w minimalnym ISO instalacyjnym: metapakiet
+/// pulpitu i powłoka Luna. Reszta krytycznego stacku (kompozytor, greeter,
+/// instalator, baza) zostaje, żeby live dało się uruchomić.
+fn minimal_critical_skipped(name: &str) -> bool {
+    matches!(name, "luna-desktop" | "luna")
+}
+
+/// Czy pakiet jest krytyczny tylko przez pominięty rdzeń pulpitu.
+pub fn minimal_skipped_critical(analyzed: &crate::packages::AnalyzedPackage) -> bool {
+    let reason = analyzed.critical_reason.as_deref();
+    let root = reason
+        .and_then(|reason| reason.strip_prefix("Required by critical package "))
+        .unwrap_or(analyzed.record.name.as_str());
+    minimal_critical_skipped(root)
+}
+
 /// Wyznacza ostateczny zbiór pakietów do rootfs i plan instalacji.
 pub fn plan_packages(profile: &Profile, catalog: &PackageCatalog) -> (PackagePlan, ResolutionPlan) {
     let mut selected: BTreeSet<String> = profile.packages.selected.iter().cloned().collect();
+    let minimal_iso = profile.live.enabled
+        && profile.live.variant == crate::profiles::LiveVariant::MinimalInstaller;
     let installed: BTreeSet<String> = catalog
         .records
         .iter()
@@ -126,14 +144,28 @@ pub fn plan_packages(profile: &Profile, catalog: &PackageCatalog) -> (PackagePla
         .map(|r| r.name.clone())
         .collect();
     if selected.is_empty() {
-        selected = installed.clone();
+        if minimal_iso {
+            for pkg in live::variant_required_packages(profile.live.variant) {
+                if catalog.find_record(pkg).is_some() {
+                    selected.insert(pkg.to_owned());
+                }
+            }
+        } else {
+            selected = installed.clone();
+        }
     }
     for excluded in &profile.packages.excluded {
-        if crate::packages::scanner::critical_root_reason(excluded).is_none() {
+        if crate::packages::scanner::critical_root_reason(excluded).is_none()
+            || (minimal_iso && minimal_critical_skipped(excluded))
+        {
             selected.remove(excluded);
         }
     }
     for analyzed in &catalog.analyzed {
+        if minimal_iso && minimal_skipped_critical(analyzed) {
+            selected.remove(&analyzed.record.name);
+            continue;
+        }
         if analyzed.critical {
             if analyzed.record.installed
                 || (profile.base.mode == BuildMode::Rebuild && analyzed.record.available)
@@ -184,8 +216,10 @@ pub fn plan_packages(profile: &Profile, catalog: &PackageCatalog) -> (PackagePla
     let mut excluded_from_snapshot: Vec<String> = Vec::new();
     if profile.base.mode == BuildMode::Snapshot {
         for name in &installed {
+            let skipped_critical = minimal_iso && minimal_critical_skipped(name);
             if !resolved_names.contains(name)
-                && crate::packages::scanner::critical_root_reason(name).is_none()
+                && (crate::packages::scanner::critical_root_reason(name).is_none()
+                    || skipped_critical)
             {
                 excluded_from_snapshot.push(name.clone());
             }
@@ -898,6 +932,24 @@ mod tests {
         assert!(plan.requested.contains(&"systemd".to_string()));
         assert!(plan.requested.contains(&"app".to_string()));
         assert!(resolution.ordered.contains(&"systemd".to_string()));
+    }
+
+    #[test]
+    fn plan_minimal_iso_uses_base_packages_only() {
+        let mut profile = Profile::default();
+        profile.live.enabled = true;
+        profile.live.variant = crate::profiles::LiveVariant::MinimalInstaller;
+        let cat = catalog(vec![
+            record("systemd", true, true, &[]),
+            record("luna-installer", true, true, &[]),
+            record("networkmanager", true, true, &[]),
+            record("luna-desktop", true, true, &["luna-files"]),
+            record("luna-files", true, true, &[]),
+        ]);
+        let (plan, _) = plan_packages(&profile, &cat);
+        assert!(plan.requested.contains(&"luna-installer".to_string()));
+        assert!(!plan.requested.contains(&"luna-desktop".to_string()));
+        assert!(!plan.requested.contains(&"luna-files".to_string()));
     }
 
     #[test]

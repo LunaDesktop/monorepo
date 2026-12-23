@@ -11,7 +11,9 @@ use serde::{Deserialize, Serialize};
 use crate::build::{BuildJobHandle, BuildPlanFile, append_history, load_history, spawn_build};
 use crate::core::{BuildEvent, BuildRecord, LogLevel, LogLine};
 use crate::packages::{self, PackageCatalog, PackageCategory, RemovalImpact, removal_impact};
-use crate::profiles::{Profile, ProfileEntry, ProfileStore, SCHEMA_VERSION, load_profile};
+use crate::profiles::{
+    LiveVariant, Profile, ProfileEntry, ProfileStore, SCHEMA_VERSION, load_profile,
+};
 use crate::system::{self, SystemFacts};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -365,6 +367,46 @@ impl LunaIsoApp {
                     .collect()
             })
             .unwrap_or_default()
+    }
+
+    /// Zmiana wariantu Live. Wybór minimalnego ISO zawęża pakiety do bazy
+    /// i narzędzi instalatora; powrót przywraca pakiet systemu źródłowego.
+    pub fn set_live_variant(&mut self, variant: LiveVariant) {
+        let previous = self.profile.live.variant;
+        if previous == variant {
+            return;
+        }
+        self.profile.live.variant = variant;
+        if variant == LiveVariant::MinimalInstaller {
+            let mut selected = BTreeSet::new();
+            if let Some(catalog) = &self.catalog {
+                for package in crate::live::variant_required_packages(LiveVariant::MinimalInstaller)
+                {
+                    if catalog.find_record(package).is_some() {
+                        selected.insert(package.to_owned());
+                    }
+                }
+                for analyzed in &catalog.analyzed {
+                    if analyzed.critical
+                        && analyzed.record.installed
+                        && !crate::rootfs::minimal_skipped_critical(analyzed)
+                    {
+                        selected.insert(analyzed.record.name.clone());
+                    }
+                }
+            }
+            self.selected_packages = selected;
+        } else if previous == LiveVariant::MinimalInstaller {
+            self.selected_packages = self.installed_package_names();
+            if let Some(catalog) = &self.catalog {
+                for analyzed in &catalog.analyzed {
+                    if analyzed.critical {
+                        self.selected_packages.insert(analyzed.record.name.clone());
+                    }
+                }
+            }
+        }
+        self.sync_profile();
     }
 
     pub fn estimated_package_bytes(&self) -> u64 {

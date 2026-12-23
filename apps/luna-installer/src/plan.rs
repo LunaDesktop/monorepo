@@ -78,6 +78,212 @@ impl FileSystem {
     }
 }
 
+/// Dodatkowe grupy pakietów instalowane z repozytorium.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PackageGroup {
+    Office,
+    Internet,
+    Multimedia,
+    Utilities,
+    Development,
+}
+
+impl PackageGroup {
+    pub const ALL: [PackageGroup; 5] = [
+        Self::Office,
+        Self::Internet,
+        Self::Multimedia,
+        Self::Utilities,
+        Self::Development,
+    ];
+
+    pub fn as_arg(self) -> &'static str {
+        match self {
+            Self::Office => "office",
+            Self::Internet => "internet",
+            Self::Multimedia => "multimedia",
+            Self::Utilities => "utilities",
+            Self::Development => "development",
+        }
+    }
+
+    pub fn label(self, i18n: &LunaI18n) -> String {
+        match self {
+            Self::Office => i18n.tr("Office (LibreOffice)").to_owned(),
+            Self::Internet => i18n.tr("Internet (Firefox, Thunderbird)").to_owned(),
+            Self::Multimedia => i18n.tr("Multimedia (VLC, GIMP)").to_owned(),
+            Self::Utilities => i18n
+                .tr("Utilities (KeePassXC, Flameshot, GParted)")
+                .to_owned(),
+            Self::Development => i18n.tr("Development (Geany, Git)").to_owned(),
+        }
+    }
+
+    pub fn packages(self) -> &'static [&'static str] {
+        match self {
+            Self::Office => &["libreoffice"],
+            Self::Internet => &["firefox", "thunderbird"],
+            Self::Multimedia => &["vlc", "gimp"],
+            Self::Utilities => &["keepassxc", "flameshot", "gparted"],
+            Self::Development => &["geany", "git"],
+        }
+    }
+}
+
+/// Środowisko graficzne instalowane z repozytorium.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DesktopEnvironment {
+    Keep,
+    None,
+    Luna,
+    Xfce,
+    PaganDe,
+}
+
+/// Pakiety środowiska Luna: metapakiet oraz usługi systemowe, których
+/// wymaga pulpit (sieć, dźwięk, energia, druk, kolory, portale).
+const LUNA_DESKTOP_PACKAGES: &[&str] = &[
+    "luna-desktop",
+    "networkmanager",
+    "bluez",
+    "polkit",
+    "pipewire",
+    "wireplumber",
+    "upower",
+    "power-profiles-daemon",
+    "cups",
+    "colord",
+    "xdg-utils",
+    "xdg-desktop-portal",
+    "xdg-desktop-portal-gtk",
+    "xdg-desktop-portal-luna",
+];
+
+/// Pakiety Xfce: meta-pakiet, menedżer logowania, motyw/układ PaganOS i usługi.
+const XFCE_DESKTOP_PACKAGES: &[&str] = &[
+    "xfce4",
+    "lightdm",
+    "lightdm-gtk-greeter",
+    "pagan-xfce-look",
+    "pagan-xfce-panel-layout",
+    "networkmanager",
+    "network-manager-applet",
+    "pipewire",
+    "wireplumber",
+    "pavucontrol",
+    "polkit-gnome",
+    "upower",
+    "bluez",
+    "cups",
+    "colord",
+    "xdg-utils",
+    "xdg-desktop-portal",
+    "xdg-desktop-portal-gtk",
+];
+
+/// Pakiety PaganDE: meta-pakiet Wayland oraz elementy pulpitu i usługi.
+const PAGANDE_DESKTOP_PACKAGES: &[&str] = &[
+    "pagande",
+    "labwc-pagan",
+    "waybar",
+    "wofi",
+    "foot",
+    "mako",
+    "swaybg",
+    "swaylock",
+    "thunar",
+    "lightdm",
+    "lightdm-gtk-greeter",
+    "networkmanager",
+    "network-manager-applet",
+    "pipewire",
+    "wireplumber",
+    "pavucontrol",
+    "polkit-gnome",
+    "upower",
+    "bluez",
+    "cups",
+    "colord",
+    "xdg-utils",
+    "xdg-desktop-portal",
+    "xdg-desktop-portal-gtk",
+    "xdg-desktop-portal-wlr",
+];
+
+impl DesktopEnvironment {
+    pub const ALL: [DesktopEnvironment; 5] = [
+        Self::Keep,
+        Self::Luna,
+        Self::Xfce,
+        Self::PaganDe,
+        Self::None,
+    ];
+
+    pub fn as_arg(self) -> &'static str {
+        match self {
+            Self::Keep => "keep",
+            Self::None => "none",
+            Self::Luna => "luna",
+            Self::Xfce => "xfce",
+            Self::PaganDe => "pagande",
+        }
+    }
+
+    pub fn label(self, i18n: &LunaI18n) -> String {
+        match self {
+            Self::Keep => i18n
+                .tr("Keep the live image (no package changes)")
+                .to_owned(),
+            Self::None => i18n.tr("Minimal — no desktop environment").to_owned(),
+            Self::Luna => i18n.tr("Luna Desktop").to_owned(),
+            Self::Xfce => i18n.tr("Xfce").to_owned(),
+            Self::PaganDe => i18n.tr("PaganDE").to_owned(),
+        }
+    }
+
+    pub fn description(self, i18n: &LunaI18n) -> String {
+        match self {
+            Self::Keep => i18n
+                .tr("Copy the live system as-is. No extra packages are installed.")
+                .to_owned(),
+            Self::None => i18n
+                .tr("Base system only — choose this with a minimal ISO to install without a desktop.")
+                .to_owned(),
+            Self::Luna => i18n
+                .tr("Selene compositor, Luna shell and applications with system services.")
+                .to_owned(),
+            Self::Xfce => i18n
+                .tr("Lightweight Xfce with the PaganOS look, LightDM and common tools.")
+                .to_owned(),
+            Self::PaganDe => i18n
+                .tr("Lightweight Wayland desktop (labwc, waybar, rofi, foot) with common tools.")
+                .to_owned(),
+        }
+    }
+
+    pub fn packages(self) -> &'static [&'static str] {
+        match self {
+            Self::Keep | Self::None => &[],
+            Self::Luna => LUNA_DESKTOP_PACKAGES,
+            Self::Xfce => XFCE_DESKTOP_PACKAGES,
+            Self::PaganDe => PAGANDE_DESKTOP_PACKAGES,
+        }
+    }
+
+    pub fn installs_packages(self) -> bool {
+        !matches!(self, Self::Keep | Self::None)
+    }
+}
+
+/// Pakiety sterownika NVIDIA (moduły gotowe pod rolling kernel + warstwa
+/// użytkownika/DKMS, dekodowanie VA-API i narzędzia Vulkan).
+pub const NVIDIA_PACKAGES: &[&str] = &[
+    "nvidia-kernel",
+    "nvidia",
+    "nvidia-vaapi-driver",
+    "vulkan-tools",
+];
+
 /// Swap: brak albo plik wymiany.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SwapChoice {
@@ -205,6 +411,9 @@ pub struct InstallOptions {
     pub bootloader: Bootloader,
     pub update_system: bool,
     pub uefi: bool,
+    pub desktop: DesktopEnvironment,
+    pub package_groups: Vec<PackageGroup>,
+    pub nvidia_driver: bool,
     pub root_partition: Option<String>,
     pub efi_partition: Option<String>,
     pub swap_partition: Option<String>,
@@ -221,10 +430,44 @@ impl Default for InstallOptions {
             bootloader: Bootloader::Grub,
             update_system: false,
             uefi: crate::checks::is_uefi(),
+            desktop: DesktopEnvironment::Keep,
+            package_groups: Vec::new(),
+            nvidia_driver: false,
             root_partition: None,
             efi_partition: None,
             swap_partition: None,
         }
+    }
+}
+
+impl InstallOptions {
+    /// Konkretne pakiety do zainstalowania (bez duplikatów, w stabilnej kolejności).
+    pub fn selected_packages(&self) -> Vec<String> {
+        let mut packages: Vec<String> = Vec::new();
+        let mut add = |name: &str| {
+            if !packages.iter().any(|existing| existing == name) {
+                packages.push(name.to_owned());
+            }
+        };
+        for package in self.desktop.packages() {
+            add(package);
+        }
+        for group in &self.package_groups {
+            for package in group.packages() {
+                add(package);
+            }
+        }
+        if self.nvidia_driver {
+            for package in NVIDIA_PACKAGES {
+                add(package);
+            }
+        }
+        packages
+    }
+
+    /// Czy instalacja wymaga pobrania pakietów z repozytorium.
+    pub fn requires_network(&self) -> bool {
+        self.desktop.installs_packages() || !self.package_groups.is_empty() || self.nvidia_driver
     }
 }
 
@@ -289,6 +532,10 @@ impl InstallPlan {
             if self.account.autologin { "yes" } else { "no" }.to_owned(),
             "--root-mode".to_owned(),
             self.account.root_mode.as_arg().to_owned(),
+            "--desktop".to_owned(),
+            self.options.desktop.as_arg().to_owned(),
+            "--packages".to_owned(),
+            self.options.selected_packages().join(","),
         ];
         if let Some(partition) = &self.options.root_partition {
             args.push("--root-partition".to_owned());
@@ -374,6 +621,31 @@ impl InstallPlan {
                     i18n.tr("Update during installation").to_owned()
                 } else {
                     i18n.tr("Skip updates").to_owned()
+                },
+            ),
+            (
+                i18n.tr("Desktop environment").to_owned(),
+                self.options.desktop.label(i18n),
+            ),
+            (
+                i18n.tr("Graphics driver").to_owned(),
+                if self.options.nvidia_driver {
+                    i18n.tr("NVIDIA proprietary driver").to_owned()
+                } else {
+                    i18n.tr("Default").to_owned()
+                },
+            ),
+            (
+                i18n.tr("Additional packages").to_owned(),
+                if self.options.package_groups.is_empty() {
+                    i18n.tr("None").to_owned()
+                } else {
+                    self.options
+                        .package_groups
+                        .iter()
+                        .map(|group| group.label(i18n))
+                        .collect::<Vec<_>>()
+                        .join(", ")
                 },
             ),
             (i18n.tr("Language").to_owned(), self.account.locale.clone()),
@@ -908,6 +1180,8 @@ mod tests {
         options.bootloader = Bootloader::None;
         options.update_system = true;
         options.uefi = true;
+        options.desktop = DesktopEnvironment::Xfce;
+        options.package_groups = vec![PackageGroup::Office, PackageGroup::Internet];
         let plan = InstallPlan::new(disk(), account("luna", "tajne-haslo"), options);
         let args = plan.backend_args();
         assert!(args.windows(2).any(|pair| pair == ["--mode", "free"]));
@@ -919,8 +1193,53 @@ mod tests {
         assert!(args.windows(2).any(|pair| pair == ["--bootloader", "none"]));
         assert!(args.windows(2).any(|pair| pair == ["--update", "yes"]));
         assert!(args.windows(2).any(|pair| pair == ["--firmware", "uefi"]));
+        assert!(args.windows(2).any(|pair| pair == ["--desktop", "xfce"]));
+        let packages = args
+            .windows(2)
+            .find(|pair| pair[0] == "--packages")
+            .map(|pair| pair[1].clone())
+            .expect("package list");
+        assert!(packages.split(',').any(|name| name == "xfce4"));
+        assert!(packages.split(',').any(|name| name == "libreoffice"));
+        assert!(packages.split(',').any(|name| name == "firefox"));
+        assert!(packages.split(',').all(|name| name != "lutris"));
         assert!(!args.join(" ").contains("bardzo-tajne"));
         assert_eq!(plan.secrets()[2], "bardzo-tajne");
+    }
+
+    #[test]
+    fn selected_packages_are_deduplicated() {
+        let mut options = InstallOptions::default();
+        options.desktop = DesktopEnvironment::Luna;
+        options.package_groups = vec![PackageGroup::Office, PackageGroup::Office];
+        let packages = options.selected_packages();
+        let mut unique = packages.clone();
+        unique.sort();
+        unique.dedup();
+        assert_eq!(unique.len(), packages.len());
+        assert!(packages.iter().any(|name| name == "luna-desktop"));
+        assert!(packages.iter().any(|name| name == "libreoffice"));
+    }
+
+    #[test]
+    fn nvidia_driver_adds_packages_and_requires_network() {
+        let mut options = InstallOptions::default();
+        assert!(!options.requires_network());
+        options.nvidia_driver = true;
+        assert!(options.requires_network());
+        let packages = options.selected_packages();
+        for name in ["nvidia", "nvidia-kernel", "nvidia-vaapi-driver"] {
+            assert!(packages.iter().any(|pkg| pkg == name), "missing {name}");
+        }
+    }
+
+    #[test]
+    fn keep_desktop_does_not_require_network() {
+        let options = InstallOptions::default();
+        assert!(!options.requires_network());
+        let mut with_group = options.clone();
+        with_group.package_groups = vec![PackageGroup::Office];
+        assert!(with_group.requires_network());
     }
 
     #[test]

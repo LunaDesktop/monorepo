@@ -20,7 +20,7 @@ use crate::app::{App, Hit, PickerKind, Step};
 use crate::checks::Level;
 use crate::disk::format_size;
 use crate::keyboard::XkbVariant;
-use crate::plan::{Field, PartitionMode, RootMode};
+use crate::plan::{Field, PackageGroup, PartitionMode, RootMode};
 
 const PAD: f64 = 28.0;
 const SCROLL_STEP: f64 = 64.0;
@@ -203,6 +203,9 @@ fn step_description(step: Step, i18n: &LunaI18n) -> String {
                 &[("system", &system)],
             )
         }
+        Step::Packages => i18n
+            .tr("Choose a desktop environment and optional software. Packages are fetched from repositories.")
+            .to_owned(),
         Step::Account => i18n
             .tr("Create the account you will use to log in. It can administer the computer.")
             .to_owned(),
@@ -280,6 +283,7 @@ pub fn layout(app: &App, size: Size, theme: &Theme, text: &dyn TextLayout) -> La
         Step::Network => layout_network(app, &mut stack, &mut layout),
         Step::Requirements => layout_requirements(app, &mut stack, &mut layout),
         Step::Disk => layout_disk(app, &mut stack, &mut layout),
+        Step::Packages => layout_packages(app, &mut stack, &mut layout),
         Step::Account => layout_account(app, &mut stack, &mut layout),
         Step::Summary => layout_summary(app, &mut stack, &mut layout),
         Step::Progress => layout_progress(app, &mut stack, &mut layout, theme),
@@ -499,6 +503,54 @@ fn layout_disk(app: &App, stack: &mut Stack, layout: &mut Layout) {
     );
 }
 
+fn layout_packages(app: &App, stack: &mut Stack, layout: &mut Layout) {
+    let i18n = app.i18n().borrow();
+    stack.label(layout, i18n.tr("Desktop environment"));
+    stack.select_row(layout, Hit::OpenPicker(PickerKind::Desktop));
+    stack.note(layout, app.options.desktop.description(&i18n));
+    stack.space(6.0);
+    stack.label(layout, i18n.tr("Graphics driver"));
+    if app.graphics.nvidia {
+        if app.graphics.nvidia_driver_installed {
+            stack.note(
+                layout,
+                i18n.tr("Detected NVIDIA GPU — the proprietary driver is already installed in the live image."),
+            );
+        } else {
+            stack.row(layout, Hit::NvidiaToggle);
+            stack.note(
+                layout,
+                i18n.tr("Detected NVIDIA GPU — the proprietary driver is missing and can be installed automatically."),
+            );
+        }
+    } else {
+        stack.note(layout, i18n.tr("No NVIDIA GPU detected."));
+    }
+    stack.space(6.0);
+    stack.label(layout, i18n.tr("Additional packages"));
+    for group in PackageGroup::ALL {
+        stack.row(layout, Hit::PackageGroup(group));
+    }
+    stack.space(6.0);
+    if app.options.requires_network() {
+        stack.note(
+            layout,
+            i18n.tr(
+                "Packages are downloaded during installation — an internet connection is required.",
+            ),
+        );
+    } else {
+        stack.note(
+            layout,
+            i18n.tr("No extra packages are installed; the live image is copied as-is."),
+        );
+    }
+    stack.note(
+        layout,
+        i18n.tr("Gaming packages are not ready yet and are not offered."),
+    );
+}
+
 fn layout_account(app: &App, stack: &mut Stack, layout: &mut Layout) {
     let i18n = app.i18n().borrow();
     stack.space(14.0);
@@ -632,6 +684,7 @@ pub fn paint(app: &App, scene: &mut Scene, size: Size, theme: &Theme, text: &dyn
         Step::Network => paint_network(app, &mut ctx, &lay),
         Step::Requirements => paint_requirements(app, &mut ctx, &lay),
         Step::Disk => paint_disk(app, &mut ctx, &lay),
+        Step::Packages => paint_packages(app, &mut ctx, &lay),
         Step::Account => paint_account(app, &mut ctx, &lay),
         Step::Summary => paint_summary(app, &mut ctx, &lay),
         Step::Progress => paint_progress(app, &mut ctx, &lay),
@@ -1168,6 +1221,38 @@ fn paint_select_row(ctx: &mut PaintCtx, rect: Rect, value: &str, hovered: bool) 
         Rect::from_xywh(rect.right() - 28.0, rect.center().y - 7.0, 14.0, 14.0),
         colors.dim_text,
     );
+}
+
+fn paint_packages(app: &App, ctx: &mut PaintCtx, lay: &Layout) {
+    let i18n = app.i18n().borrow();
+    if let Some(rect) = lay.row(Hit::OpenPicker(PickerKind::Desktop)) {
+        paint_select_row(
+            ctx,
+            rect,
+            &app.options.desktop.label(&i18n),
+            app.hover == Some(Hit::OpenPicker(PickerKind::Desktop)),
+        );
+    }
+    if let Some(rect) = lay.row(Hit::NvidiaToggle) {
+        paint_check_row(
+            ctx,
+            rect,
+            &i18n.tr("Install NVIDIA driver (nvidia-kernel, nvidia, nvidia-vaapi-driver)"),
+            app.options.nvidia_driver,
+            app.hover == Some(Hit::NvidiaToggle),
+        );
+    }
+    for group in PackageGroup::ALL {
+        if let Some(rect) = lay.row(Hit::PackageGroup(group)) {
+            paint_check_row(
+                ctx,
+                rect,
+                &group.label(&i18n),
+                app.options.package_groups.contains(&group),
+                app.hover == Some(Hit::PackageGroup(group)),
+            );
+        }
+    }
 }
 
 fn paint_account(app: &App, ctx: &mut PaintCtx, lay: &Layout) {
@@ -1831,6 +1916,9 @@ fn handle_click(app: &mut App, lay: &Layout, theme: &Theme, point: Point) {
         Hit::Filesystem(filesystem) => app.set_filesystem(filesystem),
         Hit::Swap(swap) => app.set_swap(swap),
         Hit::Bootloader(bootloader) => app.set_bootloader(bootloader),
+        Hit::Desktop(desktop) => app.set_desktop(desktop),
+        Hit::PackageGroup(group) => app.toggle_package_group(group),
+        Hit::NvidiaToggle => app.toggle_nvidia_driver(),
         Hit::RootMode(mode) => app.set_root_mode(mode),
         Hit::EncryptionToggle => app.toggle_encryption(),
         Hit::AutologinToggle => app.toggle_autologin(),
@@ -2031,6 +2119,32 @@ mod tests {
         let lay = layout(&app, Size::new(980.0, 760.0), &theme, &text);
         assert!(lay.row(Hit::OpenPicker(PickerKind::Disk)).is_some());
         assert!(lay.row(Hit::OpenPicker(PickerKind::Mode)).is_some());
+    }
+
+    #[test]
+    fn packages_step_lists_desktop_and_groups() {
+        let app = app(Step::Packages);
+        let theme = Theme::light();
+        let text = TextEngine::system();
+        let lay = layout(&app, Size::new(980.0, 760.0), &theme, &text);
+        assert!(lay.row(Hit::OpenPicker(PickerKind::Desktop)).is_some());
+        for group in PackageGroup::ALL {
+            assert!(lay.row(Hit::PackageGroup(group)).is_some());
+        }
+    }
+
+    #[test]
+    fn packages_step_shows_nvidia_toggle_when_driver_missing() {
+        let mut app = app(Step::Packages);
+        app.graphics = crate::gpu::Graphics {
+            nvidia: true,
+            nvidia_driver_installed: false,
+        };
+        app.options.nvidia_driver = true;
+        let theme = Theme::light();
+        let text = TextEngine::system();
+        let lay = layout(&app, Size::new(980.0, 760.0), &theme, &text);
+        assert!(lay.row(Hit::NvidiaToggle).is_some());
     }
 
     #[test]

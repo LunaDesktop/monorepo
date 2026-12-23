@@ -90,6 +90,25 @@ class PartitionValidationTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("too long", result.stderr)
 
+    def test_accepts_desktop_and_packages(self):
+        result = self._run(**{
+            "--desktop": "xfce",
+            "--packages": "xfce4,lightdm,libreoffice",
+        })
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("PLAN-OK", result.stdout)
+
+    def test_rejects_unknown_desktop(self):
+        result = self._run(**{"--desktop": "kde"})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("unsupported desktop environment", result.stderr)
+
+    def test_rejects_invalid_package_list(self):
+        for value in ["libreoffice;rm", "office,,git", "-evil", "a..b"]:
+            result = self._run(**{"--packages": value})
+            self.assertNotEqual(result.returncode, 0, value)
+            self.assertIn("invalid package", result.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

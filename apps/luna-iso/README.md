@@ -18,8 +18,11 @@ luna-iso --build-plan plan.json [--dry-run]   # headless mode (pkexec)
 2. **Packages** — all packages (installed and from repositories) with filters,
    categories, locked critical ones, dependencies, a warning when
    unchecking a dependency, and an automatic resolver.
-3. **Live + Build** — Rebuild/Snapshot mode, Live configuration, GRUB (UEFI/BIOS),
-   ISO output, compression, dry-run, start/cancel, progress, validation and log.
+3. **Live + Build** — Rebuild/Snapshot mode, Live configuration (including the
+   **Minimal installation ISO** variant, which selects only the base system,
+   installer and installer tools — desktop environment and extra packages are
+   chosen later in `luna-installer`), GRUB (UEFI/BIOS), ISO output, compression,
+   dry-run, start/cancel, progress, validation and log.
 4. **Profiles** — TOML/YAML: save, load, duplicate, export/import.
 5. **Settings** — theme, default dry-run, logging, paths.
 

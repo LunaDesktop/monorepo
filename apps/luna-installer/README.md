@@ -27,12 +27,20 @@ cargo run --bin installer-render -- --step disk --dark /tmp/installer.png
    - **manual** (select root/EFI/swap, no resizing).
    Plus **ext4/Btrfs/XFS**, swap (0/2/4/8 GiB or a partition), **LUKS2**,
    GRUB or no bootloader, and **system update during installation**.
-7. **Account** — user details, password, hostname, autologin and root mode
+7. **Desktop & packages** — desktop environment (**keep live image**, **minimal**
+   without a desktop, **Luna Desktop**, **Xfce** or **PaganDE**, each with its
+   extra DE packages) and optional package groups (**Office**, **Internet**,
+   **Multimedia**, **Utilities**, **Development**; gaming is not offered yet).
+   The NVIDIA GPU is detected automatically from PCI/sysfs; when a card is
+   present and the proprietary driver is missing, the installer selects it by
+   default and installs `nvidia-kernel`, `nvidia`, `nvidia-vaapi-driver` and
+   `vulkan-tools`.
+8. **Account** — user details, password, hostname, autologin and root mode
    (locked / user password / separate root password).
-8. **Summary** — full plan, warnings and mandatory confirmation
+9. **Summary** — full plan, warnings and mandatory confirmation
    "Erase disk and install Luna".
-9. **Progress** — percentage, backend log, hiding details, saving the log.
-10. **Done** — reboot, shut down, retry after an error and save the log.
+10. **Progress** — percentage, backend log, hiding details, saving the log.
+11. **Done** — reboot, shut down, retry after an error and save the log.
 
 ## Security
 
@@ -56,6 +64,7 @@ luna-install-backend --mode erase|free|manual --disk /dev/nvme0n1 \
     --full-name "Luna Tester" --locale pl_PL.UTF-8 --timezone Europe/Warsaw \
     --keyboard-layout pl --keyboard-variant "" --keyboard-model pc105 \
     --autologin no --root-mode locked \
+    --desktop keep|luna|xfce|pagande|none --packages pkg1,pkg2,... \
     [--root-partition /dev/... --efi-partition /dev/... --swap-partition /dev/...]
 # stdin: user password, root password (custom), LUKS password
 ```
@@ -64,12 +73,16 @@ The reference backend (`data/luna-install-backend`, installed to
 `/usr/libexec/luna/`) supports:
 
 - GPT + ESP/bios_grub or reusing an existing ESP,
-- `ext4`, `Btrfs` (`@`/`@home` subvolumes, zstd compression) and `XFS`,
+- `ext4`, `Btrfs` (`@`/`@home`/`@swap` subvolumes, zstd compression) and `XFS`,
 - LUKS2 + `/etc/crypttab`,
-- a swapfile or the selected swap partition,
+- a swapfile (on Btrfs always inside `@swap` mounted at `/swap`, so snapshots of
+  `@` work and `pag` does not skip them) or the selected swap partition,
+- installation of the chosen desktop environment and extra package groups via
+  `pag` (with fallbacks for `pacman`, `apt-get`, `dnf`, `emerge`),
 - `rsync` of the live system, fstab with UUIDs, locale, timezone, keyboard,
 - an account in the `sudo/wheel/video/render/input/audio/...` groups,
-- autologin in `greetd` (if the configuration exists),
+- autologin in `greetd` or LightDM (if the configuration exists), using the
+  session command matching the selected desktop environment,
 - update in chroot — the same managers as the Store:
   `pacman -Syu`, `pag upgrade -y`, `apt-get update && apt-get -y upgrade`,
   `dnf -y upgrade`, `emerge -uDN @world`,
