@@ -1880,6 +1880,7 @@ pub fn run(
         .initial_size(920, 620)
         .settings(settings)
         .system_dark(system_dark)
+        .middle_click_paste(true)
         .escape_to_exit(false);
 
     let answered_in_frame = answered.clone();

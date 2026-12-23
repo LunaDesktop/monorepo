@@ -719,6 +719,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
         .initial_size(width, height)
         .settings(settings)
         .system_dark(system_dark)
+        .middle_click_paste(true)
         .escape_to_exit(false);
 
     let mut last_title = String::new();

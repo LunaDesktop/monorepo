@@ -25,6 +25,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         .initial_size(980, 700)
         .settings(settings)
         .system_dark(system_dark)
+        .middle_click_paste(true)
         .escape_to_exit(false);
 
     let mut app = app::App::with_i18n(i18n);

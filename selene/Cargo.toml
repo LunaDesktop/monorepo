@@ -51,7 +51,7 @@ libluna-core = { path = "../libluna/crates/libluna-core", version = "0.5.0" }
 # Skaner connectorów/CRTC w backendzie udev korzysta bezpośrednio z ioctl DRM.
 drm = "0.14"
 # Weryfikacja `SO_PEERCRED` dla gniazd Unix (pid/uid klienta).
-rustix = { version = "0.38", features = ["net", "time", "process"] }
+rustix = { version = "0.38", features = ["net", "time", "process", "fs", "pipe", "event"] }
 
 [features]
 # Backendy są zawsze kompilowane, ale flagi pozwalają zostawić zgodność

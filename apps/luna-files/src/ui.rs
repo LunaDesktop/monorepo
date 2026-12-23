@@ -2052,6 +2052,12 @@ pub fn handle_events(
                     on_right_press(app, pe.position, &lay, size, theme, text)
                 }
                 (PointerButton::Middle, ButtonState::Pressed) => {
+                    // Środkowy przycisk w polu tekstowym wkleja selekcję
+                    // pierwotną; poza polem zachowuje dotychczasową akcję
+                    // (otwarcie katalogu w nowej zakładce).
+                    if on_middle_paste(app, pe.position, &ch) {
+                        continue;
+                    }
                     on_middle_press(app, pe.position, &lay, theme)
                 }
                 (PointerButton::Back, ButtonState::Pressed) => app.back(),
@@ -2805,6 +2811,21 @@ fn on_right_press(
 
 /// Środkowy przycisk myszy: otwiera folder (albo miejsce z panelu bocznego)
 /// w nowej karcie — jak w Nautilusie. Dla plików nic nie robi.
+/// Middle click inside an active text field pastes the primary selection.
+fn on_middle_paste(app: &mut App, p: Point, ch: &Chrome) -> bool {
+    if app.pane().edit.is_some() {
+        app.text_paste_target = Some(TextPasteTarget::Edit);
+        app.primary_paste_requested = true;
+        return true;
+    }
+    if app.pane().search_active && app.pane().search.is_focused() && ch.search.contains(p) {
+        app.text_paste_target = Some(TextPasteTarget::Search);
+        app.primary_paste_requested = true;
+        return true;
+    }
+    false
+}
+
 fn on_middle_press(app: &mut App, p: Point, lay: &Layout, theme: &Theme) {
     app.tooltip = None;
     app.drag = None;

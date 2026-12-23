@@ -461,6 +461,8 @@ pub struct App {
     pub text_clipboard: Option<String>,
     /// Prośba o odczyt systemowego schowka; wynik wróci jako `Event::Paste`.
     pub text_paste_requested: bool,
+    /// Prośba o odczyt selekcji pierwotnej (środkowy przycisk myszy).
+    pub primary_paste_requested: bool,
     /// Pole, do którego trafi wklejony tekst.
     pub text_paste_target: Option<TextPasteTarget>,
     pub last_click: Option<(usize, Instant)>,
@@ -551,6 +553,7 @@ impl App {
             clipboard: None,
             text_clipboard: None,
             text_paste_requested: false,
+            primary_paste_requested: false,
             text_paste_target: None,
             last_click: None,
             last_mount_refresh: Instant::now() - Duration::from_secs(10),
@@ -1711,6 +1714,10 @@ pub fn run(title_key: &str, app_id: &str) -> Result<(), Box<dyn Error>> {
         if app.text_paste_requested {
             app.text_paste_requested = false;
             frame.paste_from_clipboard();
+        }
+        if app.primary_paste_requested {
+            app.primary_paste_requested = false;
+            frame.paste_from_primary();
         }
 
         // Przeciągnięcie poza okno: oddaj pliki kompozytorowi (Wayland DnD,

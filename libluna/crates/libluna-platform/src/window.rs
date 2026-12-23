@@ -28,6 +28,7 @@ use libluna_render::{
     TextLayout,
 };
 
+use smithay_client_toolkit::primary_selection::offer::PrimarySelectionOffer;
 use smithay_client_toolkit::reexports::calloop::{EventLoop, LoopHandle};
 use smithay_client_toolkit::reexports::calloop_wayland_source::WaylandSource;
 use smithay_client_toolkit::reexports::csd_frame::WindowState;
@@ -56,9 +57,7 @@ use smithay_client_toolkit::{
     delegate_simple, delegate_xdg_shell, delegate_xdg_window,
     output::{OutputHandler, OutputState},
     primary_selection::{
-        device::{
-            PrimarySelectionDevice, PrimarySelectionDeviceData, PrimarySelectionDeviceHandler,
-        },
+        device::{PrimarySelectionDevice, PrimarySelectionDeviceHandler},
         selection::{PrimarySelectionSource, PrimarySelectionSourceHandler},
         PrimarySelectionManagerState,
     },
@@ -164,6 +163,8 @@ pub struct AppConfig {
     pub monospace: bool,
     /// Enables `Event::ClipboardChanged` on every selection change in `wl_data_device`.
     pub watch_clipboard: bool,
+    /// Middle-click pastes the primary selection as `Event::Paste`.
+    pub middle_click_paste: bool,
     /// Cheap application poll called on every event-loop wake; `true` requests a redraw.
     on_poll: Option<Rc<dyn Fn() -> bool>>,
 }
@@ -181,6 +182,7 @@ impl fmt::Debug for AppConfig {
             .field("escape_to_exit", &self.escape_to_exit)
             .field("monospace", &self.monospace)
             .field("watch_clipboard", &self.watch_clipboard)
+            .field("middle_click_paste", &self.middle_click_paste)
             .field("on_poll", &self.on_poll.is_some())
             .finish()
     }
@@ -378,6 +380,7 @@ impl AppConfig {
             escape_to_exit: false,
             monospace: false,
             watch_clipboard: false,
+            middle_click_paste: false,
             on_poll: None,
         }
     }
@@ -432,6 +435,12 @@ impl AppConfig {
     /// Enables clipboard change notifications (`Event::ClipboardChanged`).
     pub fn watch_clipboard(mut self, watch: bool) -> Self {
         self.watch_clipboard = watch;
+        self
+    }
+
+    /// Enables middle-click pasting of the primary selection (`Event::Paste`).
+    pub fn middle_click_paste(mut self, enabled: bool) -> Self {
+        self.middle_click_paste = enabled;
         self
     }
 
@@ -808,14 +817,19 @@ where
         .insert_source(ping_source, |_, _, app: &mut App| {
             app.needs_redraw = true;
             // Wątek odczytu schowka zakończył pracę — przekaż tekst do aplikacji.
+            // Wynik starszego żądania jest ignorowany: liczy się najnowsze.
             let pasted = app
                 .paste_text
                 .lock()
                 .ok()
                 .and_then(|mut guard| guard.take());
-            if let Some(text) = pasted {
-                if !text.is_empty() {
-                    app.queue(Event::Paste(text));
+            if let Some((seq, text)) = pasted {
+                if seq == app.paste_seq {
+                    if let Some(text) = text {
+                        if !text.is_empty() {
+                            app.queue(Event::Paste(text));
+                        }
+                    }
                 }
             }
             // Wątek odczytu upuszczonych plików (`text/uri-list`) zakończył pracę.
@@ -838,6 +852,22 @@ where
     let data_device_manager = DataDeviceManagerState::bind(&globals, &qh).ok();
     // Selekcja pierwotna też — starsze kompozytory jej nie mają.
     let primary_manager = PrimarySelectionManagerState::bind(&globals, &qh).ok();
+    // `wl_data_device` musi powstać **przed** pierwszym `commit` powierzchni.
+    // Smithay wysyła aktualną selekcję tylko przy zmianie focusu albo selekcji;
+    // jeśli urządzenie powstanie dopiero po zmapowaniu okna (czyli po nadaniu
+    // focusu), nowy klient nie dostaje żadnej oferty schowka i `Ctrl+V` nic nie
+    // wkleja aż do następnej zmiany okna. Tworzymy je od razu dla pierwszego
+    // `wl_seat`, a `new_capability` tylko dba o fallback dla późniejszych seatów.
+    let seat_state = SeatState::new(&globals, &qh);
+    let initial_seat = seat_state.seats().next();
+    let data_device = match (&data_device_manager, &initial_seat) {
+        (Some(manager), Some(seat)) => Some(manager.get_data_device(&qh, seat)),
+        _ => None,
+    };
+    let primary_device = match (&primary_manager, &initial_seat) {
+        (Some(manager), Some(seat)) => Some(manager.get_selection_device(&qh, seat)),
+        _ => None,
+    };
 
     // Stan wyjść tworzymy **przed** powierzchnią warstwową — pozwala to wybrać monitor,
     // do którego kotwiczymy panel (`LUNA_OUTPUT=<indeks>`). Dzięki temu każdy monitor ma
@@ -941,7 +971,7 @@ where
 
     let mut app = App {
         registry_state: RegistryState::new(&globals),
-        seat_state: SeatState::new(&globals, &qh),
+        seat_state,
         output_state,
         shm,
         loop_handle: event_loop.handle(),
@@ -971,18 +1001,18 @@ where
         qh: qh.clone(),
         keyboard: None,
         pointer: None,
-        seat: None,
+        seat: initial_seat,
         last_serial: 0,
         last_pointer_serial: 0,
         last_pointer_pos: None,
         last_title_click: None,
         axis_source: None,
         data_device_manager,
-        data_device: None,
+        data_device,
         clipboard_source: None,
         clipboard_text: None,
         primary_manager,
-        primary_device: None,
+        primary_device,
         primary_source: None,
         primary_text: None,
         drag_source: None,
@@ -993,7 +1023,8 @@ where
         drop_busy: Arc::new(AtomicBool::new(false)),
         conn: conn.clone(),
         paste_text: Arc::new(Mutex::new(None)),
-        paste_busy: Arc::new(AtomicBool::new(false)),
+        paste_seq: 0,
+        pending_paste: None,
         modifiers: Modifiers::NONE,
         renderer: new_renderer(config.monospace, iw, ih),
         last_frame: Vec::new(),
@@ -1029,6 +1060,7 @@ where
         wake,
         escape_to_exit: config.escape_to_exit,
         watch_clipboard: config.watch_clipboard,
+        middle_click_paste: config.middle_click_paste,
         on_poll: config.on_poll.clone(),
     };
 
@@ -1089,6 +1121,12 @@ where
     let _ = conn.flush();
     drop(conn);
     Ok(())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PasteKind {
+    Clipboard,
+    Primary,
 }
 
 struct App {
@@ -1176,10 +1214,12 @@ struct App {
     drop_busy: Arc<AtomicBool>,
     /// Wayland connection — `flush` after requesting a clipboard read.
     conn: Connection,
-    /// Clipboard read result, passed from the thread to the loop.
-    paste_text: Arc<Mutex<Option<String>>>,
-    /// One clipboard read at a time.
-    paste_busy: Arc<AtomicBool>,
+    /// Clipboard read result `(request sequence, text)`, passed from the thread to the loop.
+    paste_text: Arc<Mutex<Option<(u64, Option<String>)>>>,
+    /// Sequence number of the newest paste request — older results are ignored.
+    paste_seq: u64,
+    /// Paste that could not start yet because no selection offer was available.
+    pending_paste: Option<PasteKind>,
     modifiers: Modifiers,
     renderer: Box<dyn Renderer>,
     /// Previous frame (RGBA8888) — for determining the damage rectangle.
@@ -1246,6 +1286,8 @@ struct App {
     escape_to_exit: bool,
     /// Whether to listen for clipboard changes (`Event::ClipboardChanged`).
     watch_clipboard: bool,
+    /// Middle press pastes the primary selection (`Event::Paste`).
+    middle_click_paste: bool,
     /// Application poll callback (see [`AppConfig::poll`]).
     on_poll: Option<Rc<dyn Fn() -> bool>>,
 }
@@ -1544,7 +1586,12 @@ impl App {
     /// Executes window actions reported during the frame.
     fn apply_actions(&mut self) {
         if let Some(text) = self.actions.clipboard.take() {
-            self.set_clipboard(text);
+            self.set_clipboard(text.clone());
+            // `Ctrl+C` wypełnia też selekcję pierwotną — środkowy przycisk
+            // w innych aplikacjach (także X11) wklei to samo bez osobnego wyboru.
+            if self.actions.primary.is_none() {
+                self.set_primary(text);
+            }
         }
         if let Some(paths) = self.actions.drag.take() {
             self.start_file_drag(paths);
@@ -1560,7 +1607,11 @@ impl App {
                 .as_ref()
                 .and_then(|_| self.clipboard_text.clone());
             match local {
-                Some(text) => self.queue(Event::Paste(text)),
+                Some(text) => {
+                    // Starszy odczyt w tle nie może nadpisać świeżego lokalnego wklejenia.
+                    self.paste_seq = self.paste_seq.wrapping_add(1);
+                    self.queue(Event::Paste(text));
+                }
                 None => self.request_paste(),
             }
         }
@@ -1576,7 +1627,10 @@ impl App {
                 .as_ref()
                 .and_then(|_| self.primary_text.clone());
             match local {
-                Some(text) => self.queue(Event::Paste(text)),
+                Some(text) => {
+                    self.paste_seq = self.paste_seq.wrapping_add(1);
+                    self.queue(Event::Paste(text));
+                }
                 None => self.request_primary_paste(),
             }
         }
@@ -1648,6 +1702,8 @@ impl App {
     /// the clipboard — so we keep it in `clipboard_source`, and the content in
     /// `clipboard_text` (sent in [`DataSourceHandler::send_request`]).
     fn set_clipboard(&mut self, text: String) {
+        // Nowa treść unieważnia starsze odczyty schowka w tle.
+        self.paste_seq = self.paste_seq.wrapping_add(1);
         if self.last_serial == 0 {
             return;
         }
@@ -1671,6 +1727,7 @@ impl App {
 
     /// Sets the primary selection (PRIMARY). No formats required — it is always text.
     fn set_primary(&mut self, text: String) {
+        self.paste_seq = self.paste_seq.wrapping_add(1);
         if self.last_serial == 0 {
             return;
         }
@@ -1718,63 +1775,81 @@ impl App {
         self.drag_source = Some(source);
     }
 
+    /// Current clipboard offer (captured on the main thread).
+    fn clipboard_offer(&self) -> Option<SelectionOffer> {
+        self.data_device.as_ref()?.data().selection_offer()
+    }
+
+    /// Current primary selection offer.
+    fn primary_offer(&self) -> Option<PrimarySelectionOffer> {
+        self.primary_device.as_ref()?.data().selection_offer()
+    }
+
     /// Reads clipboard text in a background thread (querying the offer may wait for the source).
     fn request_paste(&mut self) {
-        if self.paste_busy.swap(true, Ordering::SeqCst) {
-            return;
+        if self.pending_paste == Some(PasteKind::Clipboard) {
+            self.pending_paste = None;
         }
-        let Some(device) = self.data_device.as_ref().map(|d| d.inner().clone()) else {
-            self.paste_busy.store(false, Ordering::SeqCst);
+        let Some(offer) = self.clipboard_offer() else {
+            // Oferta może jeszcze nie dotrzeć (np. świeżo zmapowane okno) —
+            // spróbujemy ponownie po zdarzeniu `selection`.
+            self.pending_paste = Some(PasteKind::Clipboard);
+            return;
+        };
+        let Some(mime) = pick_clipboard_mime(&offer) else {
             return;
         };
         let conn = self.conn.clone();
         // Serial ostatniego wejścia jest wymagany przez `wl_data_offer.accept`.
         let serial = self.last_serial;
         let slot = Arc::clone(&self.paste_text);
-        let busy = Arc::clone(&self.paste_busy);
         let wake = self.wake.clone();
+        self.paste_seq = self.paste_seq.wrapping_add(1);
+        let seq = self.paste_seq;
         let spawned = std::thread::Builder::new()
             .name("luna-paste".into())
             .spawn(move || {
-                let text = read_clipboard(&device, &conn, serial);
+                let text = read_clipboard(&offer, mime, &conn, serial);
                 if let Ok(mut guard) = slot.lock() {
-                    *guard = text;
+                    *guard = Some((seq, text));
                 }
-                busy.store(false, Ordering::SeqCst);
                 // Wybudź pętlę: wynik trafi do aplikacji jako `Event::Paste`.
                 wake.wake();
             });
         if spawned.is_err() {
-            self.paste_busy.store(false, Ordering::SeqCst);
+            self.pending_paste = Some(PasteKind::Clipboard);
         }
     }
 
     /// Same for the primary selection (middle mouse button).
     fn request_primary_paste(&mut self) {
-        if self.paste_busy.swap(true, Ordering::SeqCst) {
-            return;
+        if self.pending_paste == Some(PasteKind::Primary) {
+            self.pending_paste = None;
         }
-        let Some(device) = self.primary_device.as_ref().map(|d| d.inner().clone()) else {
-            self.paste_busy.store(false, Ordering::SeqCst);
+        let Some(offer) = self.primary_offer() else {
+            self.pending_paste = Some(PasteKind::Primary);
+            return;
+        };
+        let Some(mime) = offer.with_mime_types(pick_text_mime) else {
             return;
         };
         let conn = self.conn.clone();
         let serial = self.last_serial;
         let slot = Arc::clone(&self.paste_text);
-        let busy = Arc::clone(&self.paste_busy);
         let wake = self.wake.clone();
+        self.paste_seq = self.paste_seq.wrapping_add(1);
+        let seq = self.paste_seq;
         let spawned = std::thread::Builder::new()
             .name("luna-primary-paste".into())
             .spawn(move || {
-                let text = read_primary(&device, &conn, serial);
+                let text = read_primary(&offer, mime, &conn, serial);
                 if let Ok(mut guard) = slot.lock() {
-                    *guard = text;
+                    *guard = Some((seq, text));
                 }
-                busy.store(false, Ordering::SeqCst);
                 wake.wake();
             });
         if spawned.is_err() {
-            self.paste_busy.store(false, Ordering::SeqCst);
+            self.pending_paste = Some(PasteKind::Primary);
         }
     }
 
@@ -2150,10 +2225,12 @@ fn copy_region(dst: &mut [u8], src: &[u8], width: u32, damage: DamageRect, direc
 /// We prefer UTF-8; the 4 MiB limit protects against an "infinite" clipboard.
 /// `flush` is necessary — without it the `wl_data_offer.receive` request would not
 /// reach the source and the read would wait forever.
-fn read_clipboard(device: &WlDataDevice, conn: &Connection, serial: u32) -> Option<String> {
-    let data = device.data::<DataDeviceData>()?;
-    let offer = data.selection_offer()?;
-    let mime = pick_clipboard_mime(&offer)?;
+fn read_clipboard(
+    offer: &SelectionOffer,
+    mime: String,
+    conn: &Connection,
+    serial: u32,
+) -> Option<String> {
     // `accept` informuje źródło o wybranym typie. Część źródeł (Xwayland,
     // niektóre narzędzia CLI) czeka na nie przed wysłaniem danych; bez tego
     // wklejanie działało tylko między aplikacjami libLuny. Wymaga świeżego
@@ -2173,13 +2250,11 @@ fn read_clipboard(device: &WlDataDevice, conn: &Connection, serial: u32) -> Opti
 /// sources send data on `receive` alone; `accept` is only a hint
 /// for X11 sources (the bridge handles XWM).
 fn read_primary(
-    device: &ZwpPrimarySelectionDeviceV1,
+    offer: &PrimarySelectionOffer,
+    mime: String,
     conn: &Connection,
     _serial: u32,
 ) -> Option<String> {
-    let data = device.data::<PrimarySelectionDeviceData>()?;
-    let offer = data.selection_offer()?;
-    let mime = offer.with_mime_types(pick_text_mime)?;
     let pipe = offer.receive(mime).ok()?;
     let _ = conn.flush();
     let bytes = read_selection_pipe(&pipe)?;
@@ -2235,6 +2310,27 @@ fn clipboard_mime_rank(mime: &str) -> Option<u8> {
     }
 }
 
+/// Writes clipboard content to the receiving application's pipe.
+///
+/// Small payloads go straight to the fd; larger text is written on a worker
+/// thread so a slow or non-reading destination cannot stall the UI event loop.
+fn write_selection_pipe(mut fd: WritePipe, body: Vec<u8>) {
+    use std::io::Write;
+
+    const INLINE_LIMIT: usize = 32 * 1024;
+    if body.len() <= INLINE_LIMIT {
+        let _ = fd.write_all(&body);
+        let _ = fd.flush();
+        return;
+    }
+    let _ = std::thread::Builder::new()
+        .name("luna-clipboard-write".into())
+        .spawn(move || {
+            let _ = fd.write_all(&body);
+            let _ = fd.flush();
+        });
+}
+
 /// Reads data from the clipboard pipe with time and size limits.
 ///
 /// The clipboard source may not close `fd` (e.g. when the application crashes) — `read_to_end`
@@ -2246,11 +2342,12 @@ fn read_selection_pipe(pipe: &ReadPipe) -> Option<Vec<u8>> {
     let fd = pipe.as_raw_fd();
     let mut out = Vec::new();
     let mut buf = [0u8; 16 * 1024];
-    let deadline = Instant::now() + Duration::from_secs(2);
+    let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
         if left.is_zero() {
-            break;
+            // Źródło nie zdążyło nic wysłać — traktuj jak błąd, nie jak pusty schowek.
+            return if out.is_empty() { None } else { Some(out) };
         }
         let mut pollfd = libc::pollfd {
             fd,
@@ -2271,7 +2368,10 @@ fn read_selection_pipe(pipe: &ReadPipe) -> Option<Vec<u8>> {
             return None;
         }
         if ready == 0 {
-            break;
+            return if out.is_empty() { None } else { Some(out) };
+        }
+        if pollfd.revents & (libc::POLLERR | libc::POLLNVAL) != 0 {
+            return if out.is_empty() { None } else { Some(out) };
         }
         let n = unsafe { libc::read(fd, buf.as_mut_ptr().cast(), buf.len()) };
         if n > 0 {
@@ -2756,6 +2856,11 @@ impl PointerHandler for App {
                     self.last_serial = serial;
                     self.last_pointer_serial = serial;
                     self.last_pointer_pos = Some(position);
+                    // Środkowy przycisk = wklejenie selekcji pierwotnej (X11).
+                    // Aplikacje z własnym handlerem nie włączają tej opcji.
+                    if self.middle_click_paste && map_button(button) == PointerButton::Middle {
+                        self.request_primary_paste();
+                    }
 
                     // Krawędź/róg okna CSD: przejmujemy wciśnięcie i prosimy
                     // kompozytor o resize. Nie przekazujemy go do aplikacji,
@@ -2840,9 +2945,8 @@ impl DataSourceHandler for App {
         _: &QueueHandle<Self>,
         source: &WlDataSource,
         mime: String,
-        mut fd: WritePipe,
+        fd: WritePipe,
     ) {
-        use std::io::Write;
         // Stare oferty mogą jeszcze żyć po podmianie schowka — nie wysyłajmy
         // im nowej treści, tylko aktualnemu źródłu.
         let is_clipboard = self
@@ -2871,9 +2975,7 @@ impl DataSourceHandler for App {
             None
         };
         if let Some(body) = body {
-            // Treść jest mała (limit pipe'a to zwykle 64 KiB), więc nie blokujemy pętli.
-            let _ = fd.write_all(body.as_bytes());
-            let _ = fd.flush();
+            write_selection_pipe(fd, body.into_bytes());
         }
     }
 
@@ -2921,6 +3023,10 @@ impl PrimarySelectionDeviceHandler for App {
         _: &QueueHandle<Self>,
         _: &ZwpPrimarySelectionDeviceV1,
     ) {
+        if self.pending_paste == Some(PasteKind::Primary) {
+            self.pending_paste = None;
+            self.request_primary_paste();
+        }
     }
 }
 
@@ -2931,9 +3037,8 @@ impl PrimarySelectionSourceHandler for App {
         _: &QueueHandle<Self>,
         source: &ZwpPrimarySelectionSourceV1,
         _mime: String,
-        mut fd: WritePipe,
+        fd: WritePipe,
     ) {
-        use std::io::Write;
         let is_primary = self
             .primary_source
             .as_ref()
@@ -2941,9 +3046,8 @@ impl PrimarySelectionSourceHandler for App {
         if !is_primary {
             return;
         }
-        if let Some(text) = self.primary_text.as_deref() {
-            let _ = fd.write_all(text.as_bytes());
-            let _ = fd.flush();
+        if let Some(text) = self.primary_text.clone() {
+            write_selection_pipe(fd, text.into_bytes());
         }
     }
 
@@ -3016,6 +3120,10 @@ impl DataDeviceHandler for App {
             });
         if self.watch_clipboard && !password_manager_offer {
             self.queue(Event::ClipboardChanged);
+        }
+        if self.pending_paste == Some(PasteKind::Clipboard) {
+            self.pending_paste = None;
+            self.request_paste();
         }
     }
 
