@@ -3618,6 +3618,9 @@ fn menu_entries(app: &App, target: &MenuTarget) -> (Vec<MenuEntry>, Vec<Option<M
             }
             m.action(tr("New Folder"), Some("Ctrl+N"), MenuCmd::NewFolder);
             m.action(tr("New Tab"), Some("Ctrl+T"), MenuCmd::NewTab);
+            if matches!(target, MenuTarget::Background) {
+                m.action(tr("Open in Terminal"), Some("F4"), MenuCmd::OpenTerminal);
+            }
             m.action(
                 if pane.preview {
                     tr("Hide Preview")
@@ -3720,14 +3723,18 @@ fn run_menu(app: &mut App, index: usize) {
         }
         MenuCmd::OpenTerminal => {
             if let Some((path, is_dir)) = target {
-                let dir = if is_dir {
-                    path
+                if is_dir {
+                    app.open_terminal_at(&path);
                 } else {
-                    path.parent()
+                    let dir = path
+                        .parent()
                         .map(|p| p.to_path_buf())
-                        .unwrap_or_else(|| app.pane().dir.path.clone())
-                };
-                app.open_terminal_at(&dir);
+                        .unwrap_or_else(|| app.pane().dir.path.clone());
+                    let prefill = crate::app::shell_quote_path(&path);
+                    app.open_terminal_at_prefill(&dir, Some(&prefill));
+                }
+            } else {
+                app.open_terminal();
             }
         }
         MenuCmd::Copy | MenuCmd::Cut => {
@@ -4235,6 +4242,21 @@ mod tests {
         assert_eq!(tail.len(), 2);
         assert!(matches!(tail[0], MenuCmd::About));
         assert!(matches!(tail[1], MenuCmd::Settings));
+    }
+
+    #[test]
+    fn background_menu_offers_open_in_terminal() {
+        let app = app();
+        let (_, cmds) = menu_entries(&app, &MenuTarget::Background);
+        assert!(cmds
+            .iter()
+            .flatten()
+            .any(|cmd| matches!(cmd, MenuCmd::OpenTerminal)));
+        let (_, app_cmds) = menu_entries(&app, &MenuTarget::AppMenu);
+        assert!(app_cmds
+            .iter()
+            .flatten()
+            .all(|cmd| !matches!(cmd, MenuCmd::OpenTerminal)));
     }
 
     #[test]

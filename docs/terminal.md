@@ -139,6 +139,7 @@ procesem zamykają się same, chyba że ustawiono `LUNA_TERMINAL_HOLD=1`.
 luna-terminal                 # $SHELL (domyślnie /bin/sh)
 luna-terminal -e htop         # dowolne polecenie
 luna-terminal --              # to samo co -e
+luna-terminal --prefill /ścieżka/plik.txt   # wpisuje tekst w prompt po starcie
 ```
 
 | Zmienna | Znaczenie |

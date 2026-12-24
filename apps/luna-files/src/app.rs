@@ -923,13 +923,16 @@ impl App {
 
     /// Otwiera terminal w podanym katalogu.
     pub fn open_terminal_at(&mut self, dir: &Path) {
+        self.open_terminal_at_prefill(dir, None);
+    }
+
+    /// Otwiera terminal w katalogu, opcjonalnie wpisując tekst w prompt
+    /// (np. ścieżkę pliku z menu „Otwórz w Terminalu”).
+    pub fn open_terminal_at_prefill(&mut self, dir: &Path, prefill: Option<&str>) {
         let dir_arg = dir.display().to_string();
         let terminal = std::env::var("TERMINAL").ok();
         let spawned = match terminal.as_deref() {
-            Some(t) if !t.is_empty() => std::process::Command::new(t)
-                .current_dir(dir)
-                .spawn()
-                .is_ok(),
+            Some(t) if !t.is_empty() => spawn_terminal(t, &dir_arg, prefill),
             _ => [
                 "luna-terminal",
                 "xfce4-terminal",
@@ -939,7 +942,7 @@ impl App {
                 "wezterm",
             ]
             .iter()
-            .any(|t| spawn_terminal(t, &dir_arg)),
+            .any(|t| spawn_terminal(t, &dir_arg, prefill)),
         };
         if !spawned {
             let msg = self.tr("No terminal emulator found");
@@ -1653,22 +1656,48 @@ fn fit_preview(image: ImageData, max: u32) -> ImageData {
     ImageData::new(nw, nh, out)
 }
 
-fn spawn_terminal(program: &str, dir: &str) -> bool {
-    let args: &[&str] = match program {
+fn spawn_terminal(program: &str, dir: &str, prefill: Option<&str>) -> bool {
+    let mut cmd = std::process::Command::new(program);
+    cmd.current_dir(dir);
+    let name = Path::new(program)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or(program);
+    match name {
         // `luna-terminal` startuje w `current_dir` (zob. `pty.rs`), więc katalog
-        // przekazujemy przez `current_dir`, a nie argumentem.
-        "luna-terminal" => &[],
-        "xfce4-terminal" => &["--working-directory", dir],
-        "gnome-terminal" => &["--working-directory", dir],
-        "kitty" => &["--directory", dir],
-        "alacritty" => &["--working-directory", dir],
-        _ => &[],
-    };
-    std::process::Command::new(program)
-        .args(args)
-        .current_dir(dir)
-        .spawn()
-        .is_ok()
+        // przekazujemy przez `current_dir`, a nie argumentem. `--prefill` wpisuje
+        // tekst w prompt po starcie powłoki (np. ścieżkę wybranego pliku).
+        "luna-terminal" => {
+            if let Some(text) = prefill {
+                cmd.arg("--prefill").arg(text);
+            }
+        }
+        "xfce4-terminal" | "gnome-terminal" => {
+            cmd.arg("--working-directory").arg(dir);
+        }
+        "kitty" => {
+            cmd.arg("--directory").arg(dir);
+        }
+        "alacritty" => {
+            cmd.arg("--working-directory").arg(dir);
+        }
+        _ => {}
+    }
+    cmd.spawn().is_ok()
+}
+
+/// Otacza cudzysłowem ścieżkę z nietypowymi znakami (spacje, cudzysłowy).
+pub(crate) fn shell_quote_path(path: &Path) -> String {
+    let text = path.to_string_lossy();
+    if !text.is_empty()
+        && text
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || "/._-+@%:,=".contains(ch))
+    {
+        text.into_owned()
+    } else {
+        format!("'{}'", text.replace('\'', "'\\''"))
+    }
 }
 
 /// Uruchamia aplikację (binarki `luna-files` i `gaminedes`).
@@ -1813,6 +1842,19 @@ mod tests {
         app.show_toast("Skopiowano");
         assert!(app.toast.is_open());
         assert!(app.toast_until.is_some());
+    }
+
+    #[test]
+    fn shell_quote_path_handles_spaces_and_quotes() {
+        assert_eq!(
+            shell_quote_path(Path::new("/tmp/plik.txt")),
+            "/tmp/plik.txt"
+        );
+        assert_eq!(
+            shell_quote_path(Path::new("/tmp/Nowy folder")),
+            "'/tmp/Nowy folder'"
+        );
+        assert_eq!(shell_quote_path(Path::new("/tmp/x'y")), "'/tmp/x'\\''y'");
     }
 
     #[test]
