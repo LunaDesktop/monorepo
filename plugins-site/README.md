@@ -105,10 +105,12 @@ Ready-to-copy production files (systemd unit + nginx snippet for `/plugins` on
 
 ## Plugin upload contract
 
-`POST /api/plugins` with `Content-Type: application/gzip` and
-`Authorization: Bearer <session-token>`:
+`POST /api/plugins` with `Authorization: Bearer <session-token>` and
+`Content-Type: application/gzip` or `application/zip`:
 
-- body: `.tar.gz` with `plugin.json` and the Lua entry file (e.g. `main.lua`),
+- body: `.tar.gz` or `.zip` with `plugin.json` and the Lua entry file
+  (e.g. `main.lua`); uploaded ZIP archives are normalized server-side to a
+  canonical `.tar.gz` so `luna-plugin` / Store need only one format,
 - max archive 8 MiB, max unpacked 16 MiB, max 256 files, max 2 MiB per file,
 - no absolute paths, `..`, symlinks, hard links, devices or FIFOs,
 - `plugin.json`: `id` (`[a-z0-9][a-z0-9._-]*`), `name`, `version`, `entry`,
@@ -152,6 +154,7 @@ Approved plugins appear in `GET /api/v1/plugins.json` and are downloadable from
 | POST | `/api/logout` | Bearer | invalidate session |
 | GET | `/api/me` | Bearer | current user |
 | POST | `/api/plugins` | Bearer + verified | upload `.tar.gz` |
+| GET | `/api/admin/overview` | admin | stats, users and published plugins |
 | GET | `/api/admin/submissions?status=pending` | admin | moderation queue |
 | POST | `/api/admin/submissions/<id>/approve` | admin | publish |
 | POST | `/api/admin/submissions/<id>/reject` | admin | reject |

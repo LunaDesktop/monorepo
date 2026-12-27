@@ -47,11 +47,13 @@ import re
 import secrets
 import shutil
 import sqlite3
+import stat
 import subprocess
 import sys
 import tarfile
 import threading
 import time
+import zipfile
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
@@ -601,38 +603,131 @@ class Registry:
         }
         return result
 
-    def inspect_archive(self, data: bytes) -> tuple[dict, str]:
-        if not data or len(data) > MAX_ARCHIVE_BYTES:
-            raise SiteError("Archive is empty or too large.", 400)
-        try:
-            tf = tarfile.open(fileobj=io.BytesIO(data), mode="r:gz")
-        except (tarfile.TarError, OSError) as exc:
-            raise SiteError(f"Invalid .tar.gz archive: {exc}", 400) from None
+    def _extract_archive_files(self, data: bytes) -> tuple[dict[str, bytes], bool]:
+        """Extract a .tar.gz or .zip archive into a safe {name: bytes} map."""
+
+        def clean_name(raw: str) -> str:
+            name = raw.replace("\\", "/")
+            while name.startswith("./"):
+                name = name[2:]
+            return name
+
         files: dict[str, bytes] = {}
+        seen: set[str] = set()
         total = 0
-        with tf:
-            for member in tf.getmembers():
-                name = member.name.replace("\\", "/")
-                if name.startswith("/") or any(part == ".." for part in name.split("/")):
+        if data[:2] == b"\x1f\x8b":
+            try:
+                tf = tarfile.open(fileobj=io.BytesIO(data), mode="r:gz")
+            except (tarfile.TarError, OSError) as exc:
+                raise SiteError(f"Invalid .tar.gz archive: {exc}", 400) from None
+            with tf:
+                for member in tf.getmembers():
+                    name = clean_name(member.name)
+                    if name.startswith("/") or any(part == ".." for part in name.split("/")):
+                        raise SiteError(f"Unsafe archive path: {name}", 400)
+                    if (
+                        member.issym()
+                        or member.islnk()
+                        or member.ischr()
+                        or member.isblk()
+                        or member.isfifo()
+                    ):
+                        raise SiteError(f"Unsupported archive entry: {name}", 400)
+                    if member.isdir() or not member.isfile():
+                        continue
+                    if not name or name.startswith("__MACOSX/") or name.endswith("/.DS_Store"):
+                        continue
+                    if name in seen:
+                        raise SiteError(f"Duplicate archive entry: {name}", 400)
+                    if len(files) >= MAX_ARCHIVE_FILES or member.size > MAX_FILE_BYTES:
+                        raise SiteError("Archive too large or contains too many files.", 400)
+                    extracted = tf.extractfile(member)
+                    if extracted is None:
+                        continue
+                    content = extracted.read(MAX_FILE_BYTES + 1)
+                    if len(content) > MAX_FILE_BYTES:
+                        raise SiteError("Archive contains a file that is too large.", 400)
+                    total += len(content)
+                    if total > MAX_UNPACKED_BYTES:
+                        raise SiteError("Archive unpacks to too much data.", 400)
+                    files[name] = content
+                    seen.add(name)
+            if not files:
+                raise SiteError("Archive is empty.", 400)
+            return files, False
+
+        if not zipfile.is_zipfile(io.BytesIO(data)):
+            raise SiteError("Invalid archive — expected .tar.gz or .zip.", 400)
+        try:
+            zf = zipfile.ZipFile(io.BytesIO(data))
+        except (zipfile.BadZipFile, OSError) as exc:
+            raise SiteError(f"Invalid .zip archive: {exc}", 400) from None
+        with zf:
+            infos = zf.infolist()
+            if len(infos) > MAX_ARCHIVE_FILES * 2:
+                raise SiteError("Archive contains too many files.", 400)
+            for info in infos:
+                name = clean_name(info.filename)
+                if info.is_dir() or name.endswith("/"):
+                    if name.startswith("/") or any(part == ".." for part in name.split("/")):
+                        raise SiteError(f"Unsafe archive path: {name}", 400)
+                    continue
+                if not name or name.startswith("/") or any(part == ".." for part in name.split("/")):
                     raise SiteError(f"Unsafe archive path: {name}", 400)
-                if member.issym() or member.islnk() or member.ischr() or member.isblk() or member.isfifo():
+                if name.startswith("__MACOSX/") or name.endswith("/.DS_Store"):
+                    continue
+                if info.flag_bits & 0x1:
+                    raise SiteError(f"Encrypted archive entries are not supported: {name}", 400)
+                mode = info.external_attr >> 16
+                if mode and (
+                    stat.S_ISLNK(mode)
+                    or stat.S_ISCHR(mode)
+                    or stat.S_ISBLK(mode)
+                    or stat.S_ISFIFO(mode)
+                    or stat.S_ISSOCK(mode)
+                ):
                     raise SiteError(f"Unsupported archive entry: {name}", 400)
-                if member.isdir():
-                    continue
-                if not member.isfile():
-                    continue
-                if len(files) >= MAX_ARCHIVE_FILES or member.size > MAX_FILE_BYTES:
+                if name in seen:
+                    raise SiteError(f"Duplicate archive entry: {name}", 400)
+                if len(files) >= MAX_ARCHIVE_FILES or info.file_size > MAX_FILE_BYTES:
                     raise SiteError("Archive too large or contains too many files.", 400)
-                extracted = tf.extractfile(member)
-                if extracted is None:
-                    continue
-                content = extracted.read()
+                try:
+                    with zf.open(info) as entry:
+                        content = entry.read(MAX_FILE_BYTES + 1)
+                except (zipfile.BadZipFile, RuntimeError, OSError) as exc:
+                    raise SiteError(f"Cannot read .zip entry {name}: {exc}", 400) from None
+                if len(content) > MAX_FILE_BYTES:
+                    raise SiteError("Archive contains a file that is too large.", 400)
                 total += len(content)
                 if total > MAX_UNPACKED_BYTES:
                     raise SiteError("Archive unpacks to too much data.", 400)
                 files[name] = content
+                seen.add(name)
         if not files:
             raise SiteError("Archive is empty.", 400)
+        return files, True
+
+    @staticmethod
+    def _files_to_targz(files: dict[str, bytes]) -> bytes:
+        buffer = io.BytesIO()
+        with tarfile.open(fileobj=buffer, mode="w:gz") as tf:
+            for name in sorted(files):
+                content = files[name]
+                info = tarfile.TarInfo(name)
+                info.size = len(content)
+                info.mode = 0o644
+                info.mtime = 0
+                tf.addfile(info, io.BytesIO(content))
+        return buffer.getvalue()
+
+    def inspect_archive(self, data: bytes) -> tuple[dict, str]:
+        manifest, plugin_id, _, _ = self._inspect_archive(data)
+        return manifest, plugin_id
+
+    def _inspect_archive(self, data: bytes) -> tuple[dict, str, bytes, str]:
+        if not data or len(data) > MAX_ARCHIVE_BYTES:
+            raise SiteError("Archive is empty or too large.", 400)
+        files, is_zip = self._extract_archive_files(data)
         manifest_name = next((n for n in files if n.rsplit("/", 1)[-1] == "plugin.json"), None)
         if manifest_name is None:
             raise SiteError("Archive has no plugin.json.", 400)
@@ -648,15 +743,16 @@ class Registry:
         # Ensure every file is under the manifest prefix (or root if prefix empty).
         if prefix and any(not name.startswith(prefix) for name in files):
             raise SiteError("Archive mixes files outside the plugin directory.", 400)
-        return manifest, manifest["id"]
+        canonical = self._files_to_targz(files) if is_zip else data
+        return manifest, manifest["id"], canonical, "zip" if is_zip else "tar.gz"
 
     def submit_plugin(self, user: dict, archive: bytes) -> dict:
-        manifest, plugin_id = self.inspect_archive(archive)
-        digest = sha256_hex(archive)
+        manifest, plugin_id, canonical, source_format = self._inspect_archive(archive)
+        digest = sha256_hex(canonical)
         archive_name = f"{plugin_id}-{manifest['version']}-{digest[:16]}.tar.gz"
         pending_path = self.config.storage_dir / "pending" / archive_name
         with self._lock:
-            pending_path.write_bytes(archive)
+            pending_path.write_bytes(canonical)
             with self.connect() as conn:
                 duplicate = conn.execute(
                     """SELECT id FROM submissions
@@ -681,7 +777,7 @@ class Registry:
                         manifest["version"],
                         json.dumps(manifest, ensure_ascii=False),
                         digest,
-                        len(archive),
+                        len(canonical),
                         archive_name,
                         iso(now_utc()),
                     ),
@@ -693,18 +789,22 @@ class Registry:
             "version": manifest["version"],
             "status": "pending",
             "sha256": digest,
-            "size": len(archive),
+            "size": len(canonical),
+            "source_format": source_format,
         }
 
     # ── Moderation / catalog ────────────────────────────────────────────────
 
     def admin_submissions(self, status: Optional[str] = None) -> list[dict]:
-        query = "SELECT * FROM submissions"
+        query = (
+            "SELECT s.*, u.username AS uploader_username, u.email AS uploader_email "
+            "FROM submissions s LEFT JOIN users u ON u.id = s.uploader_id"
+        )
         params: tuple = ()
         if status:
-            query += " WHERE status = ?"
+            query += " WHERE s.status = ?"
             params = (status,)
-        query += " ORDER BY created_at DESC"
+        query += " ORDER BY s.created_at DESC"
         with self.connect() as conn:
             rows = conn.execute(query, params).fetchall()
         out = []
@@ -713,6 +813,48 @@ class Registry:
             item["manifest"] = json.loads(item.pop("manifest_json"))
             out.append(item)
         return out
+
+    def admin_overview(self, me: Optional[dict] = None) -> dict:
+        with self.connect() as conn:
+            one = lambda sql: conn.execute(sql).fetchone()[0]
+            counts = {
+                "users": one("SELECT COUNT(*) FROM users"),
+                "verified_users": one("SELECT COUNT(*) FROM users WHERE verified = 1"),
+                "admins": one("SELECT COUNT(*) FROM users WHERE role = 'admin'"),
+                "pending_submissions": one("SELECT COUNT(*) FROM submissions WHERE status = 'pending'"),
+                "approved_submissions": one("SELECT COUNT(*) FROM submissions WHERE status = 'approved'"),
+                "rejected_submissions": one("SELECT COUNT(*) FROM submissions WHERE status = 'rejected'"),
+                "approved_plugins": one("SELECT COUNT(*) FROM approved_plugins"),
+            }
+            users = [
+                dict(row)
+                for row in conn.execute(
+                    "SELECT id, username, email, role, verified, language, created_at "
+                    "FROM users ORDER BY id DESC LIMIT 200"
+                ).fetchall()
+            ]
+            rows = conn.execute(
+                "SELECT * FROM approved_plugins ORDER BY approved_at DESC"
+            ).fetchall()
+        approved = []
+        for row in rows:
+            manifest = json.loads(row["manifest_json"])
+            approved.append(
+                {
+                    "id": row["plugin_id"],
+                    "version": row["version"],
+                    "name": manifest.get("name") or row["plugin_id"],
+                    "description": manifest.get("description") or "",
+                    "category": manifest.get("category") or "Other",
+                    "approved_at": row["approved_at"],
+                    "sha256": row["sha256"],
+                    "size": row["size"],
+                    "download_url": self.config.url(
+                        f"/api/v1/plugins/{quote(row['plugin_id'])}/{quote(row['version'])}.tar.gz"
+                    ),
+                }
+            )
+        return {"counts": counts, "users": users, "approved": approved, "me": me}
 
     def moderate(self, admin: dict, submission_id: int, approve: bool, note: str = "") -> dict:
         with self._lock:
@@ -890,7 +1032,8 @@ LABELS = {
         "auth_success_login": "Zalogowano. Przenoszę do panelu wtyczek…",
         "auth_success_register": "Konto utworzone. Sprawdź e-mail i kliknij link weryfikacyjny.",
         "auth_error": "Nie udało się wykonać żądania.",
-        "upload_lead": "Wgraj archiwum .tar.gz z manifestem plugin.json i skryptem Lua. Nowa wersja czeka na akceptację administratora.",
+        "upload_lead": "Wgraj archiwum .tar.gz lub .zip z manifestem plugin.json i skryptem Lua. Archiwum ZIP jest automatycznie normalizowane do .tar.gz. Nowa wersja czeka na akceptację administratora.",
+        "upload_req_0": "archiwum .tar.gz lub .zip z plugin.json w katalogu głównym lub jednym katalogu najwyższego poziomu",
         "upload_file": "Archiwum wtyczki",
         "upload_submit": "Wyślij do akceptacji",
         "upload_need_login": "Najpierw zaloguj się jako autor wtyczki.",
@@ -901,7 +1044,7 @@ LABELS = {
         "upload_req_2": "kategoria: Widgets, System, Media, Productivity, Development lub Other",
         "upload_req_3": "bez ścieżek .., dowiązań symbolicznych i urządzeń",
         "upload_req_4": "maks. 8 MiB archiwum, 16 MiB po rozpakowaniu, 256 plików",
-        "admin_lead": "Zgłoszenia wtyczek czekające na akceptację. Po zatwierdzeniu trafiają do publicznego katalogu.",
+        "admin_lead": "Przegląd rejestru: statystyki, zgłoszenia do akceptacji, opublikowane wtyczki i konta autorów.",
         "admin_need_login": "Zaloguj się kontem administratora, aby zobaczyć zgłoszenia.",
         "admin_empty": "Brak oczekujących zgłoszeń.",
         "admin_loading": "Ładowanie zgłoszeń…",
@@ -909,6 +1052,20 @@ LABELS = {
         "admin_rejected": "Odrzucono zgłoszenie.",
         "admin_action_error": "Nie udało się zaktualizować zgłoszenia.",
         "admin_submitted": "Wysłano",
+        "session_as": "Zalogowano jako {username} ({role})",
+        "stat_users": "Konta",
+        "stat_verified": "Zweryfikowane e-maile",
+        "stat_pending": "Oczekujące zgłoszenia",
+        "stat_published": "Opublikowane wtyczki",
+        "published_title": "Opublikowane wtyczki",
+        "published_empty": "Nie ma jeszcze opublikowanych wtyczek.",
+        "users_title": "Konta autorów",
+        "users_empty": "Brak kont.",
+        "verified_badge": "E-mail potwierdzony",
+        "unverified_badge": "E-mail niepotwierdzony",
+        "admin_forbidden": "To konto nie ma uprawnień administratora.",
+        "admin_refresh": "Odśwież",
+        "admin_login_link": "Przejdź do logowania",
         "verify_ok_title": "E-mail potwierdzony",
         "verify_ok_text": "Konto {username} jest aktywne. Możesz się zalogować i wysyłać wtyczki.",
         "verify_login": "Zaloguj się",
@@ -1012,7 +1169,8 @@ LABELS = {
         "auth_success_login": "Logged in. Redirecting to the plugin panel…",
         "auth_success_register": "Account created. Check your e-mail and follow the verification link.",
         "auth_error": "The request failed.",
-        "upload_lead": "Upload a .tar.gz archive containing plugin.json and the Lua entry script. New versions wait for administrator approval.",
+        "upload_lead": "Upload a .tar.gz or .zip archive containing plugin.json and the Lua entry script. ZIP archives are normalized to .tar.gz automatically. New versions wait for administrator approval.",
+        "upload_req_0": ".tar.gz or .zip archive with plugin.json at root or inside one top-level directory",
         "upload_file": "Plugin archive",
         "upload_submit": "Submit for approval",
         "upload_need_login": "Log in as a plugin author first.",
@@ -1023,7 +1181,7 @@ LABELS = {
         "upload_req_2": "category: Widgets, System, Media, Productivity, Development or Other",
         "upload_req_3": "no .. paths, symlinks or device nodes",
         "upload_req_4": "max 8 MiB archive, 16 MiB unpacked, 256 files",
-        "admin_lead": "Plugin submissions waiting for approval. Approved entries appear in the public catalog.",
+        "admin_lead": "Registry overview: stats, pending submissions, published plugins and author accounts.",
         "admin_need_login": "Log in with an administrator account to view submissions.",
         "admin_empty": "No pending submissions.",
         "admin_loading": "Loading submissions…",
@@ -1031,6 +1189,20 @@ LABELS = {
         "admin_rejected": "Submission rejected.",
         "admin_action_error": "Could not update the submission.",
         "admin_submitted": "Submitted",
+        "session_as": "Signed in as {username} ({role})",
+        "stat_users": "Accounts",
+        "stat_verified": "Verified e-mails",
+        "stat_pending": "Pending submissions",
+        "stat_published": "Published plugins",
+        "published_title": "Published plugins",
+        "published_empty": "No published plugins yet.",
+        "users_title": "Author accounts",
+        "users_empty": "No accounts.",
+        "verified_badge": "E-mail verified",
+        "unverified_badge": "E-mail not verified",
+        "admin_forbidden": "This account has no administrator permissions.",
+        "admin_refresh": "Refresh",
+        "admin_login_link": "Go to login",
         "verify_ok_title": "E-mail confirmed",
         "verify_ok_text": "Account {username} is active. You can log in and submit plugins.",
         "verify_login": "Log in",
@@ -1134,7 +1306,8 @@ LABELS = {
         "auth_success_login": "Angemeldet. Weiterleitung zum Plugin-Panel…",
         "auth_success_register": "Konto erstellt. Prüfe die E-Mail und öffne den Bestätigungslink.",
         "auth_error": "Die Anfrage ist fehlgeschlagen.",
-        "upload_lead": "Lade ein .tar.gz-Archiv mit plugin.json und Lua-Skript hoch. Neue Versionen warten auf die Admin-Freigabe.",
+        "upload_lead": "Lade ein .tar.gz- oder .zip-Archiv mit plugin.json und Lua-Skript hoch. ZIP-Archive werden automatisch in .tar.gz umgewandelt. Neue Versionen warten auf die Admin-Freigabe.",
+        "upload_req_0": ".tar.gz- oder .zip-Archiv mit plugin.json im Wurzelverzeichnis oder einem obersten Ordner",
         "upload_file": "Plugin-Archiv",
         "upload_submit": "Zur Freigabe senden",
         "upload_need_login": "Melde dich zuerst als Plugin-Autor an.",
@@ -1145,7 +1318,7 @@ LABELS = {
         "upload_req_2": "Kategorie: Widgets, System, Media, Productivity, Development oder Other",
         "upload_req_3": "keine ..-Pfade, Symlinks oder Gerätedateien",
         "upload_req_4": "max. 8 MiB Archiv, 16 MiB entpackt, 256 Dateien",
-        "admin_lead": "Plugin-Einsendungen, die auf Freigabe warten. Genehmigte Einträge erscheinen im öffentlichen Katalog.",
+        "admin_lead": "Registerübersicht: Statistiken, offene Einsendungen, veröffentlichte Plugins und Autorenkonten.",
         "admin_need_login": "Melde dich mit einem Admin-Konto an, um Einsendungen zu sehen.",
         "admin_empty": "Keine offenen Einsendungen.",
         "admin_loading": "Einsendungen werden geladen…",
@@ -1153,6 +1326,20 @@ LABELS = {
         "admin_rejected": "Einsendung abgelehnt.",
         "admin_action_error": "Einsendung konnte nicht aktualisiert werden.",
         "admin_submitted": "Gesendet",
+        "session_as": "Angemeldet als {username} ({role})",
+        "stat_users": "Konten",
+        "stat_verified": "Bestätigte E-Mails",
+        "stat_pending": "Offene Einsendungen",
+        "stat_published": "Veröffentlichte Plugins",
+        "published_title": "Veröffentlichte Plugins",
+        "published_empty": "Noch keine veröffentlichten Plugins.",
+        "users_title": "Autorenkonten",
+        "users_empty": "Keine Konten.",
+        "verified_badge": "E-Mail bestätigt",
+        "unverified_badge": "E-Mail nicht bestätigt",
+        "admin_forbidden": "Dieses Konto hat keine Administratorrechte.",
+        "admin_refresh": "Aktualisieren",
+        "admin_login_link": "Zur Anmeldung",
         "verify_ok_title": "E-Mail bestätigt",
         "verify_ok_text": "Konto {username} ist aktiv. Du kannst dich anmelden und Plugins einreichen.",
         "verify_login": "Anmelden",
@@ -1268,6 +1455,7 @@ def page(
   <link rel="icon" href="/assets/luna.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/assets/styles.css">
   <style>
+    [hidden] {{ display: none !important; }}
     .page-title {{ margin: 0 0 10px; font-size: clamp(30px, 3.4vw, 44px); line-height: 1.08; letter-spacing: -0.03em; }}
     .page-lead {{ max-width: 64ch; margin: 0 0 22px; color: var(--dim); font-size: 16px; line-height: 1.62; }}
     .page-lead strong {{ color: var(--text); font-weight: 600; }}
@@ -1305,6 +1493,27 @@ def page(
     .submission-card {{ display: flex; flex-direction: column; padding: 18px; }}
     .submission-actions {{ display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }}
     .muted {{ color: var(--dim); font-size: 12px; }}
+    .admin-top {{ display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 14px; }}
+    .admin-actions {{ display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }}
+    .admin-actions .btn {{ min-height: 32px; padding: 5px 11px; font-size: 12px; }}
+    .stats-grid {{ display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin: 8px 0 26px; }}
+    .stat-card {{ padding: 14px 16px; border: 1px solid var(--border); border-radius: var(--radius-md); background: color-mix(in srgb, var(--window-bg) 65%, transparent); }}
+    .stat-card strong {{ display: block; font-size: 26px; line-height: 1.15; letter-spacing: -0.02em; }}
+    .stat-card span {{ color: var(--dim); font-size: 11.5px; }}
+    .admin-section {{ margin-bottom: 30px; }}
+    .admin-section-head {{ display: flex; align-items: center; gap: 8px; margin: 0 0 12px; }}
+    .admin-section-head h2 {{ margin: 0; font-size: 20px; letter-spacing: -0.02em; }}
+    .admin-list {{ padding: 8px 14px; }}
+    .admin-row {{ display: grid; grid-template-columns: minmax(110px, 0.8fr) minmax(150px, 1.2fr) auto minmax(140px, auto); gap: 10px; align-items: center; padding: 8px 0; border-bottom: 1px solid var(--border); font-size: 12.5px; }}
+    .admin-row:last-child {{ border-bottom: 0; }}
+    .admin-row .email {{ color: var(--dim); overflow-wrap: anywhere; }}
+    .admin-row .meta {{ color: var(--dim); font-size: 11px; white-space: nowrap; }}
+    .admin-badges {{ display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; }}
+    @media (max-width: 800px) {{
+      .stats-grid {{ grid-template-columns: repeat(2, minmax(0, 1fr)); }}
+      .admin-row {{ grid-template-columns: 1fr; gap: 3px; }}
+      .admin-badges {{ justify-content: flex-start; }}
+    }}
     @media (max-width: 700px) {{
       .empty-state {{ flex-direction: column; }}
       .empty-state > div:last-child {{ flex: 0 1 auto; }}
@@ -1592,6 +1801,7 @@ def auth_html(lang: str, register: bool, config: SiteConfig) -> str:
     lead = t["auth_lead_register"] if register else t["auth_lead_login"]
     action = f"{base}/api/register" if register else f"{base}/api/login"
     upload_url = f"{base}/upload?lang={lang}"
+    admin_url = f"{base}/admin?lang={lang}"
     extra = ""
     if register:
         extra = (
@@ -1635,6 +1845,7 @@ def auth_html(lang: str, register: bool, config: SiteConfig) -> str:
     action: __ACTION__,
     register: __REGISTER__,
     upload: __UPLOAD__,
+    admin: __ADMIN__,
     okLogin: __OK_LOGIN__,
     okRegister: __OK_REGISTER__,
     error: __ERROR__,
@@ -1661,7 +1872,10 @@ def auth_html(lang: str, register: bool, config: SiteConfig) -> str:
       if (data.token) localStorage.setItem('luna_plugin_token', data.token);
       if (response.ok) {
         show(true, MSG.register ? MSG.okRegister : MSG.okLogin);
-        if (!MSG.register) window.setTimeout(() => { window.location.href = MSG.upload; }, 700);
+        if (!MSG.register) {
+          const dest = data.user && data.user.role === 'admin' ? MSG.admin : MSG.upload;
+          window.setTimeout(() => { window.location.href = dest; }, 700);
+        }
       } else {
         show(false, data.error || MSG.error);
       }
@@ -1675,6 +1889,7 @@ def auth_html(lang: str, register: bool, config: SiteConfig) -> str:
         script.replace("__ACTION__", json.dumps(action))
         .replace("__REGISTER__", "true" if register else "false")
         .replace("__UPLOAD__", json.dumps(upload_url))
+        .replace("__ADMIN__", json.dumps(admin_url))
         .replace("__OK_LOGIN__", json.dumps(t["auth_success_login"]))
         .replace("__OK_REGISTER__", json.dumps(t["auth_success_register"]))
         .replace("__ERROR__", json.dumps(t["auth_error"]))
@@ -1696,7 +1911,7 @@ def upload_html(lang: str, config: SiteConfig) -> str:
   <div class="card form-card is-wide">
     <div class="field">
       <label for="file">{html.escape(t["upload_file"])}</label>
-      <input id="file" type="file" accept=".gz,.tgz,application/gzip">
+      <input id="file" type="file" accept=".gz,.tgz,.zip,application/gzip,application/zip">
     </div>
     <button id="send" class="btn btn-primary" type="button">{_icon("code")}{html.escape(t["upload_submit"])}</button>
   </div>
@@ -1704,6 +1919,7 @@ def upload_html(lang: str, config: SiteConfig) -> str:
   <div class="card run-notes" style="margin-top:14px">
     <h3>{html.escape(t["upload_requirements_title"])}</h3>
     <ul>
+      <li>{html.escape(t["upload_req_0"])}</li>
       <li>{html.escape(t["upload_req_1"])}</li>
       <li>{html.escape(t["upload_req_2"])}</li>
       <li>{html.escape(t["upload_req_3"])}</li>
@@ -1769,38 +1985,106 @@ def admin_html(lang: str, config: SiteConfig) -> str:
     t = LABELS[lang]
     base = config.base_path
     list_url = f"{base}/api/admin/submissions?status=pending"
+    overview_url = f"{base}/api/admin/overview"
     approve_url = f"{base}/api/admin/submissions/"
+    logout_url = f"{base}/api/logout"
     login_url = f"{base}/login?lang={lang}"
     body = f"""
 <section class="section" style="margin-bottom:0">
-  <p class="eyebrow"><span class="eyebrow-dot" aria-hidden="true"></span>{html.escape(t["nav_admin"])}</p>
-  <h1 class="page-title">{html.escape(t["admin"])}</h1>
-  <p class="page-lead">{html.escape(t["admin_lead"])}</p>
+  <div class="admin-top">
+    <div>
+      <p class="eyebrow"><span class="eyebrow-dot" aria-hidden="true"></span>{html.escape(t["nav_admin"])}</p>
+      <h1 class="page-title">{html.escape(t["admin"])}</h1>
+      <p class="page-lead">{html.escape(t["admin_lead"])}</p>
+    </div>
+    <div class="admin-actions">
+      <span id="session" class="muted"></span>
+      <button id="refresh" class="btn" type="button" hidden>{_icon("activity")}{html.escape(t["admin_refresh"])}</button>
+      <button id="logout" class="btn" type="button" hidden>{_icon("close")}{html.escape(t["logout"])}</button>
+    </div>
+  </div>
   <div id="out" class="notice" hidden></div>
-  <div id="list" class="plugin-grid" style="margin-top:16px"></div>
-  <p class="hero-note" id="login-note" hidden style="margin-top:16px">
-    <a href="{login_url}">{html.escape(t["nav_login"])}</a>
-  </p>
+  <div id="login-note" class="card empty-state" hidden style="margin-top:16px">
+    <div class="layer-icon">{_icon("lock")}</div>
+    <div>
+      <h3>{html.escape(t["admin_need_login"])}</h3>
+      <div class="actions" style="margin:12px 0 0">
+        <a class="btn btn-primary" href="{login_url}">{_icon("lock")}{html.escape(t["admin_login_link"])}</a>
+      </div>
+    </div>
+  </div>
+  <div id="panel" hidden>
+    <div id="stats" class="stats-grid"></div>
+    <section class="admin-section">
+      <header class="admin-section-head">
+        <h2>{html.escape(t["pending"])}</h2>
+        <span id="pending-count" class="tag">0</span>
+      </header>
+      <div id="pending" class="plugin-grid"></div>
+    </section>
+    <section class="admin-section">
+      <header class="admin-section-head">
+        <h2>{html.escape(t["published_title"])}</h2>
+        <span id="published-count" class="tag">0</span>
+      </header>
+      <div id="published" class="plugin-grid"></div>
+    </section>
+    <section class="admin-section">
+      <header class="admin-section-head">
+        <h2>{html.escape(t["users_title"])}</h2>
+        <span id="users-count" class="tag">0</span>
+      </header>
+      <div id="users" class="card admin-list"></div>
+    </section>
+  </div>
 </section>
 """
     script = """<script>
 (() => {
   const out = document.getElementById('out');
-  const list = document.getElementById('list');
+  const panel = document.getElementById('panel');
   const loginNote = document.getElementById('login-note');
+  const sessionEl = document.getElementById('session');
+  const refreshBtn = document.getElementById('refresh');
+  const logoutBtn = document.getElementById('logout');
+  const statsEl = document.getElementById('stats');
+  const pendingEl = document.getElementById('pending');
+  const publishedEl = document.getElementById('published');
+  const usersEl = document.getElementById('users');
+  const pendingCount = document.getElementById('pending-count');
+  const publishedCount = document.getElementById('published-count');
+  const usersCount = document.getElementById('users-count');
   const MSG = {
+    overviewUrl: __OVERVIEW_URL__,
     listUrl: __LIST_URL__,
     approveUrl: __APPROVE_URL__,
+    logoutUrl: __LOGOUT_URL__,
     empty: __EMPTY__,
-    loading: __LOADING__,
     needLogin: __NEED_LOGIN__,
+    forbidden: __FORBIDDEN__,
     approved: __APPROVED__,
     rejected: __REJECTED__,
     actionError: __ACTION_ERROR__,
     submitted: __SUBMITTED__,
     approve: __APPROVE__,
     reject: __REJECT__,
+    sessionAs: __SESSION_AS__,
+    statUsers: __STAT_USERS__,
+    statVerified: __STAT_VERIFIED__,
+    statPending: __STAT_PENDING__,
+    statPublished: __STAT_PUBLISHED__,
+    publishedEmpty: __PUBLISHED_EMPTY__,
+    usersEmpty: __USERS_EMPTY__,
+    verifiedBadge: __VERIFIED_BADGE__,
+    unverifiedBadge: __UNVERIFIED_BADGE__,
+    author: __AUTHOR__,
+    download: __DOWNLOAD__,
+    category: __CATEGORY__,
+    cats: __CATS__,
   };
+  function token() {
+    return localStorage.getItem('luna_plugin_token') || '';
+  }
   function show(ok, text) {
     out.hidden = false;
     out.className = 'notice ' + (ok ? 'ok' : 'err');
@@ -1812,92 +2096,251 @@ def admin_html(lang: str, config: SiteConfig) -> str:
     if (text !== undefined) node.textContent = text;
     return node;
   }
-  async function refresh() {
-    const token = localStorage.getItem('luna_plugin_token') || '';
-    if (!token) {
-      list.replaceChildren();
+  function emptyCard(text) {
+    const card = el('div', 'card');
+    card.style.padding = '18px';
+    card.style.gridColumn = '1 / -1';
+    card.appendChild(el('p', 'plugin-desc', text));
+    return card;
+  }
+  function categoryLabel(cat) {
+    return MSG.cats[cat] || cat || 'Other';
+  }
+  function authFail(response, data) {
+    if (response.status !== 401 && response.status !== 403) return false;
+    panel.hidden = true;
+    refreshBtn.hidden = true;
+    sessionEl.textContent = '';
+    if (response.status === 401) {
+      localStorage.removeItem('luna_plugin_token');
+      logoutBtn.hidden = true;
       loginNote.hidden = false;
-      show(false, MSG.needLogin);
+      show(false, (data && data.error) || MSG.needLogin);
+    } else {
+      logoutBtn.hidden = false;
+      loginNote.hidden = true;
+      show(false, MSG.forbidden);
+    }
+    return true;
+  }
+  function renderStats(counts) {
+    const items = [
+      [MSG.statUsers, counts.users || 0],
+      [MSG.statVerified, counts.verified_users || 0],
+      [MSG.statPending, counts.pending_submissions || 0],
+      [MSG.statPublished, counts.approved_plugins || 0],
+    ];
+    statsEl.replaceChildren();
+    items.forEach(([label, value]) => {
+      const card = el('div', 'stat-card');
+      card.appendChild(el('strong', '', String(value)));
+      card.appendChild(el('span', '', label));
+      statsEl.appendChild(card);
+    });
+  }
+  function renderPending(items) {
+    pendingEl.replaceChildren();
+    pendingCount.textContent = String(items.length);
+    if (!items.length) {
+      pendingEl.appendChild(emptyCard(MSG.empty));
       return;
     }
-    loginNote.hidden = true;
+    items.forEach((item) => {
+      const manifest = item.manifest || {};
+      const card = el('article', 'card submission-card');
+      const head = el('div', 'plugin-head');
+      const info = el('div');
+      info.appendChild(el('h3', '', manifest.name || manifest.id || item.plugin_id));
+      info.appendChild(el('div', 'plugin-id', (manifest.id || item.plugin_id) + ' · v' + (manifest.version || item.version)));
+      head.appendChild(info);
+      head.appendChild(el('span', 'tag', categoryLabel(manifest.category)));
+      card.appendChild(head);
+      if (manifest.description) card.appendChild(el('p', 'plugin-desc', manifest.description));
+      if (item.uploader_username) card.appendChild(el('div', 'muted', MSG.author + ': ' + item.uploader_username));
+      if (item.created_at) card.appendChild(el('div', 'muted', MSG.submitted + ': ' + item.created_at));
+      const actions = el('div', 'submission-actions');
+      const approveBtn = el('button', 'btn btn-primary', MSG.approve);
+      approveBtn.type = 'button';
+      const rejectBtn = el('button', 'btn', MSG.reject);
+      rejectBtn.type = 'button';
+      const moderate = async (approve) => {
+        try {
+          const response = await fetch(MSG.approveUrl + item.id + '/' + (approve ? 'approve' : 'reject'), {
+            method: 'POST',
+            headers: { 'Authorization': 'Bearer ' + token(), 'Content-Type': 'application/json' },
+            body: '{}',
+          });
+          const result = await response.json().catch(() => ({}));
+          if (response.ok) {
+            show(true, approve ? MSG.approved : MSG.rejected);
+            loadAll();
+          } else {
+            show(false, result.error || MSG.actionError);
+          }
+        } catch (err) {
+          show(false, MSG.actionError);
+        }
+      };
+      approveBtn.addEventListener('click', () => moderate(true));
+      rejectBtn.addEventListener('click', () => moderate(false));
+      actions.appendChild(approveBtn);
+      actions.appendChild(rejectBtn);
+      card.appendChild(actions);
+      pendingEl.appendChild(card);
+    });
+  }
+  function renderPublished(items) {
+    publishedEl.replaceChildren();
+    publishedCount.textContent = String(items.length);
+    if (!items.length) {
+      publishedEl.appendChild(emptyCard(MSG.publishedEmpty));
+      return;
+    }
+    items.forEach((item) => {
+      const card = el('article', 'card plugin-card');
+      const head = el('div', 'plugin-head');
+      const info = el('div');
+      info.appendChild(el('h3', '', item.name || item.id));
+      info.appendChild(el('div', 'plugin-id', item.id + ' · v' + item.version));
+      head.appendChild(info);
+      head.appendChild(el('span', 'tag', categoryLabel(item.category)));
+      card.appendChild(head);
+      if (item.description) card.appendChild(el('p', 'plugin-desc', item.description));
+      const meta = el('div', 'plugin-meta');
+      const size = (Number(item.size || 0) / 1024).toFixed(1) + ' KB';
+      meta.appendChild(el('span', '', size + (item.approved_at ? ' · ' + item.approved_at : '')));
+      meta.appendChild(el('span', 'spacer'));
+      const link = el('a', 'btn btn-primary', MSG.download);
+      link.href = item.download_url;
+      meta.appendChild(link);
+      card.appendChild(meta);
+      publishedEl.appendChild(card);
+    });
+  }
+  function renderUsers(items) {
+    usersEl.replaceChildren();
+    usersCount.textContent = String(items.length);
+    if (!items.length) {
+      const row = el('p', 'plugin-desc', MSG.usersEmpty);
+      row.style.margin = '8px 0';
+      usersEl.appendChild(row);
+      return;
+    }
+    items.forEach((user) => {
+      const row = el('div', 'admin-row');
+      row.appendChild(el('strong', '', user.username));
+      row.appendChild(el('span', 'email', user.email));
+      const badges = el('div', 'admin-badges');
+      badges.appendChild(el('span', 'tag', user.role === 'admin' ? 'admin' : user.role));
+      badges.appendChild(el('span', 'tag', user.verified ? MSG.verifiedBadge : MSG.unverifiedBadge));
+      row.appendChild(badges);
+      row.appendChild(el('span', 'meta', user.created_at || ''));
+      usersEl.appendChild(row);
+    });
+  }
+  async function loadAll() {
+    const current = token();
+    if (!current) {
+      panel.hidden = true;
+      refreshBtn.hidden = true;
+      logoutBtn.hidden = true;
+      sessionEl.textContent = '';
+      loginNote.hidden = false;
+      out.hidden = true;
+      return;
+    }
     try {
-      const response = await fetch(MSG.listUrl, { headers: { 'Authorization': 'Bearer ' + token } });
-      const data = await response.json();
-      if (!response.ok) { list.replaceChildren(); show(false, data.error || MSG.actionError); return; }
-      list.replaceChildren();
-      if (!data.submissions.length) {
-        const card = el('div', 'card empty-state');
-        const text = el('div');
-        text.appendChild(el('h3', '', MSG.empty));
-        card.appendChild(text);
-        list.appendChild(card);
+      const headers = { 'Authorization': 'Bearer ' + current };
+      const [overviewRes, subsRes] = await Promise.all([
+        fetch(MSG.overviewUrl, { headers }),
+        fetch(MSG.listUrl, { headers }),
+      ]);
+      const overview = await overviewRes.json().catch(() => ({}));
+      if (!overviewRes.ok) {
+        if (authFail(overviewRes, overview)) return;
+        show(false, overview.error || MSG.actionError);
         return;
       }
-      data.submissions.forEach((item) => {
-        const manifest = item.manifest || {};
-        const card = el('article', 'card submission-card');
-        const head = el('div', 'plugin-head');
-        const info = el('div');
-        info.appendChild(el('h3', '', manifest.name || manifest.id || item.plugin_id));
-        info.appendChild(el('div', 'plugin-id', (manifest.id || item.plugin_id) + ' · v' + (manifest.version || item.version)));
-        head.appendChild(info);
-        head.appendChild(el('span', 'tag', manifest.category || 'Other'));
-        card.appendChild(head);
-        if (manifest.description) card.appendChild(el('p', 'plugin-desc', manifest.description));
-        if (item.created_at) card.appendChild(el('div', 'muted', MSG.submitted + ': ' + item.created_at));
-        const actions = el('div', 'submission-actions');
-        const approveBtn = el('button', 'btn btn-primary', MSG.approve);
-        approveBtn.type = 'button';
-        const rejectBtn = el('button', 'btn', MSG.reject);
-        rejectBtn.type = 'button';
-        const moderate = async (approve) => {
-          try {
-            const response = await fetch(MSG.approveUrl + item.id + '/' + (approve ? 'approve' : 'reject'), {
-              method: 'POST',
-              headers: { 'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json' },
-              body: '{}',
-            });
-            const result = await response.json();
-            if (response.ok) {
-              show(true, approve ? MSG.approved : MSG.rejected);
-              refresh();
-            } else {
-              show(false, result.error || MSG.actionError);
-            }
-          } catch (err) {
-            show(false, MSG.actionError);
-          }
-        };
-        approveBtn.addEventListener('click', () => moderate(true));
-        rejectBtn.addEventListener('click', () => moderate(false));
-        actions.appendChild(approveBtn);
-        actions.appendChild(rejectBtn);
-        card.appendChild(actions);
-        list.appendChild(card);
-      });
+      const subs = await subsRes.json().catch(() => ({}));
+      if (!subsRes.ok) {
+        if (authFail(subsRes, subs)) return;
+        show(false, subs.error || MSG.actionError);
+        return;
+      }
+      out.hidden = true;
+      loginNote.hidden = true;
+      panel.hidden = false;
+      refreshBtn.hidden = false;
+      logoutBtn.hidden = false;
+      if (overview.me) {
+        sessionEl.textContent = MSG.sessionAs
+          .replace('{username}', overview.me.username)
+          .replace('{role}', overview.me.role);
+      }
+      renderStats(overview.counts || {});
+      renderPending(subs.submissions || []);
+      renderPublished(overview.approved || []);
+      renderUsers(overview.users || []);
     } catch (err) {
       show(false, MSG.actionError);
     }
   }
-  refresh();
+  refreshBtn.addEventListener('click', loadAll);
+  logoutBtn.addEventListener('click', async () => {
+    const current = token();
+    try {
+      await fetch(MSG.logoutUrl, {
+        method: 'POST',
+        headers: current ? { 'Authorization': 'Bearer ' + current } : {},
+      });
+    } catch (err) {}
+    localStorage.removeItem('luna_plugin_token');
+    sessionEl.textContent = '';
+    out.hidden = true;
+    panel.hidden = true;
+    refreshBtn.hidden = true;
+    logoutBtn.hidden = true;
+    loginNote.hidden = false;
+  });
+  loadAll();
 })();
 </script>"""
-    script = (
-        script.replace("__LIST_URL__", json.dumps(list_url))
-        .replace("__APPROVE_URL__", json.dumps(approve_url))
-        .replace("__EMPTY__", json.dumps(t["admin_empty"]))
-        .replace("__LOADING__", json.dumps(t["admin_loading"]))
-        .replace("__NEED_LOGIN__", json.dumps(t["admin_need_login"]))
-        .replace("__APPROVED__", json.dumps(t["admin_approved"]))
-        .replace("__REJECTED__", json.dumps(t["admin_rejected"]))
-        .replace("__ACTION_ERROR__", json.dumps(t["admin_action_error"]))
-        .replace("__SUBMITTED__", json.dumps(t["admin_submitted"]))
-        .replace("__APPROVE__", json.dumps(t["approve"]))
-        .replace("__REJECT__", json.dumps(t["reject"]))
-    )
+    cats = {
+        key[len("cat_"):]: value for key, value in t.items() if key.startswith("cat_")
+    }
+    replacements = {
+        "__OVERVIEW_URL__": json.dumps(overview_url),
+        "__LIST_URL__": json.dumps(list_url),
+        "__APPROVE_URL__": json.dumps(approve_url),
+        "__LOGOUT_URL__": json.dumps(logout_url),
+        "__EMPTY__": json.dumps(t["admin_empty"]),
+        "__NEED_LOGIN__": json.dumps(t["admin_need_login"]),
+        "__FORBIDDEN__": json.dumps(t["admin_forbidden"]),
+        "__APPROVED__": json.dumps(t["admin_approved"]),
+        "__REJECTED__": json.dumps(t["admin_rejected"]),
+        "__ACTION_ERROR__": json.dumps(t["admin_action_error"]),
+        "__SUBMITTED__": json.dumps(t["admin_submitted"]),
+        "__APPROVE__": json.dumps(t["approve"]),
+        "__REJECT__": json.dumps(t["reject"]),
+        "__SESSION_AS__": json.dumps(t["session_as"]),
+        "__STAT_USERS__": json.dumps(t["stat_users"]),
+        "__STAT_VERIFIED__": json.dumps(t["stat_verified"]),
+        "__STAT_PENDING__": json.dumps(t["stat_pending"]),
+        "__STAT_PUBLISHED__": json.dumps(t["stat_published"]),
+        "__PUBLISHED_EMPTY__": json.dumps(t["published_empty"]),
+        "__USERS_EMPTY__": json.dumps(t["users_empty"]),
+        "__VERIFIED_BADGE__": json.dumps(t["verified_badge"]),
+        "__UNVERIFIED_BADGE__": json.dumps(t["unverified_badge"]),
+        "__AUTHOR__": json.dumps(t["author"]),
+        "__DOWNLOAD__": json.dumps(t["download"]),
+        "__CATEGORY__": json.dumps(t["category"]),
+        "__CATS__": json.dumps(cats, ensure_ascii=False),
+    }
+    for key, value in replacements.items():
+        script = script.replace(key, value)
     body += script
     return page(f'{t["admin"]} — Luna Plugins', body, lang, config, active="admin", route="/admin")
+
 
 
 # ── HTTP server ─────────────────────────────────────────────────────────────
@@ -2070,6 +2513,10 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/me":
             self._send_json({"user": self._require_user()})
+            return
+        if path == "/api/admin/overview":
+            user = self._require_user(admin=True)
+            self._send_json(self.reg.admin_overview(user))
             return
         if path == "/api/admin/submissions":
             self._require_user(admin=True)

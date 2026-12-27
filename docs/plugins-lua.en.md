@@ -79,6 +79,10 @@ dedicated **Plugins** page with category chips (`All`, `Widgets`, `System`,
 `Media`, `Productivity`, `Development`, `Other`) and installs/updates/removes
 plugins through `luna-plugin`.
 
+The `luna.paganlinux.eu` registry accepts both `.tar.gz` and `.zip` uploads;
+ZIP archives are normalized server-side to canonical `.tar.gz`, so
+`luna-plugin` and the Store always download a single format.
+
 ## Registry
 
 The `luna.paganlinux.eu` registry provides:

@@ -126,6 +126,10 @@ Ze Sklepu: dedykowana strona **Plugins** z chipami kategorii (`Wszystkie`,
 Wtyczki instalują się przez `luna-plugin install <id>`, a Sklep aktualizuje je
 i usuwa przez `luna-plugin updates` / `luna-plugin remove <id>`.
 
+Rejestr `luna.paganlinux.eu` przyjmuje archiwa `.tar.gz` oraz `.zip`; archiwum
+ZIP jest normalizowane po stronie serwera do kanonicznego `.tar.gz`, więc
+`luna-plugin` i Sklep zawsze pobierają ten sam format.
+
 CLI:
 
 ```bash

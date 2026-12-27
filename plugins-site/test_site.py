@@ -11,6 +11,7 @@ import tarfile
 import tempfile
 import threading
 import unittest
+import zipfile
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -30,6 +31,15 @@ def plugin_archive(manifest: dict, files: dict[str, bytes] | None = None) -> byt
             info = tarfile.TarInfo(name)
             info.size = len(content)
             tar.addfile(info, io.BytesIO(content))
+    return buffer.getvalue()
+
+
+def plugin_zip(manifest: dict, files: dict[str, bytes] | None = None) -> bytes:
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("plugin.json", json.dumps(manifest).encode("utf-8"))
+        for name, content in (files or {"main.lua": b"return {}\n"}).items():
+            zf.writestr(name, content)
     return buffer.getvalue()
 
 
@@ -199,6 +209,84 @@ class SiteTests(unittest.TestCase):
         status, downloaded, _ = self.request("GET", "/api/v1/plugins/sample/1.0.0.tar.gz")
         self.assertEqual(status, 200)
         self.assertEqual(downloaded, archive)
+
+    def test_zip_upload_is_accepted_and_normalized_to_targz(self) -> None:
+        token = self.register_and_login("zipdev", "zipdev@example.org")
+        archive = plugin_zip(base_manifest(id="zipwidget", version="1.0.0"))
+        status, raw, _ = self.request(
+            "POST",
+            "/api/plugins",
+            raw_body=archive,
+            headers={
+                "Authorization": f"Bearer {token}",
+                "Content-Type": "application/zip",
+                "X-Plugin-Filename": "zipwidget.zip",
+            },
+        )
+        self.assertEqual(status, 201, raw)
+        submission = json.loads(raw.decode("utf-8"))
+        self.assertEqual(submission["source_format"], "zip")
+
+        _, admin_payload = self.json_request(
+            "POST",
+            "/api/login",
+            {"username": "admin", "password": "admin-password-123"},
+        )
+        admin_token = admin_payload["token"]
+        status, _ = self.json_request(
+            "POST",
+            f"/api/admin/submissions/{submission['id']}/approve",
+            {},
+            headers={"Authorization": f"Bearer {admin_token}"},
+        )
+        self.assertEqual(status, 200)
+
+        status, raw, _ = self.request("GET", "/api/v1/plugins/zipwidget/1.0.0.tar.gz")
+        self.assertEqual(status, 200)
+        with tarfile.open(fileobj=io.BytesIO(raw), mode="r:gz") as tf:
+            names = tf.getnames()
+        self.assertIn("plugin.json", names)
+        self.assertIn("main.lua", names)
+
+    def test_zip_traversal_is_rejected(self) -> None:
+        token = self.register_and_login("zipbad", "zipbad@example.org")
+        archive = plugin_zip(
+            base_manifest(id="zipsafe"),
+            {"main.lua": b"return {}\n", "../evil.lua": b"nope"},
+        )
+        status, raw, _ = self.request(
+            "POST",
+            "/api/plugins",
+            raw_body=archive,
+            headers={
+                "Authorization": f"Bearer {token}",
+                "Content-Type": "application/zip",
+            },
+        )
+        self.assertEqual(status, 400, raw)
+
+    def test_admin_overview_and_role_checks(self) -> None:
+        token = self.register_and_login("overviewdev", "overview@example.org")
+        status, payload = self.json_request(
+            "GET", "/api/admin/overview", headers={"Authorization": f"Bearer {token}"}
+        )
+        self.assertEqual(status, 403, payload)
+
+        _, admin_payload = self.json_request(
+            "POST",
+            "/api/login",
+            {"username": "admin", "password": "admin-password-123"},
+        )
+        admin_token = admin_payload["token"]
+        status, overview = self.json_request(
+            "GET", "/api/admin/overview", headers={"Authorization": f"Bearer {admin_token}"}
+        )
+        self.assertEqual(status, 200, overview)
+        self.assertEqual(overview["me"]["role"], "admin")
+        self.assertGreaterEqual(overview["counts"]["users"], 2)
+        self.assertIn("pending_submissions", overview["counts"])
+        self.assertIn("approved", overview)
+        self.assertIn("users", overview)
 
     def test_invalid_category_and_path_traversal_are_rejected(self) -> None:
         token = self.register_and_login("dev2", "dev2@example.org")
