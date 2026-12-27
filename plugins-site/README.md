@@ -51,6 +51,7 @@ local testing). Production must send real e-mail via SMTP.
 | `LUNA_SITE_DEV` | `0` | return verification links in API responses |
 | `LUNA_SITE_DISPOSABLE_FILE` | empty | extra disposable domains (one per line) |
 | `LUNA_SITE_BASE_PATH` | empty | mount under a prefix, e.g. `/plugins` on `luna.paganlinux.eu` |
+| `LUNA_SITE_KEY_FILE` | `$DATA/secret.key` | master key for encrypting e-mail addresses at rest (created with mode `0600`; back it up — losing it makes stored e-mails unreadable) |
 
 ## Nginx (example)
 
@@ -115,7 +116,13 @@ Ready-to-copy production files (systemd unit + nginx snippet for `/plugins` on
 - no absolute paths, `..`, symlinks, hard links, devices or FIFOs,
 - `plugin.json`: `id` (`[a-z0-9][a-z0-9._-]*`), `name`, `version`, `entry`,
   non-empty `placements`, `category` in `Widgets/System/Media/Productivity/Development/Other`,
-  `permissions` subset of `network`, `api = 1`.
+  `permissions` subset of `network`, `api = 1`,
+- optional `images`: up to 8 relative paths with `.png`/`.jpg`/`.jpeg`/`.webp`/`.gif`
+  (served from the approved archive at
+  `/api/v1/plugins/<id>/<version>/<image>` and exposed as `image_urls`),
+- optional `settings`: schema `[{key, type: text|number|bool|select, label,
+  label_key?, description?, description_key?, default?, options?, min?, max?,
+  step?, unit?}]` validated server-side and rendered by Luna Settings.
 
 Submissions start as `pending`. An administrator approves or rejects them
 (and can ban/unban users, remove published plugins, change registration
@@ -132,8 +139,9 @@ Approved plugins appear in `GET /api/v1/plugins.json` and are downloadable from
 
 ## Registration / verification
 
-1. `POST /api/register` → account is created unverified and a 24 h link is
-   e-mailed (`GET /verify?token=...` sets `verified = 1`).
+1. `POST /api/register` (`accept_terms: true` required) → account is created
+   unverified and a 24 h link is e-mailed (`GET /verify?token=...` sets
+   `verified = 1`). The form links to `/terms` and `/privacy`.
 2. `POST /api/resend` sends a new link.
 3. `POST /api/login` returns a Bearer token/cookie usable for uploads and
    (for `role = admin`) moderation endpoints.
@@ -141,6 +149,10 @@ Approved plugins appear in `GET /api/v1/plugins.json` and are downloadable from
    `LUNA_SITE_DISPOSABLE_FILE` (one domain per line; subdomains are blocked too).
    Addresses with `+` aliases on disposable domains are rejected because the
    domain is checked.
+5. E-mail addresses are encrypted at rest (`enc:v1:...`) with a keyed HMAC index
+   for lookups; passwords are stored as PBKDF2-SHA256 hashes. The legacy
+   plaintext migration runs automatically on startup. Logs never contain
+   e-mail addresses.
 
 ## API summary
 
@@ -150,7 +162,8 @@ Approved plugins appear in `GET /api/v1/plugins.json` and are downloadable from
 | GET | `/api/v1/categories.json` | — | categories |
 | GET | `/api/v1/settings` | — | public registration settings |
 | GET | `/api/v1/plugins/<id>/<version>.tar.gz` | — | download archive |
-| POST | `/api/register` | — | `{username,email,password,language}` |
+| GET | `/api/v1/plugins/<id>/<version>/<image>` | — | declared preview image |
+| POST | `/api/register` | — | `{username,email,password,language,accept_terms:true}` |
 | GET | `/verify?token=...` | — | confirm e-mail |
 | POST | `/api/resend` | — | `{email}` |
 | POST | `/api/login` | — | `{username|email,password}` |
@@ -169,5 +182,5 @@ Approved plugins appear in `GET /api/v1/plugins.json` and are downloadable from
 | POST | `/api/admin/users/<id>/unban` | admin | lift a ban |
 
 All JSON responses are UTF-8. The catalog is in the same shape expected by
-`libluna-plugins` (`Manifest` fields + `download_url`, `sha256`, `size`,
-`approved_at`).
+`libluna-plugins` (`Manifest` fields + `download_url`, `image_urls`, `sha256`,
+`size`, `approved_at`). Public HTML pages include `/terms` and `/privacy`.

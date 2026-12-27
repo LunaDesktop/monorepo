@@ -19,8 +19,13 @@ pub use install::{
     default_config_dir, default_plugins_dir, fetch_catalog, install_archive, install_catalog_entry,
     remove_catalog_plugin, remove_plugin, Catalog, CatalogEntry, DEFAULT_CATALOG_URL,
 };
-pub use manifest::{Localized, Manifest, Placement, PLUGIN_API};
-pub use runtime::{Plugin, PluginManager, RenderedWidget, WidgetItem, WidgetView};
+pub use manifest::{
+    has_image_extension, valid_setting_key, Localized, Manifest, Placement, SettingOption,
+    SettingSpec, SettingValue, PLUGIN_API,
+};
+pub use runtime::{
+    load_plugin_locale, Plugin, PluginManager, RenderedWidget, WidgetItem, WidgetView,
+};
 
 /// Error with a human-readable description (shown to the user in the widget).
 #[derive(Debug, Clone, PartialEq, Eq)]

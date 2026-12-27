@@ -114,7 +114,13 @@ class SiteTests(unittest.TestCase):
         status, payload = self.json_request(
             "POST",
             "/api/register",
-            {"username": username, "email": email, "password": "secret-password-1", "language": "en"},
+            {
+                "username": username,
+                "email": email,
+                "password": "secret-password-1",
+                "language": "en",
+                "accept_terms": True,
+            },
         )
         self.assertEqual(status, 201, payload)
         verify_url = payload["verify_url"]
@@ -236,6 +242,7 @@ class SiteTests(unittest.TestCase):
                     "email": "closed@example.org",
                     "password": "secret-password-1",
                     "language": "en",
+                    "accept_terms": True,
                 },
             )
             self.assertEqual(status, 403, payload)
@@ -255,6 +262,7 @@ class SiteTests(unittest.TestCase):
                     "email": "instant@example.org",
                     "password": "secret-password-1",
                     "language": "en",
+                    "accept_terms": True,
                 },
             )
             self.assertEqual(status, 201, payload)
@@ -299,6 +307,7 @@ class SiteTests(unittest.TestCase):
                 "email": "temp@mailinator.com",
                 "password": "secret-password-1",
                 "language": "en",
+                "accept_terms": True,
             },
         )
         self.assertEqual(status, 400)
@@ -313,6 +322,7 @@ class SiteTests(unittest.TestCase):
                 "email": "unverified@example.org",
                 "password": "secret-password-1",
                 "language": "en",
+                "accept_terms": True,
             },
         )
         self.assertEqual(status, 201, payload)
@@ -372,6 +382,121 @@ class SiteTests(unittest.TestCase):
         status, downloaded, _ = self.request("GET", "/api/v1/plugins/sample/1.0.0.tar.gz")
         self.assertEqual(status, 200)
         self.assertEqual(downloaded, archive)
+
+    def test_plugin_images_settings_and_metadata(self) -> None:
+        token = self.register_and_login("imgdev", "imgdev@example.org")
+        image_bytes = b"\x89PNG\r\n\x1a\nfake-preview"
+        manifest = base_manifest(
+            id="imgplug",
+            version="1.2.3",
+            author="Alice",
+            license="GPL-3.0-or-later",
+            images=["screenshots/preview.png"],
+            settings=[
+                {
+                    "key": "city",
+                    "type": "text",
+                    "label": "City",
+                    "label_key": "settings.city",
+                    "default": "Warszawa",
+                },
+                {
+                    "key": "lat",
+                    "type": "number",
+                    "label": "Latitude",
+                    "min": -90,
+                    "max": 90,
+                    "default": 52.2297,
+                },
+                {
+                    "key": "units",
+                    "type": "select",
+                    "label": "Units",
+                    "default": "metric",
+                    "options": [
+                        {"value": "metric", "label": "Metric"},
+                        {"value": "imperial", "label": "Imperial"},
+                    ],
+                },
+            ],
+        )
+        archive = plugin_archive(
+            manifest,
+            {"main.lua": b"return {}\n", "screenshots/preview.png": image_bytes},
+        )
+        status, raw, _ = self.request(
+            "POST",
+            "/api/plugins",
+            raw_body=archive,
+            headers={"Authorization": f"Bearer {token}", "Content-Type": "application/gzip"},
+        )
+        self.assertEqual(status, 201, raw)
+        submission = json.loads(raw.decode("utf-8"))
+
+        _, admin_payload = self.json_request(
+            "POST",
+            "/api/login",
+            {"username": "admin", "password": "admin-password-123"},
+        )
+        admin_token = admin_payload["token"]
+        status, payload = self.json_request(
+            "POST",
+            f"/api/admin/submissions/{submission['id']}/approve",
+            {},
+            headers={"Authorization": f"Bearer {admin_token}"},
+        )
+        self.assertEqual(status, 200, payload)
+
+        status, raw, _ = self.request("GET", "/api/v1/plugins.json")
+        self.assertEqual(status, 200)
+        catalog = json.loads(raw.decode("utf-8"))
+        entry = next(p for p in catalog["plugins"] if p["id"] == "imgplug")
+        self.assertEqual(entry["author"], "Alice")
+        self.assertEqual(entry["license"], "GPL-3.0-or-later")
+        self.assertEqual(entry["images"], ["screenshots/preview.png"])
+        self.assertEqual(entry["settings"][0]["label_key"], "settings.city")
+        self.assertEqual(entry["settings"][2]["options"][1]["value"], "imperial")
+        self.assertEqual(len(entry["image_urls"]), 1)
+        image_url = entry["image_urls"][0]
+        self.assertTrue(
+            image_url.endswith("/api/v1/plugins/imgplug/1.2.3/screenshots/preview.png")
+        )
+
+        status, data, _ = self.request("GET", "/api/v1/plugins/imgplug/1.2.3/screenshots/preview.png")
+        self.assertEqual(status, 200)
+        self.assertEqual(data, image_bytes)
+
+        status, _, _ = self.request("GET", "/api/v1/plugins/imgplug/1.2.3/other.png")
+        self.assertEqual(status, 404)
+
+        status, raw, _ = self.request("GET", "/?lang=en")
+        html = raw.decode("utf-8")
+        self.assertIn("imgplug", html)
+        self.assertIn("Alice", html)
+        self.assertIn("GPL-3.0-or-later", html)
+
+        bad = plugin_archive(base_manifest(id="badimage", images=["../evil.png"]))
+        status, raw, _ = self.request(
+            "POST",
+            "/api/plugins",
+            raw_body=bad,
+            headers={"Authorization": f"Bearer {token}", "Content-Type": "application/gzip"},
+        )
+        self.assertEqual(status, 400, raw)
+
+        bad_settings = plugin_archive(
+            base_manifest(
+                id="badsettings",
+                settings=[{"key": "mode", "type": "select", "options": []}],
+            )
+        )
+        status, raw, _ = self.request(
+            "POST",
+            "/api/plugins",
+            raw_body=bad_settings,
+            headers={"Authorization": f"Bearer {token}", "Content-Type": "application/gzip"},
+        )
+        self.assertEqual(status, 400, raw)
 
     def test_zip_upload_is_accepted_and_normalized_to_targz(self) -> None:
         token = self.register_and_login("zipdev", "zipdev@example.org")
@@ -475,11 +600,105 @@ class SiteTests(unittest.TestCase):
         self.assertEqual(status, 400, raw)
 
     def test_html_pages_render_in_all_languages(self) -> None:
-        for path in ("/", "/register", "/login", "/upload", "/admin"):
+        for path in ("/", "/register", "/login", "/upload", "/admin", "/privacy", "/terms"):
             for lang in ("pl", "en", "de"):
                 status, raw, _ = self.request("GET", f"{path}?lang={lang}")
                 self.assertEqual(status, 200, path)
                 self.assertIn(b"<html", raw.lower())
+
+    def test_registration_requires_terms_acceptance(self) -> None:
+        for value in (None, False):
+            payload = {
+                "username": "noterms",
+                "email": "noterms@example.org",
+                "password": "secret-password-1",
+                "language": "en",
+            }
+            if value is not None:
+                payload["accept_terms"] = value
+            status, body = self.json_request("POST", "/api/register", payload)
+            self.assertEqual(status, 400, body)
+            self.assertIn("error", body)
+        status, raw, _ = self.request("GET", "/register?lang=en")
+        self.assertEqual(status, 200)
+        self.assertIn(b'id="accept_terms"', raw)
+
+    def test_emails_are_encrypted_at_rest(self) -> None:
+        self.register_and_login("cryptouser", "cryptouser@example.org")
+        with self.registry.connect() as conn:
+            row = conn.execute(
+                "SELECT email, email_hash, terms_accepted_at FROM users WHERE username = ?",
+                ("cryptouser",),
+            ).fetchone()
+            logs = conn.execute(
+                "SELECT actor, target, detail FROM logs"
+            ).fetchall()
+        self.assertIsNotNone(row)
+        self.assertTrue(row["email"].startswith(site.FieldCipher.PREFIX))
+        self.assertNotIn("cryptouser@example.org", row["email"])
+        self.assertEqual(row["email_hash"], self.registry.cipher.lookup("cryptouser@example.org"))
+        self.assertTrue(row["terms_accepted_at"])
+        for entry in logs:
+            for field in (entry["actor"], entry["target"], entry["detail"]):
+                self.assertNotIn("cryptouser@example.org", field or "")
+
+        status, payload = self.json_request(
+            "POST",
+            "/api/login",
+            {"username": "cryptouser@example.org", "password": "secret-password-1"},
+        )
+        self.assertEqual(status, 200, payload)
+        self.assertEqual(payload["user"]["email"], "cryptouser@example.org")
+
+        status, payload = self.json_request(
+            "POST",
+            "/api/register",
+            {
+                "username": "cryptouser2",
+                "email": "cryptouser@example.org",
+                "password": "secret-password-1",
+                "language": "en",
+                "accept_terms": True,
+            },
+        )
+        self.assertEqual(status, 409, payload)
+
+        _, admin_payload = self.json_request(
+            "POST",
+            "/api/login",
+            {"username": "admin", "password": "admin-password-123"},
+        )
+        status, overview = self.json_request(
+            "GET",
+            "/api/admin/overview",
+            headers={"Authorization": f"Bearer {admin_payload['token']}"},
+        )
+        self.assertEqual(status, 200, overview)
+        target = next(u for u in overview["users"] if u["username"] == "cryptouser")
+        self.assertEqual(target["email"], "cryptouser@example.org")
+
+    def test_legacy_plaintext_email_is_migrated_and_decrypted(self) -> None:
+        # Simulate a row written before encryption was introduced.
+        self.register_and_login("legacyuser", "legacy@example.org")
+        with self.registry.connect() as conn:
+            conn.execute(
+                "UPDATE users SET email = ?, email_hash = NULL WHERE username = ?",
+                ("legacy@example.org", "legacyuser"),
+            )
+        migrated = site.Registry(self.registry.config)
+        with migrated.connect() as conn:
+            row = conn.execute(
+                "SELECT email, email_hash FROM users WHERE username = ?", ("legacyuser",)
+            ).fetchone()
+        self.assertTrue(row["email"].startswith(site.FieldCipher.PREFIX))
+        self.assertEqual(migrated.cipher.decrypt(row["email"]), "legacy@example.org")
+        self.assertEqual(row["email_hash"], migrated.cipher.lookup("legacy@example.org"))
+        status, payload = self.json_request(
+            "POST",
+            "/api/login",
+            {"username": "legacy@example.org", "password": "secret-password-1"},
+        )
+        self.assertEqual(status, 200, payload)
 
 
 class BasePathTests(unittest.TestCase):

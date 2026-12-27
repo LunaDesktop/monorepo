@@ -1,6 +1,6 @@
 //! Sandboxed Lua widget runtime.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -70,6 +70,114 @@ struct CachedRender {
     view: WidgetView,
 }
 
+fn locale_candidates(locale: &str) -> Vec<String> {
+    let lowered = locale
+        .split(['.', '@'])
+        .next()
+        .unwrap_or(locale)
+        .trim()
+        .to_ascii_lowercase();
+    if lowered.is_empty() {
+        return Vec::new();
+    }
+    let normalized = lowered.replace('_', "-");
+    let base = normalized.split('-').next().unwrap_or("").to_owned();
+    let mut out = Vec::new();
+    if !base.is_empty() {
+        out.push(base.clone());
+    }
+    if !normalized.is_empty() && normalized != base {
+        out.push(normalized);
+    }
+    if !lowered.is_empty() && !out.contains(&lowered) {
+        out.push(lowered);
+    }
+    out
+}
+
+fn flatten_json_strings(
+    value: &serde_json::Value,
+    prefix: &str,
+    out: &mut BTreeMap<String, String>,
+) {
+    match value {
+        serde_json::Value::Object(map) => {
+            for (key, child) in map {
+                let next = if prefix.is_empty() {
+                    key.clone()
+                } else {
+                    format!("{prefix}.{key}")
+                };
+                flatten_json_strings(child, &next, out);
+            }
+        }
+        serde_json::Value::String(text) => {
+            if !prefix.is_empty() {
+                out.insert(prefix.to_owned(), text.clone());
+            }
+        }
+        serde_json::Value::Number(number) => {
+            if !prefix.is_empty() {
+                out.insert(prefix.to_owned(), number.to_string());
+            }
+        }
+        serde_json::Value::Bool(flag) => {
+            if !prefix.is_empty() {
+                out.insert(prefix.to_owned(), flag.to_string());
+            }
+        }
+        _ => {}
+    }
+}
+
+fn read_locale_file(dir: &Path, code: &str) -> Option<BTreeMap<String, String>> {
+    for candidate in [
+        dir.join(format!("{code}.json")),
+        dir.join("i18n").join(format!("{code}.json")),
+    ] {
+        let Ok(text) = std::fs::read_to_string(&candidate) else {
+            continue;
+        };
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
+            continue;
+        };
+        let mut flat = BTreeMap::new();
+        flatten_json_strings(&value, "", &mut flat);
+        if !flat.is_empty() {
+            return Some(flat);
+        }
+    }
+    None
+}
+
+/// Load plugin translations from `<locale>.json` (or `i18n/<locale>.json`).
+///
+/// English is always loaded first as a fallback, then the requested locale
+/// overrides it. Nested JSON objects are flattened into dotted keys.
+pub fn load_plugin_locale(dir: &Path, locale: &str) -> BTreeMap<String, String> {
+    let mut merged = BTreeMap::new();
+    if let Some(en) = read_locale_file(dir, "en") {
+        merged.extend(en);
+    }
+    for code in locale_candidates(locale) {
+        if code == "en" {
+            continue;
+        }
+        if let Some(values) = read_locale_file(dir, &code) {
+            merged.extend(values);
+        }
+    }
+    merged
+}
+
+fn map_to_lua(lua: &Lua, values: &BTreeMap<String, String>) -> mlua::Result<Table> {
+    let table = lua.create_table()?;
+    for (key, value) in values {
+        table.set(key.as_str(), value.as_str())?;
+    }
+    Ok(table)
+}
+
 /// A loaded plugin: manifest, directory, config and cached render.
 pub struct Plugin {
     pub manifest: Manifest,
@@ -81,9 +189,8 @@ pub struct Plugin {
 impl Plugin {
     pub fn load(dir: &Path, config_dir: &Path) -> Result<Self, PluginError> {
         let manifest_path = dir.join("plugin.json");
-        let text = std::fs::read_to_string(&manifest_path).map_err(|err| {
-            PluginError(format!("{}: {err}", manifest_path.display()))
-        })?;
+        let text = std::fs::read_to_string(&manifest_path)
+            .map_err(|err| PluginError(format!("{}: {err}", manifest_path.display())))?;
         let manifest = Manifest::from_json(&text).map_err(PluginError)?;
         let entry = dir.join(&manifest.entry);
         if !entry.is_file() {
@@ -173,6 +280,11 @@ impl Plugin {
                 .map_err(|err| PluginError(err.to_string()))?;
             luna.set("locale", locale.to_owned())
                 .map_err(|err| PluginError(err.to_string()))?;
+            let translations = load_plugin_locale(&self.dir, locale);
+            let i18n_table =
+                map_to_lua(&lua, &translations).map_err(|err| PluginError(err.to_string()))?;
+            luna.set("i18n", i18n_table.clone())
+                .map_err(|err| PluginError(err.to_string()))?;
             if self.manifest.has_permission("network") {
                 let http_get = lua
                     .create_function(|_, url: String| -> mlua::Result<String> {
@@ -228,6 +340,11 @@ impl Plugin {
         .map_err(|err| PluginError(err.to_string()))?;
         let config = json_to_lua(&lua, &self.config).map_err(|err| PluginError(err.to_string()))?;
         ctx.set("config", config)
+            .map_err(|err| PluginError(err.to_string()))?;
+        let translations = load_plugin_locale(&self.dir, locale);
+        let i18n_table =
+            map_to_lua(&lua, &translations).map_err(|err| PluginError(err.to_string()))?;
+        ctx.set("i18n", i18n_table)
             .map_err(|err| PluginError(err.to_string()))?;
         ctx.set("plugin_id", self.manifest.id.clone())
             .map_err(|err| PluginError(err.to_string()))?;
@@ -342,7 +459,10 @@ fn truncate(text: &str, limit: usize) -> String {
     if text.chars().count() <= limit {
         return text.to_owned();
     }
-    text.chars().take(limit.saturating_sub(1)).collect::<String>() + "…"
+    text.chars()
+        .take(limit.saturating_sub(1))
+        .collect::<String>()
+        + "…"
 }
 
 /// Loaded plugins and render cache.
@@ -478,7 +598,13 @@ mod tests {
         path
     }
 
-    fn write_plugin(root: &Path, id: &str, placements: &[&str], script: &str, config: Option<&str>) {
+    fn write_plugin(
+        root: &Path,
+        id: &str,
+        placements: &[&str],
+        script: &str,
+        config: Option<&str>,
+    ) {
         let dir = root.join(id);
         std::fs::create_dir_all(&dir).unwrap();
         let placements_json = placements
@@ -533,7 +659,9 @@ mod tests {
         assert_eq!(view[0].view.title, "Weather");
         assert_eq!(view[0].view.subtitle, "pl_PL");
         assert_eq!(view[0].view.items[0].value, "Warszawa");
-        assert!(manager.render_at(Placement::Panel, "pl", Instant::now()).is_empty());
+        assert!(manager
+            .render_at(Placement::Panel, "pl", Instant::now())
+            .is_empty());
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -571,7 +699,12 @@ mod tests {
         );
         let mut manager = PluginManager::load(root.clone(), config);
         let widgets = manager.render_at(Placement::Desktop, "en", Instant::now());
-        assert!(widgets[0].view.error.as_deref().unwrap_or("").contains("boom"));
+        assert!(widgets[0]
+            .view
+            .error
+            .as_deref()
+            .unwrap_or("")
+            .contains("boom"));
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -591,7 +724,12 @@ mod tests {
         );
         let mut manager = PluginManager::load(root.clone(), config);
         let t0 = Instant::now();
-        assert_eq!(manager.render_at(Placement::Desktop, "en", t0)[0].view.title, "1");
+        assert_eq!(
+            manager.render_at(Placement::Desktop, "en", t0)[0]
+                .view
+                .title,
+            "1"
+        );
         assert_eq!(
             manager.render_at(Placement::Desktop, "en", t0 + Duration::from_secs(10))[0]
                 .view
@@ -604,6 +742,39 @@ mod tests {
                 .title,
             "1"
         );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn uses_translation_json_files() {
+        let root = temp_dir("i18n");
+        let config = temp_dir("i18n-cfg");
+        write_plugin(
+            &root,
+            "i18nplug",
+            &["desktop"],
+            r##"
+            function render(ctx)
+                local t = ctx.i18n or {}
+                return { title = t.title or "?", subtitle = t["nested.value"] or "missing", body = luna.i18n.title or "?" }
+            end
+            "##,
+            None,
+        );
+        std::fs::write(
+            root.join("i18nplug/en.json"),
+            r#"{"title":"Weather","nested":{"value":"English fallback"}}"#,
+        )
+        .unwrap();
+        std::fs::write(root.join("i18nplug/pl.json"), r#"{"title":"Pogoda"}"#).unwrap();
+        let mut manager = PluginManager::load(root.clone(), config);
+        let pl = manager.render_at(Placement::Desktop, "pl_PL.UTF-8", Instant::now());
+        assert_eq!(pl[0].view.title, "Pogoda");
+        assert_eq!(pl[0].view.subtitle, "English fallback");
+        assert_eq!(pl[0].view.body, "Pogoda");
+        manager.plugin_mut("i18nplug").unwrap().clear_cache();
+        let de = manager.render_at(Placement::Desktop, "de", Instant::now());
+        assert_eq!(de[0].view.title, "Weather");
         let _ = std::fs::remove_dir_all(root);
     }
 }

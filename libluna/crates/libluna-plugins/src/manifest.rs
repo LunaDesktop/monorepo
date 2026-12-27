@@ -58,8 +58,95 @@ pub struct Localized {
     pub category: Option<String>,
 }
 
-/// Plugin manifest stored as `plugin.json` next to the Lua entry file.
+/// Default value for one configurable plugin setting.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum SettingValue {
+    Bool(bool),
+    Number(f64),
+    Text(String),
+}
+
+/// One option of a `select` setting. Accepts either `"metric"` or
+/// `{"value":"metric","label":"Metric"}` in `plugin.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum SettingOption {
+    Simple(String),
+    Detailed {
+        value: String,
+        #[serde(default)]
+        label: String,
+    },
+}
+
+impl SettingOption {
+    pub fn value(&self) -> &str {
+        match self {
+            SettingOption::Simple(value) => value,
+            SettingOption::Detailed { value, .. } => value,
+        }
+    }
+
+    pub fn label(&self) -> &str {
+        match self {
+            SettingOption::Simple(value) => value,
+            SettingOption::Detailed { label, value } => {
+                if label.trim().is_empty() {
+                    value
+                } else {
+                    label
+                }
+            }
+        }
+    }
+}
+
+fn default_setting_kind() -> String {
+    "text".to_owned()
+}
+
+/// Description of a plugin setting editable by the host `settings` page.
+/// The actual value lives in `~/.config/luna/plugins/<id>.json` (`ctx.config`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SettingSpec {
+    pub key: String,
+    #[serde(rename = "type", default = "default_setting_kind")]
+    pub kind: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub label_key: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub description_key: Option<String>,
+    #[serde(default)]
+    pub default: Option<SettingValue>,
+    #[serde(default)]
+    pub options: Vec<SettingOption>,
+    #[serde(default)]
+    pub min: Option<f64>,
+    #[serde(default)]
+    pub max: Option<f64>,
+    #[serde(default)]
+    pub step: Option<f64>,
+    #[serde(default)]
+    pub unit: Option<String>,
+}
+
+impl SettingSpec {
+    pub fn kind_str(&self) -> &str {
+        if self.kind.trim().is_empty() {
+            "text"
+        } else {
+            self.kind.as_str()
+        }
+    }
+}
+
+/// Plugin manifest stored as `plugin.json` next to the Lua entry file.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Manifest {
     pub id: String,
     pub name: String,
@@ -85,6 +172,12 @@ pub struct Manifest {
     pub homepage: Option<String>,
     #[serde(default)]
     pub license: Option<String>,
+    /// Optional screenshots / preview images (relative paths inside the plugin).
+    #[serde(default, alias = "screenshots")]
+    pub images: Vec<String>,
+    /// Editable settings schema rendered by Luna Settings.
+    #[serde(default)]
+    pub settings: Vec<SettingSpec>,
     #[serde(default = "default_api")]
     pub api: u32,
 }
@@ -151,6 +244,55 @@ impl Manifest {
         for permission in &self.permissions {
             if !matches!(permission.as_str(), "network") {
                 return Err(format!("unknown permission `{permission}`"));
+            }
+        }
+        if self.images.len() > 8 {
+            return Err("too many plugin images (max 8)".to_owned());
+        }
+        for image in &self.images {
+            if !valid_relative_path(image) {
+                return Err(format!("invalid image path `{image}`"));
+            }
+            if !has_image_extension(image) {
+                return Err(format!(
+                    "unsupported image `{image}` (allowed: png, jpg, jpeg, webp, gif)"
+                ));
+            }
+        }
+        let mut setting_keys = Vec::new();
+        for setting in &self.settings {
+            if !valid_setting_key(&setting.key) {
+                return Err(format!("invalid setting key `{}`", setting.key));
+            }
+            if setting_keys.contains(&setting.key) {
+                return Err(format!("duplicate setting key `{}`", setting.key));
+            }
+            setting_keys.push(setting.key.clone());
+            match setting.kind_str() {
+                "text" | "number" | "bool" => {}
+                "select" => {
+                    if setting.options.is_empty() {
+                        return Err(format!("select setting `{}` requires options", setting.key));
+                    }
+                }
+                other => {
+                    return Err(format!("setting `{}`: unknown type `{other}`", setting.key));
+                }
+            }
+            if let Some(min) = setting.min {
+                if !min.is_finite() {
+                    return Err(format!("setting `{}`: invalid min", setting.key));
+                }
+            }
+            if let Some(max) = setting.max {
+                if !max.is_finite() {
+                    return Err(format!("setting `{}`: invalid max", setting.key));
+                }
+            }
+            if let (Some(min), Some(max)) = (setting.min, setting.max) {
+                if min > max {
+                    return Err(format!("setting `{}`: min > max", setting.key));
+                }
             }
         }
         Ok(())
@@ -242,6 +384,28 @@ pub fn valid_relative_path(path: &str) -> bool {
         .all(|part| !part.is_empty() && part != "." && part != "..")
 }
 
+/// Setting keys are identifiers stored in plugin config JSON.
+pub fn valid_setting_key(key: &str) -> bool {
+    let mut chars = key.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    if !(first.is_ascii_lowercase() || first.is_ascii_alphabetic()) {
+        return false;
+    }
+    key.len() <= 64
+        && chars.all(|ch| {
+            ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '_' || ch == '-' || ch == '.'
+        })
+}
+
+pub fn has_image_extension(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    [".png", ".jpg", ".jpeg", ".webp", ".gif"]
+        .iter()
+        .any(|ext| lower.ends_with(ext))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -278,6 +442,8 @@ mod tests {
             ]),
             homepage: None,
             license: None,
+            images: Vec::new(),
+            settings: Vec::new(),
             api: PLUGIN_API,
         }
     }
@@ -325,6 +491,54 @@ mod tests {
         assert!(manifest.validate().is_err());
         let mut manifest = sample();
         manifest.placements.clear();
+        assert!(manifest.validate().is_err());
+    }
+
+    #[test]
+    fn parses_images_and_settings_schema() {
+        let json = r#"{
+            "id":"weather","name":"Weather","placements":["desktop"],
+            "images":["screenshots/desktop.png"],
+            "settings":[
+                {"key":"city","type":"text","label":"City","label_key":"settings.city","default":"Warszawa"},
+                {"key":"lat","type":"number","label":"Latitude","min":-90,"max":90,"default":52.2297},
+                {"key":"units","type":"select","label":"Units","default":"metric","options":[{"value":"metric","label":"Metric"},"imperial"]}
+            ]
+        }"#;
+        let manifest = Manifest::from_json(json).unwrap();
+        assert_eq!(manifest.images, vec!["screenshots/desktop.png".to_owned()]);
+        assert_eq!(manifest.settings.len(), 3);
+        assert_eq!(
+            manifest.settings[0].label_key.as_deref(),
+            Some("settings.city")
+        );
+        assert_eq!(manifest.settings[2].options[0].value(), "metric");
+        assert_eq!(manifest.settings[2].options[1].value(), "imperial");
+    }
+
+    #[test]
+    fn rejects_bad_images_and_settings() {
+        let mut manifest = sample();
+        manifest.images = vec!["../evil.png".into()];
+        assert!(manifest.validate().is_err());
+        let mut manifest = sample();
+        manifest.images = vec!["notes.txt".into()];
+        assert!(manifest.validate().is_err());
+        let mut manifest = sample();
+        manifest.settings = vec![SettingSpec {
+            key: "mode".into(),
+            kind: "select".into(),
+            label: "Mode".into(),
+            label_key: None,
+            description: None,
+            description_key: None,
+            default: None,
+            options: Vec::new(),
+            min: None,
+            max: None,
+            step: None,
+            unit: None,
+        }];
         assert!(manifest.validate().is_err());
     }
 }

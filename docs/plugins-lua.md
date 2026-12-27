@@ -13,11 +13,17 @@ Przykład: [`plugins/weather`](../plugins/weather) — widget pogody z Open-Mete
 ```text
 weather/
 ├── plugin.json
-└── main.lua
+├── main.lua
+├── en.json          # tłumaczenia interfejsu (opcjonalnie)
+├── pl.json
+├── de.json
+└── screenshots/     # obrazy podglądowe (opcjonalnie)
+    └── desktop.png
 ```
 
 Katalog instalujący: `~/.local/share/luna/plugins/<id>/`.
-Konfiguracja użytkownika: `~/.config/luna/plugins/<id>.json`.
+Konfiguracja użytkownika: `~/.config/luna/plugins/<id>.json` (można ją edytować
+także z **Ustawienia → Wtyczki**).
 
 ## Manifest `plugin.json`
 
@@ -34,6 +40,26 @@ Konfiguracja użytkownika: `~/.config/luna/plugins/<id>.json`.
   "refresh_secs": 900,
   "permissions": ["network"],
   "license": "GPL-3.0-or-later",
+  "images": ["screenshots/desktop.png"],
+  "settings": [
+    {
+      "key": "city",
+      "type": "text",
+      "label": "City",
+      "label_key": "settings.city",
+      "default": "Warszawa"
+    },
+    {
+      "key": "units",
+      "type": "select",
+      "label": "Units",
+      "default": "metric",
+      "options": [
+        { "value": "metric", "label": "Metric" },
+        { "value": "imperial", "label": "Imperial" }
+      ]
+    }
+  ],
   "i18n": {
     "pl": { "name": "Pogoda", "description": "Pogoda z Open-Meteo.", "category": "Widgety" },
     "en": { "name": "Weather", "description": "Weather from Open-Meteo.", "category": "Widgets" },
@@ -53,6 +79,8 @@ Konfiguracja użytkownika: `~/.config/luna/plugins/<id>.json`.
 | `permissions` | nie | Dozwolone: `network` (udostępnia `luna.http_get`) |
 | `category` | tak* | W rejestrze: `Widgets`, `System`, `Media`, `Productivity`, `Development`, `Other` |
 | `i18n` | nie | Tłumaczenia `name`/`description`/`category` dla `pl`, `en`, `de`, … |
+| `images` | nie | Lista obrazów podglądowych (max 8; `.png`, `.jpg`, `.jpeg`, `.webp`, `.gif`). W rejestrze pojawiają się jako `image_urls` w katalogu |
+| `settings` | nie | Schemat ustawień edytowanych w Ustawieniach: `key`, `type` (`text`, `number`, `bool`, `select`), `label`, opcjonalnie `label_key`, `description`, `description_key`, `default`, `options`, `min`, `max`, `step`, `unit` |
 | `api` | nie | Wersja API wtyczki; obecnie `1` |
 
 \* lokalnie `category` może być dowolna; rejestr `luna.paganlinux.eu` przyjmuje
@@ -86,10 +114,42 @@ Dostępne w `ctx`:
 | `ctx.locale` | Język użytkownika (np. `pl`, `en_PL.UTF-8`) |
 | `ctx.now` | Znacznik czasu Unix (sekundy) |
 | `ctx.config` | Zawartość `~/.config/luna/plugins/<id>.json` jako tabela Lua |
+| `ctx.i18n` | Słownik tłumaczeń z plików językowych wtyczki (`en.json`, `pl.json`, …) |
 | `ctx.plugin_id` | Identyfikator wtyczki |
 
-Dostępne globalnie: `luna.now`, `luna.locale`, `luna.http_get(url)` (tylko z
-uprawnieniem `network`; zwraca treść odpowiedzi, max 1 MiB, timeout 20 s).
+Dostępne globalnie: `luna.now`, `luna.locale`, `luna.i18n`,
+`luna.http_get(url)` (tylko z uprawnieniem `network`; zwraca treść odpowiedzi,
+max 1 MiB, timeout 20 s).
+
+### Tłumaczenia w plikach JSON
+
+Napisy interfejsu trzymaj w plikach `<lang>.json` obok `plugin.json` (albo w
+katalogu `i18n/`). To zwykły obiekt JSON; zagnieżdżone obiekty są spłaszczane do
+kluczy z kropką (`"settings": {"city": "Miasto"}` → `ctx.i18n["settings.city"]`).
+Język `en.json` jest zawsze wczytywany jako fallback i nadpisywany przez język
+użytkownika.
+
+```json
+{
+  "title": "Pogoda",
+  "humidity": "Wilgotność",
+  "settings.city": "Miasto"
+}
+```
+
+```lua
+local function tr(ctx, key, fallback)
+    local t = ctx.i18n or {}
+    return t[key] or fallback or key
+end
+```
+
+### Ustawienia z GUI
+
+Pole `settings` w manifeście opisuje formularz generowany w **Ustawienia →
+Wtyczki**. Wartości są zapisywane do `~/.config/luna/plugins/<id>.json`, a
+skrypt czyta je w `ctx.config`. `label_key`/`description_key` wskazują klucze w
+plikach tłumaczeń wtyczki (np. `settings.city`).
 
 **Piaskownica:** `os`, `io`, `package`, `debug`, `require`, `dofile`,
 `loadfile`, `load`, `collectgarbage` są ustawione na `nil`. Wtyczka nie ma
@@ -149,7 +209,8 @@ Publiczne API:
 | `GET /api/v1/plugins.json` | zatwierdzony katalog (format dla `luna-plugin` / Sklepu) |
 | `GET /api/v1/categories.json` | lista kategorii |
 | `GET /api/v1/plugins/<id>/<version>.tar.gz` | archiwum zatwierdzonej wtyczki |
-| `POST /api/register` | `{username,email,password,language}` — wysyła link weryfikacyjny |
+| `GET /api/v1/plugins/<id>/<version>/<obraz>` | obraz podglądowy z archiwum (tylko zadeklarowany w `images`) |
+| `POST /api/register` | `{username,email,password,language,accept_terms:true}` — wysyła link weryfikacyjny |
 | `GET /verify?token=...` | potwierdza e-mail |
 | `POST /api/resend` | ponowny link weryfikacyjny |
 | `POST /api/login` | `{username|email,password}` → token sesji |
@@ -169,7 +230,13 @@ Bezpieczeństwo rejestru:
 - archiwum jest walidowane: brak `..`/ścieżek absolutnych/symlinków, limity
   rozmiaru i liczby plików, manifest musi być poprawny, a `entry` musi istnieć,
 - SHA-256 archiwum jest wyliczane przy uploadzie i sprawdzane przy instalacji,
-- instalacja w `luna-plugin` dodatkowo pilnuje ścieżek i manifestu.
+- instalacja w `luna-plugin` dodatkowo pilnuje ścieżek i manifestu,
+- rejestracja wymaga akceptacji regulaminu i polityki prywatności (`/terms`, `/privacy`),
+- adresy e-mail są szyfrowane w bazie (klucz w `LUNA_SITE_KEY_FILE` lub
+  `$LUNA_SITE_DATA/secret.key`), a wyszukiwanie działa przez kluczowany HMAC;
+  chroń plik klucza i rób jego kopię zapasową,
+- obrazy i ustawienia z manifestu są walidowane po stronie serwera (dozwolone
+  rozszerzenia, ścieżki względne, typy pól, zakresy `min`/`max`, opcje `select`).
 
 Backend strony i instrukcja wdrożenia znajdują się w
 [`plugins-site/README.md`](../plugins-site/README.md).

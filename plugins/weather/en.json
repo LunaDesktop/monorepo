@@ -1,0 +1,21 @@
+{
+  "title": "Weather",
+  "humidity": "Humidity",
+  "wind": "Wind",
+  "feels": "Feels like",
+  "clear": "Clear",
+  "cloudy": "Cloudy",
+  "rain": "Rain",
+  "snow": "Snow",
+  "storm": "Thunderstorm",
+  "fog": "Fog",
+  "unknown": "Weather",
+  "error_network": "Missing network permission",
+  "error_connection": "Weather service unavailable",
+  "error_api": "Invalid API response",
+  "settings.city": "City",
+  "settings.city_desc": "Name shown below the temperature.",
+  "settings.lat": "Latitude",
+  "settings.lon": "Longitude",
+  "settings.units": "Units"
+}

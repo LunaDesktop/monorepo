@@ -1,7 +1,7 @@
 {
   "id": "weather",
   "name": "Weather",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "author": "Luna",
   "description": "Current weather from Open-Meteo (no API key).",
   "category": "Widgets",
@@ -10,6 +10,48 @@
   "refresh_secs": 900,
   "permissions": ["network"],
   "license": "GPL-3.0-or-later",
+  "settings": [
+    {
+      "key": "city",
+      "type": "text",
+      "label": "City",
+      "label_key": "settings.city",
+      "description": "Name shown below the temperature.",
+      "description_key": "settings.city_desc",
+      "default": "Warszawa"
+    },
+    {
+      "key": "lat",
+      "type": "number",
+      "label": "Latitude",
+      "label_key": "settings.lat",
+      "min": -90,
+      "max": 90,
+      "step": 0.0001,
+      "default": 52.2297
+    },
+    {
+      "key": "lon",
+      "type": "number",
+      "label": "Longitude",
+      "label_key": "settings.lon",
+      "min": -180,
+      "max": 180,
+      "step": 0.0001,
+      "default": 21.0122
+    },
+    {
+      "key": "units",
+      "type": "select",
+      "label": "Units",
+      "label_key": "settings.units",
+      "default": "metric",
+      "options": [
+        { "value": "metric", "label": "Metric (°C, km/h)" },
+        { "value": "imperial", "label": "Imperial (°F, mph)" }
+      ]
+    }
+  ],
   "i18n": {
     "pl": {
       "name": "Pogoda",

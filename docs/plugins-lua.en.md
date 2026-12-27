@@ -22,6 +22,21 @@ Example: [`plugins/weather`](../plugins/weather) — an Open-Meteo weather widge
   "placements": ["desktop", "popup-calendar", "popup-settings"],
   "refresh_secs": 900,
   "permissions": ["network"],
+  "license": "GPL-3.0-or-later",
+  "images": ["screenshots/desktop.png"],
+  "settings": [
+    { "key": "city", "type": "text", "label": "City", "label_key": "settings.city", "default": "Warszawa" },
+    {
+      "key": "units",
+      "type": "select",
+      "label": "Units",
+      "default": "metric",
+      "options": [
+        { "value": "metric", "label": "Metric" },
+        { "value": "imperial", "label": "Imperial" }
+      ]
+    }
+  ],
   "i18n": {
     "pl": { "name": "Pogoda", "description": "Pogoda z Open-Meteo.", "category": "Widgety" },
     "en": { "name": "Weather", "description": "Weather from Open-Meteo.", "category": "Widgets" }
@@ -33,6 +48,14 @@ Registry categories: `Widgets`, `System`, `Media`, `Productivity`, `Development`
 `Other`. Supported placements: `desktop`, `panel`, `popup-calendar`,
 `popup-settings` (`popup-quick` alias), `popup-notifications`. Permissions:
 `network` only.
+
+Optional manifest fields:
+
+- `images` — up to 8 relative preview images (`.png`, `.jpg`, `.jpeg`, `.webp`,
+  `.gif`); the registry exposes them as `image_urls` in the catalog,
+- `settings` — schema for **Settings → Plugins**: `key`, `type` (`text`,
+  `number`, `bool`, `select`), `label`, optional `label_key`, `description`,
+  `description_key`, `default`, `options`, `min`, `max`, `step`, `unit`.
 
 ## Lua entry
 
@@ -54,8 +77,29 @@ end
 ```
 
 `ctx` contains `locale`, `now`, `config` (JSON from
-`~/.config/luna/plugins/<id>.json`) and `plugin_id`. Globals:
-`luna.now`, `luna.locale`, `luna.http_get(url)` (requires `"network"`).
+`~/.config/luna/plugins/<id>.json`), `i18n` and `plugin_id`. Globals:
+`luna.now`, `luna.locale`, `luna.i18n`, `luna.http_get(url)` (requires
+`"network"`).
+
+Translations live in `<lang>.json` files next to `plugin.json` (or in `i18n/`).
+Nested JSON objects are flattened into dotted keys (`{"settings":{"city":…}}` →
+`ctx.i18n["settings.city"]`). `en.json` is always loaded as a fallback and
+overridden by the user's locale. Example:
+
+```json
+{ "title": "Weather", "settings.city": "City" }
+```
+
+```lua
+local function tr(ctx, key, fallback)
+    local t = ctx.i18n or {}
+    return t[key] or fallback or key
+end
+```
+
+Setting values are edited in **Settings → Plugins** and saved to
+`~/.config/luna/plugins/<id>.json`; `label_key`/`description_key` refer to keys
+in the plugin's translation files.
 
 The sandbox removes `os`, `io`, `package`, `debug`, `require`, `dofile`,
 `loadfile`, `load` and `collectgarbage`. Plugins cannot access files or spawn
@@ -87,11 +131,16 @@ ZIP archives are normalized server-side to canonical `.tar.gz`, so
 
 The `luna.paganlinux.eu` registry provides:
 
-- `GET /api/v1/plugins.json` — approved catalog,
-- `POST /api/register`, `GET /verify?token=…`, `POST /api/resend`,
+- `GET /api/v1/plugins.json` — approved catalog (with `image_urls`),
+- `GET /api/v1/plugins/<id>/<version>/<image>` — declared preview images,
+- `POST /api/register` (`accept_terms: true` required), `GET /verify?token=…`,
+  `POST /api/resend`,
 - `POST /api/login`, `POST /api/plugins` (verified authors only),
 - admin moderation via `/admin` or `/api/admin/submissions/...`,
-- disposable/temporary e-mail domain blocking and archive validation.
+- `/terms` and `/privacy` pages, disposable/temporary e-mail domain blocking,
+  e-mail encryption at rest (key in `LUNA_SITE_KEY_FILE` or
+  `$LUNA_SITE_DATA/secret.key`) and archive validation (including images and
+  setting schemas).
 
 See [`plugins-site/README.md`](../plugins-site/README.md) for deployment details
 and [`docs/plugins-lua.md`](plugins-lua.md) for the Polish version.

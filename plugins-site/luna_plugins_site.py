@@ -37,11 +37,13 @@ Configuration (environment variables):
 from __future__ import annotations
 
 import argparse
+import base64
 import hashlib
 import hmac
 import html
 import io
 import json
+import math
 import os
 import re
 import secrets
@@ -64,6 +66,15 @@ from typing import Any, Optional
 from urllib.parse import parse_qs, quote, unquote, urlparse
 
 PLUGIN_API = 1
+IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".gif"}
+IMAGE_MIME = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".gif": "image/gif",
+}
+SETTING_TYPES = {"text", "number", "bool", "select"}
 PLACEMENTS = {
     "desktop",
     "panel",
@@ -75,6 +86,7 @@ PLACEMENTS = {
 PERMISSIONS = {"network"}
 CATEGORIES = {"Widgets", "System", "Media", "Productivity", "Development", "Other"}
 ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
+SETTING_KEY_RE = re.compile(r"^[a-z][a-z0-9_.-]{0,63}$")
 VERSION_RE = re.compile(r"^[0-9A-Za-z][0-9A-Za-z.+_-]{0,31}$")
 EMAIL_RE = re.compile(r"^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$")
 USER_RE = re.compile(r"^[a-z0-9][a-z0-9_.-]{2,31}$")
@@ -149,6 +161,82 @@ def clean_text(value: Any, limit: int = 4096) -> str:
     return value[:limit].strip()
 
 
+class FieldCipher:
+    """Small stdlib-only envelope cipher for sensitive fields at rest.
+
+    Uses HMAC-SHA256 as a counter-mode stream PRF (separate encryption and MAC
+    keys) with encrypt-then-MAC and a random 128-bit nonce. Tokens are prefixed
+    with ``enc:v1:`` so legacy plaintext values remain readable during migration.
+    """
+
+    PREFIX = "enc:v1:"
+
+    def __init__(self, master_key: bytes):
+        if len(master_key) < 32:
+            raise SiteError("Encryption key must be at least 32 bytes.", 500)
+        self._enc_key = hmac.new(master_key, b"luna-plugins:enc", hashlib.sha256).digest()
+        self._mac_key = hmac.new(master_key, b"luna-plugins:mac", hashlib.sha256).digest()
+        self._index_key = hmac.new(master_key, b"luna-plugins:index", hashlib.sha256).digest()
+
+    def is_encrypted(self, value: str) -> bool:
+        return value.startswith(self.PREFIX)
+
+    def _keystream(self, nonce: bytes, length: int) -> bytes:
+        out = bytearray()
+        counter = 0
+        while len(out) < length:
+            block = hmac.new(
+                self._enc_key, nonce + counter.to_bytes(8, "big"), hashlib.sha256
+            ).digest()
+            out.extend(block)
+            counter += 1
+        return bytes(out[:length])
+
+    def encrypt(self, plaintext: str) -> str:
+        raw = plaintext.encode("utf-8")
+        nonce = os.urandom(16)
+        stream = self._keystream(nonce, len(raw))
+        ciphertext = bytes(a ^ b for a, b in zip(raw, stream))
+        tag = hmac.new(self._mac_key, nonce + ciphertext, hashlib.sha256).digest()[:16]
+        token = base64.urlsafe_b64encode(nonce + tag + ciphertext).decode("ascii")
+        return self.PREFIX + token
+
+    def decrypt(self, value: str) -> str:
+        if not self.is_encrypted(value):
+            return value
+        try:
+            blob = base64.urlsafe_b64decode(value[len(self.PREFIX):].encode("ascii"))
+            if len(blob) < 32:
+                raise ValueError("short token")
+            nonce, tag, ciphertext = blob[:16], blob[16:32], blob[32:]
+            expected = hmac.new(self._mac_key, nonce + ciphertext, hashlib.sha256).digest()[:16]
+            if not hmac.compare_digest(tag, expected):
+                raise ValueError("authentication failed")
+            stream = self._keystream(nonce, len(ciphertext))
+            return bytes(a ^ b for a, b in zip(ciphertext, stream)).decode("utf-8")
+        except Exception as exc:
+            raise SiteError(f"Cannot decrypt stored field: {exc}", 500) from None
+
+    def lookup(self, value: str) -> str:
+        return hmac.new(self._index_key, value.encode("utf-8"), hashlib.sha256).hexdigest()
+
+    @staticmethod
+    def load_or_create(path: Path) -> "FieldCipher":
+        if path.is_file():
+            key = path.read_bytes().strip()
+            if len(key) < 32:
+                raise SiteError(f"Encryption key file too short: {path}", 500)
+            return FieldCipher(key)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        key = os.urandom(32)
+        path.write_bytes(key)
+        try:
+            os.chmod(path, 0o600)
+        except OSError:
+            pass
+        return FieldCipher(key)
+
+
 @dataclass
 class SiteConfig:
     data_dir: Path
@@ -165,6 +253,8 @@ class SiteConfig:
     disposable_file: Optional[Path] = None
     # np. "/plugins" gdy serwis jest podpięty pod istniejącą stronę.
     base_path: str = ""
+    # Klucz szyfrowania danych wrażliwych (domyślnie $LUNA_SITE_DATA/secret.key).
+    key_file: Optional[Path] = None
 
     @classmethod
     def from_env(cls) -> "SiteConfig":
@@ -187,6 +277,9 @@ class SiteConfig:
             if os.environ.get("LUNA_SITE_DISPOSABLE_FILE")
             else None,
             base_path=f"/{raw_base}" if raw_base else "",
+            key_file=Path(os.environ["LUNA_SITE_KEY_FILE"])
+            if os.environ.get("LUNA_SITE_KEY_FILE")
+            else None,
         )
 
     def public_base(self) -> str:
@@ -211,6 +304,8 @@ class Registry:
         (config.storage_dir / "approved").mkdir(parents=True, exist_ok=True)
         self._lock = threading.Lock()
         self._disposable_extra: Optional[set[str]] = None
+        key_path = config.key_file or (config.data_dir / "secret.key")
+        self.cipher = FieldCipher.load_or_create(key_path)
         self.init_db()
 
     def connect(self) -> sqlite3.Connection:
@@ -234,6 +329,8 @@ class Registry:
                     verified INTEGER NOT NULL DEFAULT 0,
                     banned INTEGER NOT NULL DEFAULT 0,
                     ban_reason TEXT NOT NULL DEFAULT '',
+                    email_hash TEXT,
+                    terms_accepted_at TEXT,
                     verify_token_hash TEXT,
                     verify_expires TEXT,
                     created_at TEXT NOT NULL
@@ -288,6 +385,28 @@ class Registry:
                 conn.execute("ALTER TABLE users ADD COLUMN banned INTEGER NOT NULL DEFAULT 0")
             if "ban_reason" not in columns:
                 conn.execute("ALTER TABLE users ADD COLUMN ban_reason TEXT NOT NULL DEFAULT ''")
+            if "email_hash" not in columns:
+                conn.execute("ALTER TABLE users ADD COLUMN email_hash TEXT")
+            if "terms_accepted_at" not in columns:
+                conn.execute("ALTER TABLE users ADD COLUMN terms_accepted_at TEXT")
+            # Encrypt legacy plaintext emails and populate keyed lookup hashes.
+            for row in conn.execute("SELECT id, email, email_hash FROM users").fetchall():
+                plain = self.cipher.decrypt(row["email"])
+                stored = row["email"] if self.cipher.is_encrypted(row["email"]) else self.cipher.encrypt(plain)
+                digest = self.cipher.lookup(plain)
+                if stored != row["email"] or digest != row["email_hash"]:
+                    conn.execute(
+                        "UPDATE users SET email = ?, email_hash = ? WHERE id = ?",
+                        (stored, digest, row["id"]),
+                    )
+            conn.execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email_hash ON users(email_hash)"
+            )
+            # Older builds logged the plaintext e-mail in the register event.
+            conn.execute(
+                "UPDATE logs SET detail = 'registration' "
+                "WHERE action = 'register' AND detail LIKE '%@%'"
+            )
 
     # ── Settings / logs ────────────────────────────────────────────────────
 
@@ -378,11 +497,20 @@ class Registry:
         parts = domain.split(".")
         return any(".".join(parts[i:]) in blocked for i in range(1, len(parts) - 1))
 
-    def register(self, username: str, email: str, password: str, language: str = "pl") -> dict:
+    def register(
+        self,
+        username: str,
+        email: str,
+        password: str,
+        language: str = "pl",
+        accept_terms: bool = True,
+    ) -> dict:
         username = username.strip().lower()
         email = email.strip().lower()
         language = language if language in ("pl", "en", "de") else "pl"
         settings = self.get_settings()
+        if not accept_terms:
+            raise SiteError("Musisz zaakceptować regulamin i politykę prywatności.", 400)
         if not settings["registration_enabled"]:
             raise SiteError("Rejestracja jest obecnie wyłączona.", 403)
         if not USER_RE.match(username):
@@ -398,29 +526,34 @@ class Registry:
         token = secrets.token_urlsafe(32) if require_verification else None
         token_hash = sha256_hex(token.encode("utf-8")) if token else None
         expires = iso(now_utc() + timedelta(hours=24)) if require_verification else None
+        now = iso(now_utc())
+        encrypted_email = self.cipher.encrypt(email)
+        email_hash = self.cipher.lookup(email)
         with self.connect() as conn:
             try:
                 cur = conn.execute(
                     """INSERT INTO users
-                       (username, email, pw_salt, pw_hash, language, verified,
-                        verify_token_hash, verify_expires, created_at)
-                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                       (username, email, email_hash, pw_salt, pw_hash, language, verified,
+                        terms_accepted_at, verify_token_hash, verify_expires, created_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                     (
                         username,
-                        email,
+                        encrypted_email,
+                        email_hash,
                         salt.hex(),
                         password_hash(password, salt),
                         language,
                         0 if require_verification else 1,
+                        now,
                         token_hash,
                         expires,
-                        iso(now_utc()),
+                        now,
                     ),
                 )
             except sqlite3.IntegrityError:
                 raise SiteError("Użytkownik lub e-mail już istnieje.", 409) from None
             user_id = cur.lastrowid
-        self.log(username, "register", username, email)
+        self.log(username, "register", username, "registration")
         result = {
             "id": user_id,
             "username": username,
@@ -515,9 +648,11 @@ class Registry:
 
     def resend_verification(self, email: str) -> dict:
         email = email.strip().lower()
+        email_hash = self.cipher.lookup(email)
         with self.connect() as conn:
             row = conn.execute(
-                "SELECT id, username, verified, language FROM users WHERE email = ?", (email,)
+                "SELECT id, username, verified, language FROM users WHERE email_hash = ?",
+                (email_hash,),
             ).fetchone()
             if row is None:
                 raise SiteError("Konto nie istnieje.", 404)
@@ -539,10 +674,12 @@ class Registry:
 
     def login(self, identifier: str, password: str) -> dict:
         identifier = identifier.strip().lower()
+        identifier_hash = self.cipher.lookup(identifier)
         with self.connect() as conn:
             row = conn.execute(
-                "SELECT id, username, email, pw_salt, pw_hash, role, verified, banned, language FROM users WHERE username = ? OR email = ?",
-                (identifier, identifier),
+                "SELECT id, username, email, pw_salt, pw_hash, role, verified, banned, language "
+                "FROM users WHERE username = ? OR email_hash = ?",
+                (identifier, identifier_hash),
             ).fetchone()
             if row is None or not hmac.compare_digest(
                 row["pw_hash"], password_hash(password, bytes.fromhex(row["pw_salt"]))
@@ -565,7 +702,7 @@ class Registry:
                 "user": {
                     "id": row["id"],
                     "username": row["username"],
-                    "email": row["email"],
+                    "email": self.cipher.decrypt(row["email"]),
                     "role": row["role"],
                     "language": row["language"],
                 },
@@ -602,7 +739,7 @@ class Registry:
             return {
                 "id": row["id"],
                 "username": row["username"],
-                "email": row["email"],
+                "email": self.cipher.decrypt(row["email"]),
                 "role": row["role"],
                 "verified": bool(row["verified"]),
                 "language": row["language"],
@@ -619,25 +756,47 @@ class Registry:
         if len(password) < 12:
             raise SiteError("Hasło administratora musi mieć co najmniej 12 znaków.", 400)
         salt = secrets.token_bytes(16)
+        encrypted_email = self.cipher.encrypt(email)
+        email_hash = self.cipher.lookup(email)
         with self.connect() as conn:
             try:
                 cur = conn.execute(
                     """INSERT INTO users
-                       (username, email, pw_salt, pw_hash, role, verified, created_at)
-                       VALUES (?, ?, ?, ?, 'admin', 1, ?)""",
-                    (username, email, salt.hex(), password_hash(password, salt), iso(now_utc())),
+                       (username, email, email_hash, pw_salt, pw_hash, role, verified, created_at)
+                       VALUES (?, ?, ?, ?, ?, 'admin', 1, ?)""",
+                    (
+                        username,
+                        encrypted_email,
+                        email_hash,
+                        salt.hex(),
+                        password_hash(password, salt),
+                        iso(now_utc()),
+                    ),
                 )
             except sqlite3.IntegrityError:
                 conn.execute(
-                    """UPDATE users SET role = 'admin', pw_salt = ?, pw_hash = ?, verified = 1
-                       WHERE username = ? OR email = ?""",
-                    (salt.hex(), password_hash(password, salt), username, email),
+                    """UPDATE users SET role = 'admin', pw_salt = ?, pw_hash = ?, verified = 1,
+                              email = ?, email_hash = ?, banned = 0, ban_reason = ''
+                       WHERE username = ? OR email_hash = ?""",
+                    (
+                        salt.hex(),
+                        password_hash(password, salt),
+                        encrypted_email,
+                        email_hash,
+                        username,
+                        email_hash,
+                    ),
                 )
                 row = conn.execute(
-                    "SELECT id, username, email FROM users WHERE username = ? OR email = ?",
-                    (username, email),
+                    "SELECT id, username FROM users WHERE username = ? OR email_hash = ?",
+                    (username, email_hash),
                 ).fetchone()
-                return {"id": row["id"], "username": row["username"], "email": row["email"], "role": "admin"}
+                return {
+                    "id": row["id"],
+                    "username": row["username"],
+                    "email": email,
+                    "role": "admin",
+                }
             return {"id": cur.lastrowid, "username": username, "email": email, "role": "admin"}
 
     # ── Plugin archive ──────────────────────────────────────────────────────
@@ -689,6 +848,136 @@ class Registry:
                 "plugin.json: category must be one of: " + ", ".join(sorted(CATEGORIES)),
                 400,
             )
+
+        raw_images = manifest.get("images", manifest.get("screenshots", []))
+        if raw_images is None:
+            raw_images = []
+        if not isinstance(raw_images, list):
+            raise SiteError("plugin.json: images must be a list.", 400)
+        if len(raw_images) > 8:
+            raise SiteError("plugin.json: too many images (max 8).", 400)
+        images: list[str] = []
+        for image in raw_images:
+            if not isinstance(image, str) or not valid_relative_path(image):
+                raise SiteError("plugin.json: invalid image path.", 400)
+            if Path(image).suffix.lower() not in IMAGE_EXTENSIONS:
+                raise SiteError(f"plugin.json: unsupported image type {image!r}.", 400)
+            if image in images:
+                raise SiteError("plugin.json: duplicate image.", 400)
+            images.append(image)
+
+        raw_settings = manifest.get("settings", [])
+        if raw_settings is None:
+            raw_settings = []
+        if not isinstance(raw_settings, list):
+            raise SiteError("plugin.json: settings must be a list.", 400)
+        if len(raw_settings) > 32:
+            raise SiteError("plugin.json: too many settings (max 32).", 400)
+
+        def number_field(item: dict, name: str) -> Optional[float]:
+            value = item.get(name)
+            if value is None:
+                return None
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise SiteError(f"plugin.json: setting {name} must be a number.", 400)
+            number = float(value)
+            if not math.isfinite(number):
+                raise SiteError(f"plugin.json: setting {name} must be finite.", 400)
+            return number
+
+        settings: list[dict] = []
+        seen_keys: set[str] = set()
+        for item in raw_settings:
+            if not isinstance(item, dict):
+                raise SiteError("plugin.json: each setting must be an object.", 400)
+            key = item.get("key")
+            if not isinstance(key, str) or not SETTING_KEY_RE.match(key):
+                raise SiteError("plugin.json: invalid setting key.", 400)
+            if key in seen_keys:
+                raise SiteError(f"plugin.json: duplicate setting key {key!r}.", 400)
+            seen_keys.add(key)
+            kind = item.get("type", "text")
+            if kind not in SETTING_TYPES:
+                raise SiteError(
+                    f"plugin.json: setting {key!r}: unknown type {kind!r}.", 400
+                )
+            options: list[dict] = []
+            if kind == "select":
+                raw_options = item.get("options")
+                if not isinstance(raw_options, list) or not raw_options:
+                    raise SiteError(
+                        f"plugin.json: select setting {key!r} requires options.", 400
+                    )
+                if len(raw_options) > 64:
+                    raise SiteError("plugin.json: too many setting options.", 400)
+                for option in raw_options:
+                    if isinstance(option, str):
+                        opt_value = clean_text(option, 64)
+                        opt_label = opt_value
+                    elif isinstance(option, dict):
+                        opt_value = clean_text(option.get("value", ""), 64)
+                        opt_label = clean_text(option.get("label", ""), 128) or opt_value
+                    else:
+                        raise SiteError("plugin.json: invalid setting option.", 400)
+                    if not opt_value:
+                        raise SiteError("plugin.json: empty setting option.", 400)
+                    if any(existing["value"] == opt_value for existing in options):
+                        raise SiteError("plugin.json: duplicate setting option.", 400)
+                    options.append({"value": opt_value, "label": opt_label})
+            default = item.get("default")
+            if default is not None:
+                if kind == "bool":
+                    if not isinstance(default, bool):
+                        raise SiteError(
+                            f"plugin.json: setting {key!r} default must be a bool.", 400
+                        )
+                elif kind == "number":
+                    if isinstance(default, bool) or not isinstance(default, (int, float)):
+                        raise SiteError(
+                            f"plugin.json: setting {key!r} default must be a number.", 400
+                        )
+                    if not math.isfinite(float(default)):
+                        raise SiteError(
+                            f"plugin.json: setting {key!r} default must be finite.", 400
+                        )
+                else:
+                    if not isinstance(default, str):
+                        raise SiteError(
+                            f"plugin.json: setting {key!r} default must be a string.", 400
+                        )
+                    default = clean_text(default, 512)
+                    if kind == "select" and not any(
+                        opt["value"] == default for opt in options
+                    ):
+                        raise SiteError(
+                            f"plugin.json: setting {key!r} default is not an option.", 400
+                        )
+            minimum = number_field(item, "min")
+            maximum = number_field(item, "max")
+            step = number_field(item, "step")
+            if minimum is not None and maximum is not None and minimum > maximum:
+                raise SiteError(f"plugin.json: setting {key!r}: min > max.", 400)
+            label_key = item.get("label_key")
+            description_key = item.get("description_key")
+            settings.append(
+                {
+                    "key": key,
+                    "type": kind,
+                    "label": clean_text(item.get("label", ""), 128) or key,
+                    "label_key": clean_text(label_key, 128) if label_key else None,
+                    "description": clean_text(item.get("description", ""), 512) or None,
+                    "description_key": clean_text(description_key, 128)
+                    if description_key
+                    else None,
+                    "default": default,
+                    "options": options,
+                    "min": minimum,
+                    "max": maximum,
+                    "step": step,
+                    "unit": clean_text(item.get("unit", ""), 16) if item.get("unit") else None,
+                }
+            )
+
         result = {
             "id": plugin_id,
             "name": clean_text(name, 128),
@@ -710,6 +999,8 @@ class Registry:
             },
             "homepage": clean_text(manifest["homepage"], 512) if manifest.get("homepage") else None,
             "license": clean_text(manifest["license"], 64) if manifest.get("license") else None,
+            "images": images,
+            "settings": settings,
             "api": PLUGIN_API,
         }
         return result
@@ -927,6 +1218,8 @@ class Registry:
         out = []
         for row in rows:
             item = dict(row)
+            if item.get("uploader_email"):
+                item["uploader_email"] = self.cipher.decrypt(item["uploader_email"])
             item["manifest"] = json.loads(item.pop("manifest_json"))
             out.append(item)
         return out
@@ -958,13 +1251,14 @@ class Registry:
                 "approved_plugins": one("SELECT COUNT(*) FROM approved_plugins"),
                 "banned_users": one("SELECT COUNT(*) FROM users WHERE banned = 1"),
             }
-            users = [
-                dict(row)
-                for row in conn.execute(
-                    "SELECT id, username, email, role, verified, banned, ban_reason, "
-                    "language, created_at FROM users ORDER BY id DESC LIMIT 200"
-                ).fetchall()
-            ]
+            users = []
+            for row in conn.execute(
+                "SELECT id, username, email, role, verified, banned, ban_reason, "
+                "language, created_at FROM users ORDER BY id DESC LIMIT 200"
+            ).fetchall():
+                item = dict(row)
+                item["email"] = self.cipher.decrypt(item["email"])
+                users.append(item)
             rows = conn.execute(
                 "SELECT * FROM approved_plugins ORDER BY approved_at DESC"
             ).fetchall()
@@ -1105,11 +1399,80 @@ class Registry:
                 f"/api/v1/plugins/{quote(row['plugin_id'])}/"
                 f"{quote(row['version'])}.tar.gz"
             )
+            base = (
+                f"/api/v1/plugins/{quote(row['plugin_id'])}/"
+                f"{quote(row['version'])}/"
+            )
+            manifest["image_urls"] = [
+                self.config.url(base + quote(str(image)))
+                for image in (manifest.get("images") or [])
+            ]
             manifest["sha256"] = row["sha256"]
             manifest["size"] = row["size"]
             manifest["approved_at"] = row["approved_at"]
             plugins.append(manifest)
         return {"updated": iso(now_utc()), "plugins": plugins}
+
+    def plugin_image(
+        self, plugin_id: str, version: str, image_path: str
+    ) -> Optional[tuple[bytes, str]]:
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT archive_name, manifest_json FROM approved_plugins "
+                "WHERE plugin_id = ? AND version = ?",
+                (plugin_id, version),
+            ).fetchone()
+        if row is None:
+            return None
+        manifest = json.loads(row["manifest_json"])
+        if image_path not in (manifest.get("images") or []):
+            return None
+        path = self.config.storage_dir / "approved" / row["archive_name"]
+        if not path.is_file():
+            return None
+        try:
+            with tarfile.open(path, mode="r:gz") as tf:
+                members = tf.getmembers()
+
+                def clean_name(raw: str) -> str:
+                    name = raw.replace("\\", "/")
+                    while name.startswith("./"):
+                        name = name[2:]
+                    return name
+
+                manifest_name = next(
+                    (
+                        clean_name(member.name)
+                        for member in members
+                        if member.isfile()
+                        and clean_name(member.name).rsplit("/", 1)[-1] == "plugin.json"
+                    ),
+                    None,
+                )
+                if manifest_name is None:
+                    return None
+                prefix = (
+                    manifest_name.rsplit("/", 1)[0] + "/"
+                    if "/" in manifest_name
+                    else ""
+                )
+                target = prefix + image_path
+                for member in members:
+                    if not member.isfile() or clean_name(member.name) != target:
+                        continue
+                    extracted = tf.extractfile(member)
+                    if extracted is None:
+                        return None
+                    data = extracted.read(MAX_FILE_BYTES + 1)
+                    if len(data) > MAX_FILE_BYTES:
+                        return None
+                    mime = IMAGE_MIME.get(
+                        Path(image_path).suffix.lower(), "application/octet-stream"
+                    )
+                    return data, mime
+        except (tarfile.TarError, OSError, KeyError):
+            return None
+        return None
 
     def download_archive(self, plugin_id: str, version: str) -> Optional[bytes]:
         with self.connect() as conn:
@@ -1139,6 +1502,10 @@ LABELS = {
         "title": "Luna Plugins — zweryfikowane wtyczki Lua",
         "subtitle": "Widgety do pulpitu, kalendarza i panelu ustawień.",
         "register": "Rejestracja",
+        "terms_title": "Regulamin",
+        "privacy_title": "Polityka prywatności",
+        "accept_terms": "Akceptuję {terms} i {privacy}.",
+        "legal_updated": "Ostatnia aktualizacja: 27 grudnia 2026",
         "login": "Zaloguj",
         "admin": "Panel administratora",
         "upload": "Dodaj wtyczkę",
@@ -1201,6 +1568,7 @@ LABELS = {
         "cat_Development": "Programowanie",
         "cat_Other": "Inne",
         "author": "Autor",
+        "license": "Licencja",
         "feat_widgets_title": "Widgety wszędzie",
         "feat_widgets_text": "Desktop, panel, kalendarz, szybkie ustawienia i powiadomienia — jedno miejsce deklaracji w plugin.json.",
         "feat_sandbox_title": "Bezpieczny sandbox",
@@ -1305,6 +1673,10 @@ LABELS = {
         "title": "Luna Plugins — verified Lua plugins",
         "subtitle": "Widgets for the desktop, calendar and settings popup.",
         "register": "Register",
+        "terms_title": "Terms of Service",
+        "privacy_title": "Privacy Policy",
+        "accept_terms": "I accept the {terms} and the {privacy}.",
+        "legal_updated": "Last updated: 27 December 2026",
         "login": "Log in",
         "admin": "Admin panel",
         "upload": "Upload plugin",
@@ -1367,6 +1739,7 @@ LABELS = {
         "cat_Development": "Development",
         "cat_Other": "Other",
         "author": "Author",
+        "license": "License",
         "feat_widgets_title": "Widgets everywhere",
         "feat_widgets_text": "Desktop, panel, calendar, quick settings and notifications — declared once in plugin.json.",
         "feat_sandbox_title": "Safe sandbox",
@@ -1471,6 +1844,10 @@ LABELS = {
         "title": "Luna Plugins — verifizierte Lua-Plugins",
         "subtitle": "Widgets für Desktop, Kalender und Einstellungen.",
         "register": "Registrieren",
+        "terms_title": "Nutzungsbedingungen",
+        "privacy_title": "Datenschutzerklärung",
+        "accept_terms": "Ich akzeptiere die {terms} und die {privacy}.",
+        "legal_updated": "Zuletzt aktualisiert: 27. Dezember 2026",
         "login": "Anmelden",
         "admin": "Adminpanel",
         "upload": "Plugin hochladen",
@@ -1533,6 +1910,7 @@ LABELS = {
         "cat_Development": "Entwicklung",
         "cat_Other": "Sonstige",
         "author": "Autor",
+        "license": "Lizenz",
         "feat_widgets_title": "Widgets überall",
         "feat_widgets_text": "Desktop, Panel, Kalender, Schnelleinstellungen und Benachrichtigungen — einmal in plugin.json deklariert.",
         "feat_sandbox_title": "Sichere Sandbox",
@@ -1652,6 +2030,265 @@ def localized(manifest: dict, lang: str, key: str) -> str:
     if isinstance(value, str) and value.strip():
         return value
     return manifest.get(key, "")
+
+
+LEGAL: dict[str, dict[str, list[tuple[str, list[str]]]]] = {
+    "pl": {
+        "privacy": [
+            (
+                "Administrator",
+                [
+                    "Serwis Luna Plugins (luna.paganlinux.eu/plugins) działa w ramach projektu Luna. "
+                    "Kontakt w sprawach danych osobowych: admin@paganlinux.eu.",
+                ],
+            ),
+            (
+                "Jakie dane przetwarzamy",
+                [
+                    "Nazwa użytkownika, adres e-mail, hash hasła (PBKDF2-SHA256), język interfejsu, "
+                    "informacja o weryfikacji konta i dacie akceptacji regulaminu.",
+                    "Przesłane archiwa wtyczek, ich manifesty, sumy kontrolne i historia moderacji.",
+                    "Logi techniczne zdarzeń (logowanie, zgłoszenia, działania administratorów).",
+                ],
+            ),
+            (
+                "Szyfrowanie i bezpieczeństwo",
+                [
+                    "Adresy e-mail są szyfrowane w bazie danych (szyfrogram z uwierzytelnieniem), "
+                    "a do wyszukiwania służy wyłącznie kluczowany skrót HMAC. Hasła nigdy nie są "
+                    "przechowywane w postaci jawnej.",
+                    "Sesje używają ciasteczka HttpOnly i tokenu przechowywanego jako skrót SHA-256.",
+                ],
+            ),
+            (
+                "Ciasteczka",
+                [
+                    "Używamy wyłącznie ciasteczka sesji potrzebnego do zalogowania. "
+                    "Nie stosujemy trackerów ani reklam.",
+                ],
+            ),
+            (
+                "Twoje prawa",
+                [
+                    "Możesz zażądać wglądu, poprawienia lub usunięcia konta i danych, a także "
+                    "wycofać zgodę — napisz na admin@paganlinux.eu. Dane konta usuwamy po "
+                    "weryfikacji tożsamości.",
+                ],
+            ),
+        ],
+        "terms": [
+            (
+                "Konto autora",
+                [
+                    "Rejestracja jest bezpłatna i wymaga prawdziwego adresu e-mail oraz akceptacji "
+                    "regulaminu i polityki prywatności. Adresy tymczasowe są blokowane.",
+                    "Konto jest osobiste. Administrator może zablokować lub usunąć konto naruszające "
+                    "regulamin, w tym wtyczki zawierające złośliwy kod.",
+                ],
+            ),
+            (
+                "Publikacja wtyczek",
+                [
+                    "Każda wersja wtyczki przed publikacją przechodzi weryfikację administratora. "
+                    "Autor zachowuje prawa autorskie i musi wskazać licencję w manifeście plugin.json.",
+                    "Zabronione są wtyczki naruszające prawo, zbierające dane bez zgody użytkownika "
+                    "lub próbujące obejść sandbox Lua.",
+                ],
+            ),
+            (
+                "Odpowiedzialność",
+                [
+                    "Serwis udostępnia katalog i archiwa w stanie „jak jest”. Administrator nie "
+                    "gwarantuje działania wtyczek osób trzecich ani dostępności usługi.",
+                    "Regulamin może się zmieniać; istotne zmiany będą ogłaszane w serwisie.",
+                ],
+            ),
+        ],
+    },
+    "en": {
+        "privacy": [
+            (
+                "Data controller",
+                [
+                    "Luna Plugins (luna.paganlinux.eu/plugins) is part of the Luna project. "
+                    "Data protection contact: admin@paganlinux.eu.",
+                ],
+            ),
+            (
+                "What we process",
+                [
+                    "Username, e-mail address, password hash (PBKDF2-SHA256), interface language, "
+                    "e-mail verification flag and the date the terms were accepted.",
+                    "Uploaded plugin archives, manifests, checksums and moderation history.",
+                    "Technical event logs (logins, submissions, administrator actions).",
+                ],
+            ),
+            (
+                "Encryption and security",
+                [
+                    "E-mail addresses are encrypted at rest (authenticated ciphertext) and looked up "
+                    "only through a keyed HMAC digest. Passwords are never stored in plaintext.",
+                    "Sessions use an HttpOnly cookie and a SHA-256-hashed token.",
+                ],
+            ),
+            (
+                "Cookies",
+                [
+                    "We use only the session cookie required to stay logged in. No trackers or ads.",
+                ],
+            ),
+            (
+                "Your rights",
+                [
+                    "You may request access, correction or deletion of your account and data, or "
+                    "withdraw consent — write to admin@paganlinux.eu. Accounts are deleted after "
+                    "identity verification.",
+                ],
+            ),
+        ],
+        "terms": [
+            (
+                "Author account",
+                [
+                    "Registration is free and requires a real e-mail address plus acceptance of the "
+                    "terms and privacy policy. Disposable addresses are blocked.",
+                    "Accounts are personal. Administrators may ban or remove accounts that violate "
+                    "these terms, including plugins containing malicious code.",
+                ],
+            ),
+            (
+                "Publishing plugins",
+                [
+                    "Every plugin version is reviewed by an administrator before publishing. Authors "
+                    "keep copyright and must declare a license in plugin.json.",
+                    "Plugins that break the law, collect data without consent or attempt to escape the "
+                    "Lua sandbox are forbidden.",
+                ],
+            ),
+            (
+                "Liability",
+                [
+                    "The catalog and archives are provided “as is”. The administrator does not "
+                    "guarantee third-party plugin behaviour or service availability.",
+                    "These terms may change; material changes will be announced on the site.",
+                ],
+            ),
+        ],
+    },
+    "de": {
+        "privacy": [
+            (
+                "Verantwortliche Stelle",
+                [
+                    "Luna Plugins (luna.paganlinux.eu/plugins) ist Teil des Luna-Projekts. "
+                    "Kontakt für Datenschutz: admin@paganlinux.eu.",
+                ],
+            ),
+            (
+                "Welche Daten wir verarbeiten",
+                [
+                    "Benutzername, E-Mail-Adresse, Passwort-Hash (PBKDF2-SHA256), Sprache, "
+                    "Bestätigungsstatus und Datum der Zustimmung zu den Bedingungen.",
+                    "Hochgeladene Plugin-Archive, Manifeste, Prüfsummen und Moderationsverlauf.",
+                    "Technische Ereignisprotokolle (Anmeldungen, Einsendungen, Admin-Aktionen).",
+                ],
+            ),
+            (
+                "Verschlüsselung und Sicherheit",
+                [
+                    "E-Mail-Adressen werden verschlüsselt gespeichert und nur über einen "
+                    "HMAC-Schlüssel gesucht. Passwörter werden nie im Klartext gespeichert.",
+                    "Sitzungen nutzen ein HttpOnly-Cookie und einen SHA-256-gehashten Token.",
+                ],
+            ),
+            (
+                "Cookies",
+                [
+                    "Wir verwenden nur das für die Anmeldung nötige Sitzungs-Cookie. Keine Tracker.",
+                ],
+            ),
+            (
+                "Deine Rechte",
+                [
+                    "Du kannst Auskunft, Berichtigung oder Löschung deines Kontos verlangen — "
+                    "schreibe an admin@paganlinux.eu. Löschung nach Identitätsprüfung.",
+                ],
+            ),
+        ],
+        "terms": [
+            (
+                "Autorenkonto",
+                [
+                    "Die Registrierung ist kostenlos und erfordert eine echte E-Mail-Adresse sowie "
+                    "die Zustimmung zu den Bedingungen und der Datenschutzerklärung. "
+                    "Wegwerf-Adressen sind blockiert.",
+                    "Konten sind persönlich. Administratoren können Konten sperren oder löschen, "
+                    "die gegen diese Bedingungen verstoßen.",
+                ],
+            ),
+            (
+                "Veröffentlichung von Plugins",
+                [
+                    "Jede Plugin-Version wird vor der Veröffentlichung vom Administrator geprüft. "
+                    "Autoren behalten das Urheberrecht und müssen eine Lizenz in plugin.json angeben.",
+                    "Plugins, die gegen Gesetze verstoßen, Daten ohne Zustimmung sammeln oder die "
+                    "Lua-Sandbox umgehen, sind verboten.",
+                ],
+            ),
+            (
+                "Haftung",
+                [
+                    "Katalog und Archive werden „wie besehen“ bereitgestellt. Der Administrator "
+                    "haftet nicht für das Verhalten von Drittanbieter-Plugins.",
+                    "Diese Bedingungen können sich ändern; Änderungen werden auf der Site bekanntgegeben.",
+                ],
+            ),
+        ],
+    },
+}
+
+
+def legal_html(
+    lang: str,
+    kind: str,
+    config: SiteConfig,
+    viewer: Optional[dict] = None,
+) -> str:
+    t = LABELS[lang]
+    base = config.base_path
+    title = t["privacy_title"] if kind == "privacy" else t["terms_title"]
+    sections = LEGAL.get(lang, LEGAL["en"])[kind]
+    parts = []
+    for heading, paragraphs in sections:
+        inner = "".join(f"<p>{html.escape(p)}</p>" for p in paragraphs)
+        parts.append(
+            f'<section class="admin-section"><h2 style="font-size:18px;margin:0 0 8px">'
+            f'{html.escape(heading)}</h2><div class="card" style="padding:16px 18px">'
+            f'{inner}</div></section>'
+        )
+    other_kind = "terms" if kind == "privacy" else "privacy"
+    other_label = t["terms_title"] if other_kind == "terms" else t["privacy_title"]
+    body = f"""
+<section class="section" style="max-width:860px;margin-bottom:0">
+  <p class="eyebrow"><span class="eyebrow-dot" aria-hidden="true"></span>{html.escape(t["nav_registry"])}</p>
+  <h1 class="page-title">{html.escape(title)}</h1>
+  <p class="page-lead">{html.escape(t["legal_updated"])}</p>
+  <div class="legal-body">{''.join(parts)}</div>
+  <div class="actions">
+    <a class="btn" href="{base}/{other_kind}?lang={lang}">{_icon("book")}{html.escape(other_label)}</a>
+    <a class="btn" href="{base}/register?lang={lang}">{_icon("spark")}{html.escape(t["register"])}</a>
+  </div>
+</section>
+"""
+    return page(
+        f"{title} — Luna Plugins",
+        body,
+        lang,
+        config,
+        active="legal",
+        route=f"/{kind}",
+        viewer=viewer,
+    )
 
 
 def _icon(name: str, cls: str = "icon") -> str:
@@ -1793,6 +2430,11 @@ def page(
     .plugin-head h3 {{ margin: 0; font-size: 18px; line-height: 1.25; letter-spacing: -0.02em; }}
     .plugin-id {{ margin-top: 2px; color: var(--dim); font-family: var(--mono); font-size: 11px; }}
     .plugin-desc {{ margin: 0 0 12px; color: var(--dim); font-size: 13.5px; line-height: 1.56; }}
+    .plugin-cover {{ display: block; margin: 0 0 12px; border: 1px solid var(--border); border-radius: var(--radius-md); overflow: hidden; background: var(--view-bg); }}
+    .plugin-cover img {{ display: block; width: 100%; height: 140px; object-fit: cover; }}
+    .plugin-thumbs {{ display: flex; gap: 6px; margin: 0 0 12px; }}
+    .plugin-thumbs a {{ flex: 1 1 0; min-width: 0; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; background: var(--view-bg); }}
+    .plugin-thumbs img {{ display: block; width: 100%; height: 48px; object-fit: cover; }}
     .plugin-meta {{ display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: auto; padding-top: 12px; border-top: 1px solid var(--border); color: var(--dim); font-size: 11.5px; }}
     .plugin-meta .spacer {{ flex: 1; }}
     .plugin-meta .btn {{ min-height: 32px; padding: 5px 11px; font-size: 12px; }}
@@ -1953,6 +2595,8 @@ def page(
         <a href="https://git.paganlinux.eu/luna">{html.escape(t["footer_git"])}</a>
         <a href="https://github.com/LunaDesktop">{html.escape(t["footer_github"])}</a>
         <a href="/docs/">{html.escape(t["footer_docs"])}</a>
+        <a href="{base}/privacy?lang={lang}">{html.escape(t["privacy_title"])}</a>
+        <a href="{base}/terms?lang={lang}">{html.escape(t["terms_title"])}</a>
         <a href="https://luna.paganlinux.eu/">{html.escape(t["footer_main"])}</a>
       </div>
     </footer>
@@ -2031,13 +2675,35 @@ def landing_html(
         author_html = (
             f'<span>{html.escape(t["author"])}: {author}</span>' if author else ""
         )
+        license_value = manifest.get("license") or ""
+        license_html = (
+            f'<span>{html.escape(t["license"])}: {html.escape(str(license_value))}</span>'
+            if license_value
+            else ""
+        )
+        image_urls = manifest.get("image_urls") or []
+        cover_html = ""
+        if image_urls:
+            cover = html.escape(str(image_urls[0]), quote=True)
+            cover_html = (
+                f'<a class="plugin-cover" href="{cover}" target="_blank" rel="noopener">'
+                f'<img src="{cover}" alt="" loading="lazy"></a>'
+            )
+            extra = [
+                f'<a href="{html.escape(str(url), quote=True)}" target="_blank" rel="noopener">'
+                f'<img src="{html.escape(str(url), quote=True)}" alt="" loading="lazy"></a>'
+                for url in image_urls[1:5]
+            ]
+            if extra:
+                cover_html += f'<div class="plugin-thumbs">{"".join(extra)}</div>'
         cards.append(
             f'<article class="card plugin-card" data-category="{html.escape(category, quote=True)}">'
+            f'{cover_html}'
             f'<div class="plugin-head"><div><h3>{name}</h3>'
             f'<div class="plugin-id">{plugin_id} · v{version}</div></div>'
             f'<span class="tag">{category_label}</span></div>'
             f'<p class="plugin-desc">{desc}</p>'
-            f'<div class="plugin-meta">{author_html}<span class="spacer"></span>'
+            f'<div class="plugin-meta">{author_html}{license_html}<span class="spacer"></span>'
             f'<a class="btn btn-primary" href="{url}">{_icon("folder")}{html.escape(t["download"])}</a>'
             f"</div></article>"
         )
@@ -2237,6 +2903,13 @@ def auth_html(
         )
     extra = ""
     if register:
+        terms_link = f'<a href="{base}/terms?lang={lang}">{html.escape(t["terms_title"])}</a>'
+        privacy_link = f'<a href="{base}/privacy?lang={lang}">{html.escape(t["privacy_title"])}</a>'
+        accept_label = (
+            html.escape(t["accept_terms"])
+            .replace("{terms}", terms_link)
+            .replace("{privacy}", privacy_link)
+        )
         extra = (
             f'<div class="field"><label for="email">{html.escape(t["email"])}</label>'
             f'<input id="email" type="email" autocomplete="email" required></div>'
@@ -2244,6 +2917,10 @@ def auth_html(
             f'<select id="language"><option value="pl"{' selected' if lang == 'pl' else ''}>Polski</option>'
             f'<option value="en"{' selected' if lang == 'en' else ''}>English</option>'
             f'<option value="de"{' selected' if lang == 'de' else ''}>Deutsch</option></select></div>'
+            f'<div class="field"><label class="switch-row" for="accept_terms">'
+            f'<input id="accept_terms" type="checkbox" required>'
+            f'<span>{accept_label}</span>'
+            f'</label></div>'
         )
     else:
         extra = '<input id="language" type="hidden" value="pl">'
@@ -2294,6 +2971,7 @@ def auth_html(
     if (MSG.register) {
       body.email = document.getElementById('email').value;
       body.language = document.getElementById('language').value;
+      body.accept_terms = document.getElementById('accept_terms').checked;
     }
     try {
       const response = await fetch(MSG.action, {
@@ -3199,7 +3877,18 @@ class Handler(BaseHTTPRequestHandler):
         query = parse_qs(parsed.query)
         lang = pick_lang(query, self.headers.get("Accept-Language", ""))
         base = self.reg.config.base_path
-        page_routes = {"/", "/index.html", "/register", "/login", "/upload", "/admin", "/profile", "/verify"}
+        page_routes = {
+            "/",
+            "/index.html",
+            "/register",
+            "/login",
+            "/upload",
+            "/admin",
+            "/profile",
+            "/verify",
+            "/privacy",
+            "/terms",
+        }
         viewer = self.reg.session_user(self._token()) if path in page_routes else None
         settings = self.reg.get_settings() if path in ("/", "/index.html", "/register", "/login") else None
         if path in ("/", "/index.html"):
@@ -3212,6 +3901,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/login":
             self._send_html(auth_html(lang, False, self.reg.config, viewer, settings))
+            return
+        if path in ("/privacy", "/terms"):
+            self._send_html(legal_html(lang, path[1:], self.reg.config, viewer))
             return
         if path == "/upload":
             self._send_html(upload_html(lang, self.reg.config, viewer))
@@ -3293,8 +3985,8 @@ class Handler(BaseHTTPRequestHandler):
             rest = path[len("/api/v1/plugins/"):]
             parts = rest.split("/")
             if len(parts) == 2 and parts[1].endswith(".tar.gz"):
-                plugin_id = parts[0]
-                version = parts[1][: -len(".tar.gz")]
+                plugin_id = unquote(parts[0])
+                version = unquote(parts[1][: -len(".tar.gz")])
                 data = self.reg.download_archive(plugin_id, version)
                 if data is None:
                     raise SiteError("Nie znaleziono wtyczki.", 404)
@@ -3305,6 +3997,22 @@ class Handler(BaseHTTPRequestHandler):
                     f'attachment; filename="{plugin_id}-{version}.tar.gz"',
                 )
                 self.send_header("Content-Length", str(len(data)))
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.end_headers()
+                self.wfile.write(data)
+                return
+            if len(parts) >= 3:
+                plugin_id = unquote(parts[0])
+                version = unquote(parts[1])
+                image_path = "/".join(unquote(part) for part in parts[2:])
+                found = self.reg.plugin_image(plugin_id, version, image_path)
+                if found is None:
+                    raise SiteError("Nie znaleziono obrazu.", 404)
+                data, mime = found
+                self.send_response(200)
+                self.send_header("Content-Type", mime)
+                self.send_header("Content-Length", str(len(data)))
+                self.send_header("Cache-Control", "public, max-age=3600")
                 self.send_header("X-Content-Type-Options", "nosniff")
                 self.end_headers()
                 self.wfile.write(data)
@@ -3321,6 +4029,7 @@ class Handler(BaseHTTPRequestHandler):
                 str(data.get("email", "")),
                 str(data.get("password", "")),
                 str(data.get("language", "pl")),
+                accept_terms=bool(data.get("accept_terms", False)),
             )
             message = (
                 "Konto utworzone i aktywne."
