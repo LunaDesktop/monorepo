@@ -1,0 +1,235 @@
+"""End-to-end tests for the Luna plugin registry server (stdlib only).
+
+Run: cd plugins-site && python3 -m unittest test_site -v
+"""
+
+from __future__ import annotations
+
+import io
+import json
+import tarfile
+import tempfile
+import threading
+import unittest
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+import luna_plugins_site as site
+
+
+def plugin_archive(manifest: dict, files: dict[str, bytes] | None = None) -> bytes:
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w:gz") as tar:
+        data = json.dumps(manifest).encode("utf-8")
+        info = tarfile.TarInfo("plugin.json")
+        info.size = len(data)
+        tar.addfile(info, io.BytesIO(data))
+        for name, content in (files or {"main.lua": b"return {}\n"}).items():
+            info = tarfile.TarInfo(name)
+            info.size = len(content)
+            tar.addfile(info, io.BytesIO(content))
+    return buffer.getvalue()
+
+
+def base_manifest(**overrides) -> dict:
+    manifest = {
+        "id": "sample",
+        "name": "Sample",
+        "version": "1.0.0",
+        "entry": "main.lua",
+        "description": {"en": "Sample widget"},
+        "placements": ["desktop"],
+        "category": "Widgets",
+        "refresh_secs": 60,
+        "api": 1,
+    }
+    manifest.update(overrides)
+    return manifest
+
+
+class SiteTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.tmp = tempfile.TemporaryDirectory()
+        root = Path(cls.tmp.name)
+        config = site.SiteConfig(
+            data_dir=root,
+            db_path=root / "registry.sqlite3",
+            storage_dir=root / "storage",
+            public_url="http://127.0.0.1",
+            dev=True,
+        )
+        cls.registry = site.Registry(config)
+        cls.registry.create_admin("admin", "admin@paganlinux.eu", "admin-password-123")
+        cls.server = site.LunaServer(("127.0.0.1", 0), cls.registry)
+        cls.base = f"http://127.0.0.1:{cls.server.server_address[1]}"
+        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.thread.start()
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls.server.shutdown()
+        cls.server.server_close()
+        cls.tmp.cleanup()
+
+    def request(
+        self,
+        method: str,
+        path: str,
+        body: object = None,
+        headers: dict[str, str] | None = None,
+        raw_body: bytes | None = None,
+    ) -> tuple[int, bytes, dict[str, str]]:
+        req_headers = dict(headers or {})
+        data = raw_body
+        if body is not None:
+            data = json.dumps(body).encode("utf-8")
+            req_headers.setdefault("Content-Type", "application/json")
+        request = urllib.request.Request(
+            self.base + path, data=data, method=method, headers=req_headers
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=10) as response:
+                return response.status, response.read(), dict(response.headers)
+        except urllib.error.HTTPError as exc:
+            return exc.code, exc.read(), dict(exc.headers)
+
+    def json_request(self, method: str, path: str, body: object = None, **kwargs):
+        status, data, _ = self.request(method, path, body=body, **kwargs)
+        return status, json.loads(data.decode("utf-8"))
+
+    def register_and_login(self, username: str, email: str) -> str:
+        status, payload = self.json_request(
+            "POST",
+            "/api/register",
+            {"username": username, "email": email, "password": "secret-password-1", "language": "en"},
+        )
+        self.assertEqual(status, 201, payload)
+        verify_url = payload["verify_url"]
+        token = urllib.parse.parse_qs(urllib.parse.urlparse(verify_url).query)["token"][0]
+        status, _, _ = self.request("GET", f"/verify?token={urllib.parse.quote(token)}")
+        self.assertEqual(status, 200)
+        status, payload = self.json_request(
+            "POST", "/api/login", {"username": username, "password": "secret-password-1"}
+        )
+        self.assertEqual(status, 200, payload)
+        return payload["token"]
+
+    def test_disposable_email_is_rejected(self) -> None:
+        status, payload = self.json_request(
+            "POST",
+            "/api/register",
+            {
+                "username": "tempuser",
+                "email": "temp@mailinator.com",
+                "password": "secret-password-1",
+                "language": "en",
+            },
+        )
+        self.assertEqual(status, 400)
+        self.assertIn("error", payload)
+
+    def test_verification_required_before_upload(self) -> None:
+        status, payload = self.json_request(
+            "POST",
+            "/api/register",
+            {
+                "username": "unverified",
+                "email": "unverified@example.org",
+                "password": "secret-password-1",
+                "language": "en",
+            },
+        )
+        self.assertEqual(status, 201, payload)
+        status, payload = self.json_request(
+            "POST", "/api/login", {"username": "unverified", "password": "secret-password-1"}
+        )
+        # unverified accounts cannot log in at all
+        self.assertIn(status, (401, 403), payload)
+
+    def test_upload_approval_catalog_and_download(self) -> None:
+        token = self.register_and_login("dev1", "dev1@example.org")
+        archive = plugin_archive(base_manifest(id="sample", version="1.0.0"))
+        status, raw, _ = self.request(
+            "POST",
+            "/api/plugins",
+            raw_body=archive,
+            headers={
+                "Authorization": f"Bearer {token}",
+                "Content-Type": "application/gzip",
+                "X-Plugin-Filename": "sample-1.0.0.tar.gz",
+            },
+        )
+        self.assertEqual(status, 201, raw)
+        submission = json.loads(raw.decode("utf-8"))
+
+        _, admin_payload = self.json_request(
+            "POST",
+            "/api/login",
+            {"username": "admin", "password": "admin-password-123"},
+        )
+        admin_token = admin_payload["token"]
+        status, pending = self.json_request(
+            "GET",
+            "/api/admin/submissions?status=pending",
+            headers={"Authorization": f"Bearer {admin_token}"},
+        )
+        self.assertEqual(status, 200, pending)
+        self.assertTrue(any(s["id"] == submission["id"] for s in pending["submissions"]))
+
+        status, approved = self.json_request(
+            "POST",
+            f"/api/admin/submissions/{submission['id']}/approve",
+            {},
+            headers={"Authorization": f"Bearer {admin_token}"},
+        )
+        self.assertEqual(status, 200, approved)
+
+        status, raw, _ = self.request("GET", "/api/v1/plugins.json")
+        self.assertEqual(status, 200)
+        catalog = json.loads(raw.decode("utf-8"))
+        entry = next(p for p in catalog["plugins"] if p["id"] == "sample")
+        self.assertEqual(entry["version"], "1.0.0")
+        self.assertEqual(entry["category"], "Widgets")
+        self.assertEqual(entry["sha256"], site.sha256_hex(archive))
+        self.assertTrue(entry["download_url"].endswith("/api/v1/plugins/sample/1.0.0.tar.gz"))
+
+        status, downloaded, _ = self.request("GET", "/api/v1/plugins/sample/1.0.0.tar.gz")
+        self.assertEqual(status, 200)
+        self.assertEqual(downloaded, archive)
+
+    def test_invalid_category_and_path_traversal_are_rejected(self) -> None:
+        token = self.register_and_login("dev2", "dev2@example.org")
+        bad_category = plugin_archive(base_manifest(id="badcat", category="Bogus"))
+        status, raw, _ = self.request(
+            "POST",
+            "/api/plugins",
+            raw_body=bad_category,
+            headers={"Authorization": f"Bearer {token}", "Content-Type": "application/gzip"},
+        )
+        self.assertEqual(status, 400, raw)
+
+        traversal = plugin_archive(
+            base_manifest(id="traversal"),
+            {"main.lua": b"return {}\n", "../evil.lua": b"nope"},
+        )
+        status, raw, _ = self.request(
+            "POST",
+            "/api/plugins",
+            raw_body=traversal,
+            headers={"Authorization": f"Bearer {token}", "Content-Type": "application/gzip"},
+        )
+        self.assertEqual(status, 400, raw)
+
+    def test_html_pages_render_in_all_languages(self) -> None:
+        for path in ("/", "/register", "/login", "/upload", "/admin"):
+            for lang in ("pl", "en", "de"):
+                status, raw, _ = self.request("GET", f"{path}?lang={lang}")
+                self.assertEqual(status, 200, path)
+                self.assertIn(b"<html", raw.lower())
+
+
+if __name__ == "__main__":
+    unittest.main()

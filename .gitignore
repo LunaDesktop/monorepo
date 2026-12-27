@@ -1,5 +1,7 @@
 /target
 /target-user
+__pycache__/
+*.pyc
 **/target
 **/*.rs.bk
 *.pdb

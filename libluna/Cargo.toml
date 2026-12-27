@@ -8,6 +8,7 @@ members = [
     "crates/libluna-platform",
     "crates/libluna-services",
     "crates/libluna-widgets",
+    "crates/libluna-plugins",
     "crates/luna-text",
 ]
 
@@ -25,6 +26,7 @@ libluna-render = { path = "crates/libluna-render", version = "0.5.0" }
 libluna-platform = { path = "crates/libluna-platform", version = "0.5.0" }
 libluna-services = { path = "crates/libluna-services", version = "0.5.0" }
 libluna-widgets = { path = "crates/libluna-widgets", version = "0.5.0" }
+libluna-plugins = { path = "crates/libluna-plugins", version = "0.5.0" }
 libluna = { path = "crates/libluna", version = "0.5.0" }
 
 tiny-skia = "0.11"

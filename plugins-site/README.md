@@ -1,0 +1,125 @@
+# luna.paganlinux.eu — Plugin Registry
+
+Dependency-free Python 3 backend for verified Lua plugins. It handles account
+registration with e-mail verification, disposable-address blocking, plugin
+upload validation, admin approval and the public catalog consumed by
+`luna-plugin` / Luna Store.
+
+## Quick start
+
+```bash
+cd plugins-site
+python3 luna_plugins_site.py init-db
+python3 luna_plugins_site.py create-admin \
+  --username admin --email admin@paganlinux.eu --password 'very-strong-password'
+
+LUNA_SITE_DEV=1 python3 luna_plugins_site.py serve --host 127.0.0.1 --port 8080
+```
+
+Open `http://127.0.0.1:8080/` for the public catalog, `/register`, `/login`,
+`/upload` and `/admin` (pending submissions: approve/reject).
+
+Run the end-to-end tests (stdlib `unittest`, in-process server + temp SQLite):
+
+```bash
+cd plugins-site
+python3 -m unittest test_site -v
+```
+
+With `LUNA_SITE_DEV=1` the registration API returns `verify_url` (useful for
+local testing). Production must send real e-mail via SMTP.
+
+## Environment
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `LUNA_SITE_DATA` | `./data` | data directory |
+| `LUNA_SITE_DB` | `$DATA/registry.sqlite3` | SQLite database |
+| `LUNA_SITE_STORAGE` | `$DATA/storage` | pending/approved archives |
+| `LUNA_SITE_PUBLIC_URL` | `https://luna.paganlinux.eu` | canonical base URL in links |
+| `LUNA_SITE_SMTP_HOST` | empty | SMTP host; empty logs verification links |
+| `LUNA_SITE_SMTP_PORT` | `587` | SMTP port |
+| `LUNA_SITE_SMTP_USER` | empty | SMTP login |
+| `LUNA_SITE_SMTP_PASSWORD` | empty | SMTP password |
+| `LUNA_SITE_SMTP_STARTTLS` | `1` | use STARTTLS |
+| `LUNA_SITE_SMTP_FROM` | `Luna Plugins <plugins@luna.paganlinux.eu>` | sender |
+| `LUNA_SITE_DEV` | `0` | return verification links in API responses |
+| `LUNA_SITE_DISPOSABLE_FILE` | empty | extra disposable domains (one per line) |
+
+## Nginx (example)
+
+```nginx
+server {
+    listen 443 ssl http2;
+    server_name luna.paganlinux.eu;
+    client_max_body_size 10m;
+
+    location / {
+        proxy_pass http://127.0.0.1:8080;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+}
+```
+
+Do not expose the service without HTTPS — session tokens travel in
+`Authorization: Bearer` headers. Run it as an unprivileged user with
+`StateDirectory=luna-plugins` / writable `LUNA_SITE_DATA`.
+
+## Plugin upload contract
+
+`POST /api/plugins` with `Content-Type: application/gzip` and
+`Authorization: Bearer <session-token>`:
+
+- body: `.tar.gz` with `plugin.json` and the Lua entry file (e.g. `main.lua`),
+- max archive 8 MiB, max unpacked 16 MiB, max 256 files, max 2 MiB per file,
+- no absolute paths, `..`, symlinks, hard links, devices or FIFOs,
+- `plugin.json`: `id` (`[a-z0-9][a-z0-9._-]*`), `name`, `version`, `entry`,
+  non-empty `placements`, `category` in `Widgets/System/Media/Productivity/Development/Other`,
+  `permissions` subset of `network`, `api = 1`.
+
+Submissions start as `pending`. An administrator approves or rejects them:
+
+```bash
+curl -X POST -H "Authorization: Bearer $ADMIN_TOKEN" \
+     -H "Content-Type: application/json" -d '{}' \
+     https://luna.paganlinux.eu/api/admin/submissions/1/approve
+```
+
+Approved plugins appear in `GET /api/v1/plugins.json` and are downloadable from
+`/api/v1/plugins/<id>/<version>.tar.gz`. Each catalog entry includes `sha256`.
+
+## Registration / verification
+
+1. `POST /api/register` → account is created unverified and a 24 h link is
+   e-mailed (`GET /verify?token=...` sets `verified = 1`).
+2. `POST /api/resend` sends a new link.
+3. `POST /api/login` returns a Bearer token/cookie usable for uploads and
+   (for `role = admin`) moderation endpoints.
+4. Temporary e-mail domains: built-in list + optional
+   `LUNA_SITE_DISPOSABLE_FILE` (one domain per line; subdomains are blocked too).
+   Addresses with `+` aliases on disposable domains are rejected because the
+   domain is checked.
+
+## API summary
+
+| Method | Path | Auth | Description |
+|---|---|---|---|
+| GET | `/api/v1/plugins.json` | — | public approved catalog (`luna-plugin` / Store) |
+| GET | `/api/v1/categories.json` | — | categories |
+| GET | `/api/v1/plugins/<id>/<version>.tar.gz` | — | download archive |
+| POST | `/api/register` | — | `{username,email,password,language}` |
+| GET | `/verify?token=...` | — | confirm e-mail |
+| POST | `/api/resend` | — | `{email}` |
+| POST | `/api/login` | — | `{username|email,password}` |
+| POST | `/api/logout` | Bearer | invalidate session |
+| GET | `/api/me` | Bearer | current user |
+| POST | `/api/plugins` | Bearer + verified | upload `.tar.gz` |
+| GET | `/api/admin/submissions?status=pending` | admin | moderation queue |
+| POST | `/api/admin/submissions/<id>/approve` | admin | publish |
+| POST | `/api/admin/submissions/<id>/reject` | admin | reject |
+
+All JSON responses are UTF-8. The catalog is in the same shape expected by
+`libluna-plugins` (`Manifest` fields + `download_url`, `sha256`, `size`,
+`approved_at`).

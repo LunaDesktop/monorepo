@@ -76,7 +76,7 @@ luna/                        # meta-repository (dev + integration)
     tools/libluna-new.sh     # scaffolder: generates a ready-to-use app project
   luna-i18n/                 # Luna policy + LunaI18n and compatibility shim (locale.conf, catalogs, tr/set_locale)
   luna-region/               # Luna region and calendar (DateFormat, month/day names)
-  luna/                      # SHELL — [workspace]: panel, launcher, OSD, notifications, keyring/polkit
+  luna/                      # SHELL — [workspace]: panel, launcher, OSD, notifications, keyring/polkit, luna-plugin CLI
   selene/                    # COMPOSITOR — [workspace]: Wayland on Smithay 0.7 (DRM/KMS+GBM+EGL, winit)
   luna-greeter/              # LOGIN — [workspace]: login screen (greetd frontend)
   apps/                      # APPLICATIONS — each a separate [workspace]
@@ -92,6 +92,8 @@ luna/                        # meta-repository (dev + integration)
     luna-installer/          # system installation wizard from a live image
     luna-iso/                # custom distribution / live ISO builder with installer
     luna-terminal/           # terminal: PTY + VT100/xterm, monospace font, ANSI colors
+  plugins/                   # sample Lua plugins (weather widget)
+  plugins-site/              # verified plugin registry (luna.paganlinux.eu, Python stdlib)
   de/                        # session integration (shared across packages)
     README.md                # description of the environment, Selene and naming
     greetd/                  # sample greetd configuration for Luna
@@ -114,6 +116,8 @@ Settings center: [`docs/settings.md`](docs/settings.md).
 Software store: [`docs/store.md`](docs/store.md).
 Welcome and installation: [`docs/welcome.md`](docs/welcome.md), [`docs/installer.md`](docs/installer.md).
 Editor plugins and documentation for creators: [`docs/plugins.md`](docs/plugins.md).
+Lua widget plugins (desktop/popup widgets), CLI and verified registry:
+[`docs/plugins-lua.md`](docs/plugins-lua.md) (EN: [`docs/plugins-lua.en.md`](docs/plugins-lua.en.md)).
 Icon set: [`docs/icons.md`](docs/icons.md).
 Login manager: [`docs/greeter.md`](docs/greeter.md).
 Separate repositories and updating individual packages: [`docs/repositories.md`](docs/repositories.md).
