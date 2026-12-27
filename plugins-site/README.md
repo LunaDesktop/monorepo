@@ -19,6 +19,11 @@ LUNA_SITE_DEV=1 python3 luna_plugins_site.py serve --host 127.0.0.1 --port 8080
 Open `http://127.0.0.1:8080/` for the public catalog, `/register`, `/login`,
 `/upload` and `/admin` (pending submissions: approve/reject).
 
+The pages reuse the libLuna site shell and design tokens from
+`/assets/styles.css`, `/assets/app.js`, `/assets/icons.svg` and
+`/assets/luna.svg` (served by the main `luna.paganlinux.eu` site), so the
+registry matches the project's theme, accent colour and light/dark switch.
+
 Run the end-to-end tests (stdlib `unittest`, in-process server + temp SQLite):
 
 ```bash
