@@ -1474,6 +1474,15 @@ class Registry:
             return None
         return None
 
+    def published_version(self, plugin_id: str) -> Optional[str]:
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT version FROM approved_plugins WHERE plugin_id = ? "
+                "ORDER BY approved_at DESC LIMIT 1",
+                (plugin_id,),
+            ).fetchone()
+        return row["version"] if row else None
+
     def download_archive(self, plugin_id: str, version: str) -> Optional[bytes]:
         with self.connect() as conn:
             row = conn.execute(
@@ -1602,6 +1611,8 @@ LABELS = {
         "upload_need_login": "Najpierw zaloguj się jako autor wtyczki.",
         "upload_success": "Wysłano {id} w wersji {version}. Status: oczekuje na akceptację.",
         "upload_error": "Nie udało się wysłać wtyczki.",
+        "update_plugin": "Aktualizuj wtyczkę",
+        "upload_update_hint": "Aktualizujesz wtyczkę {id} (wersja w rejestrze: {version}). Podnieś version w plugin.json i wgraj nowe archiwum — nowa wersja trafi do akceptacji.",
         "upload_requirements_title": "Wymagania archiwum",
         "upload_req_1": "plugin.json z polami id, name, version, entry, placements, category i api = 1",
         "upload_req_2": "kategoria: Widgets, System, Media, Productivity, Development lub Other",
@@ -1773,6 +1784,8 @@ LABELS = {
         "upload_need_login": "Log in as a plugin author first.",
         "upload_success": "Uploaded {id} version {version}. Status: pending approval.",
         "upload_error": "Could not upload the plugin.",
+        "update_plugin": "Update plugin",
+        "upload_update_hint": "You are updating plugin {id} (registry version: {version}). Bump `version` in plugin.json and upload a new archive — the new version goes to review.",
         "upload_requirements_title": "Archive requirements",
         "upload_req_1": "plugin.json with id, name, version, entry, placements, category and api = 1",
         "upload_req_2": "category: Widgets, System, Media, Productivity, Development or Other",
@@ -1944,6 +1957,8 @@ LABELS = {
         "upload_need_login": "Melde dich zuerst als Plugin-Autor an.",
         "upload_success": "{id} Version {version} gesendet. Status: wartet auf Freigabe.",
         "upload_error": "Das Plugin konnte nicht hochgeladen werden.",
+        "update_plugin": "Plugin aktualisieren",
+        "upload_update_hint": "Du aktualisierst das Plugin {id} (Version im Register: {version}). Erhöhe `version` in plugin.json und lade ein neues Archiv hoch — die neue Version wird geprüft.",
         "upload_requirements_title": "Anforderungen an das Archiv",
         "upload_req_1": "plugin.json mit id, name, version, entry, placements, category und api = 1",
         "upload_req_2": "Kategorie: Widgets, System, Media, Productivity, Development oder Other",
@@ -3017,16 +3032,31 @@ def auth_html(
     )
 
 
-def upload_html(lang: str, config: SiteConfig, viewer: Optional[dict] = None) -> str:
+def upload_html(
+    lang: str,
+    config: SiteConfig,
+    viewer: Optional[dict] = None,
+    update_hint: Optional[tuple[str, str]] = None,
+) -> str:
     t = LABELS[lang]
     base = config.base_path
     upload_url = f"{base}/api/plugins"
     login_url = f"{base}/login?lang={lang}"
+    hint_html = ""
+    if update_hint:
+        hint_id, hint_version = update_hint
+        hint_text = t["upload_update_hint"].replace("{id}", hint_id).replace(
+            "{version}", hint_version
+        )
+        hint_html = (
+            f'<div class="notice ok" style="margin:0 0 14px">{html.escape(hint_text)}</div>'
+        )
     body = f"""
 <section class="section" style="max-width:860px;margin-bottom:0">
   <p class="eyebrow"><span class="eyebrow-dot" aria-hidden="true"></span>{html.escape(t["nav_upload"])}</p>
   <h1 class="page-title">{html.escape(t["upload"])}</h1>
   <p class="page-lead">{html.escape(t["upload_lead"])}</p>
+  {hint_html}
   <div class="card form-card is-wide">
     <div class="field">
       <label for="file">{html.escape(t["upload_file"])}</label>
@@ -3699,6 +3729,15 @@ def profile_html(
         created_at = html.escape(str(item.get("created_at") or ""))
         note = html.escape(str(item.get("note") or ""))
         note_html = f'<div class="muted">{note}</div>' if note else ""
+        raw_plugin_id = str(manifest.get("id") or item.get("plugin_id") or "")
+        update_href = f"{base}/upload?plugin={quote(raw_plugin_id)}&lang={lang}"
+        update_html = ""
+        if raw_plugin_id and str(item.get("status") or "") in ("approved", "rejected"):
+            update_html = (
+                f'<div class="submission-actions">'
+                f'<a class="btn" href="{html.escape(update_href, quote=True)}">'
+                f'{_icon("refresh")}{html.escape(t["update_plugin"])}</a></div>'
+            )
         cards.append(
             f'<article class="card submission-card">'
             f'<div class="plugin-head"><div><h3>{name}</h3>'
@@ -3706,7 +3745,7 @@ def profile_html(
             f'<span class="tag">{status}</span></div>'
             f'<div class="plugin-meta" style="margin-top:0;padding-top:8px;border-top:0">'
             f'<span>{category}</span><span class="spacer"></span><span>{created_at}</span></div>'
-            f'{note_html}</article>'
+            f'{note_html}{update_html}</article>'
         )
     if cards:
         subs_html = f'<div class="plugin-grid">{"".join(cards)}</div>'
@@ -3906,7 +3945,11 @@ class Handler(BaseHTTPRequestHandler):
             self._send_html(legal_html(lang, path[1:], self.reg.config, viewer))
             return
         if path == "/upload":
-            self._send_html(upload_html(lang, self.reg.config, viewer))
+            hint: Optional[tuple[str, str]] = None
+            hint_id = (query.get("plugin") or [""])[0].strip()
+            if hint_id and ID_RE.match(hint_id):
+                hint = (hint_id, self.reg.published_version(hint_id) or "?")
+            self._send_html(upload_html(lang, self.reg.config, viewer, hint))
             return
         if path == "/admin":
             self._send_html(admin_html(lang, self.reg.config, viewer))

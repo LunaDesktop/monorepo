@@ -186,6 +186,11 @@ Ze Sklepu: dedykowana strona **Plugins** z chipami kategorii (`Wszystkie`,
 Wtyczki instalują się przez `luna-plugin install <id>`, a Sklep aktualizuje je
 i usuwa przez `luna-plugin updates` / `luna-plugin remove <id>`.
 
+Aktualizacja wtyczki: w profilu autora przy opublikowanej wtyczce kliknij
+**Aktualizuj wtyczkę**, podnieś `version` w `plugin.json` i wgraj archiwum. W
+Sklepie zainstalowane wtyczki pokazują przycisk aktualizacji (`luna-plugin
+update <id>`).
+
 Rejestr `luna.paganlinux.eu` przyjmuje archiwa `.tar.gz` oraz `.zip`; archiwum
 ZIP jest normalizowane po stronie serwera do kanonicznego `.tar.gz`, więc
 `luna-plugin` i Sklep zawsze pobierają ten sam format.
@@ -196,6 +201,7 @@ CLI:
 luna-plugin catalog [--category Widgets] [--locale pl]
 luna-plugin list
 luna-plugin updates
+luna-plugin update [weather]
 luna-plugin install weather
 luna-plugin remove weather
 ```

@@ -114,6 +114,7 @@ Widget fields: `title`, `subtitle`, `body`, `icon`, `accent` (`#rrggbb`),
 luna-plugin validate plugins/weather
 luna-plugin run weather --placement desktop
 luna-plugin catalog --category Widgets
+luna-plugin update [weather]
 luna-plugin install weather
 luna-plugin remove weather
 ```
@@ -122,6 +123,10 @@ Installed plugins live in `~/.local/share/luna/plugins/<id>/`. The Store has a
 dedicated **Plugins** page with category chips (`All`, `Widgets`, `System`,
 `Media`, `Productivity`, `Development`, `Other`) and installs/updates/removes
 plugins through `luna-plugin`.
+
+To update a published plugin, click **Update plugin** next to it in the author
+profile, bump `version` in `plugin.json` and upload the new archive. Installed
+plugins show an update action in the Store (`luna-plugin update <id>`).
 
 The `luna.paganlinux.eu` registry accepts both `.tar.gz` and `.zip` uploads;
 ZIP archives are normalized server-side to canonical `.tar.gz`, so

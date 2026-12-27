@@ -475,6 +475,20 @@ class SiteTests(unittest.TestCase):
         self.assertIn("Alice", html)
         self.assertIn("GPL-3.0-or-later", html)
 
+        # The author can start a plugin update from their profile.
+        status, raw, _ = self.request(
+            "GET", "/profile?lang=en", headers={"Authorization": f"Bearer {token}"}
+        )
+        self.assertEqual(status, 200)
+        profile = raw.decode("utf-8")
+        self.assertIn("/upload?plugin=imgplug", profile)
+        self.assertIn("Update plugin", profile)
+        status, raw, _ = self.request("GET", "/upload?plugin=imgplug&lang=en")
+        self.assertEqual(status, 200)
+        upload = raw.decode("utf-8")
+        self.assertIn("You are updating plugin imgplug", upload)
+        self.assertIn("1.2.3", upload)
+
         bad = plugin_archive(base_manifest(id="badimage", images=["../evil.png"]))
         status, raw, _ = self.request(
             "POST",
