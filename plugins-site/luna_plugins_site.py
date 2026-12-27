@@ -45,7 +45,9 @@ import json
 import os
 import re
 import secrets
+import shutil
 import sqlite3
+import subprocess
 import sys
 import tarfile
 import threading
@@ -159,11 +161,14 @@ class SiteConfig:
     smtp_from: str = "Luna Plugins <plugins@luna.paganlinux.eu>"
     dev: bool = False
     disposable_file: Optional[Path] = None
+    # np. "/plugins" gdy serwis jest podpięty pod istniejącą stronę.
+    base_path: str = ""
 
     @classmethod
     def from_env(cls) -> "SiteConfig":
         here = Path(__file__).resolve().parent
         data_dir = Path(os.environ.get("LUNA_SITE_DATA", here / "data"))
+        raw_base = os.environ.get("LUNA_SITE_BASE_PATH", "").strip().strip("/")
         return cls(
             data_dir=data_dir,
             db_path=Path(os.environ.get("LUNA_SITE_DB", data_dir / "registry.sqlite3")),
@@ -179,7 +184,14 @@ class SiteConfig:
             disposable_file=Path(os.environ["LUNA_SITE_DISPOSABLE_FILE"])
             if os.environ.get("LUNA_SITE_DISPOSABLE_FILE")
             else None,
+            base_path=f"/{raw_base}" if raw_base else "",
         )
+
+    def public_base(self) -> str:
+        return self.public_url.rstrip("/") + self.base_path
+
+    def url(self, path: str) -> str:
+        return f"{self.public_base()}/{path.lstrip('/')}"
 
 
 class SiteError(Exception):
@@ -315,7 +327,7 @@ class Registry:
             except sqlite3.IntegrityError:
                 raise SiteError("Użytkownik lub e-mail już istnieje.", 409) from None
             user_id = cur.lastrowid
-        verify_url = f"{self.config.public_url}/verify?token={quote(token)}"
+        verify_url = self.config.url(f"/verify?token={quote(token)}")
         self.send_verification(email, username, verify_url, language)
         result = {"id": user_id, "username": username, "email": email, "verified": False}
         if self.config.dev:
@@ -333,27 +345,54 @@ class Registry:
             f"Potwierdź konto w rejestrze wtyczek Luny:\n{url}\n\n"
             f"Link wygasa po 24 godzinach. Jeśli to nie Ty, zignoruj tę wiadomość.\n"
         )
-        if not self.config.smtp_host:
-            # Development / no-SMTP deployments: the link is logged; with
-            # LUNA_SITE_DEV=1 it is also returned to the client.
-            print(f"[luna-plugins] verify {email}: {url}", file=sys.stderr, flush=True)
-            return
         message = EmailMessage()
         message["From"] = self.config.smtp_from
         message["To"] = email
         message["Subject"] = subject
         message.set_content(body)
-        try:
-            import smtplib
+        sent = False
+        if self.config.smtp_host:
+            try:
+                import smtplib
 
-            with smtplib.SMTP(self.config.smtp_host, self.config.smtp_port, timeout=15) as smtp:
-                if self.config.smtp_starttls:
-                    smtp.starttls()
-                if self.config.smtp_user:
-                    smtp.login(self.config.smtp_user, self.config.smtp_password)
-                smtp.send_message(message)
-        except Exception as exc:  # keep registration successful; admin can resend
-            print(f"[luna-plugins] SMTP error for {email}: {exc}", file=sys.stderr, flush=True)
+                with smtplib.SMTP(self.config.smtp_host, self.config.smtp_port, timeout=15) as smtp:
+                    if self.config.smtp_starttls:
+                        smtp.starttls()
+                    if self.config.smtp_user:
+                        smtp.login(self.config.smtp_user, self.config.smtp_password)
+                    smtp.send_message(message)
+                sent = True
+            except Exception as exc:  # keep registration successful; admin can resend
+                print(f"[luna-plugins] SMTP error for {email}: {exc}", file=sys.stderr, flush=True)
+        if not sent and not self.config.dev:
+            # Fallback to the local MTA (postfix/exim), like pagan-web-v2.
+            sendmail = shutil.which("sendmail") or (
+                "/usr/sbin/sendmail" if os.path.exists("/usr/sbin/sendmail") else ""
+            )
+            if sendmail:
+                try:
+                    proc = subprocess.run(
+                        [sendmail, "-t", "-i"],
+                        input=message.as_bytes(),
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE,
+                        timeout=20,
+                    )
+                    if proc.returncode == 0:
+                        sent = True
+                    else:
+                        print(
+                            f"[luna-plugins] sendmail error for {email}: "
+                            f"{proc.stderr.decode('utf-8', 'replace').strip()[:200]}",
+                            file=sys.stderr,
+                            flush=True,
+                        )
+                except Exception as exc:
+                    print(f"[luna-plugins] sendmail error for {email}: {exc}", file=sys.stderr, flush=True)
+        if not sent:
+            # Development / no-MTA deployments: the link is logged; with
+            # LUNA_SITE_DEV=1 it is also returned to the client.
+            print(f"[luna-plugins] verify {email}: {url}", file=sys.stderr, flush=True)
 
     def verify_account(self, token: str) -> dict:
         token_hash = sha256_hex(token.encode("utf-8"))
@@ -389,7 +428,7 @@ class Registry:
                 "UPDATE users SET verify_token_hash = ?, verify_expires = ? WHERE id = ?",
                 (token_hash, expires, row["id"]),
             )
-        verify_url = f"{self.config.public_url}/verify?token={quote(token)}"
+        verify_url = self.config.url(f"/verify?token={quote(token)}")
         self.send_verification(email, row["username"], verify_url, row["language"])
         result = {"ok": True}
         if self.config.dev:
@@ -725,8 +764,8 @@ class Registry:
         plugins = []
         for row in sorted(latest.values(), key=lambda r: json.loads(r["manifest_json"])["name"].lower()):
             manifest = json.loads(row["manifest_json"])
-            manifest["download_url"] = (
-                f"{self.config.public_url}/api/v1/plugins/{quote(row['plugin_id'])}/"
+            manifest["download_url"] = self.config.url(
+                f"/api/v1/plugins/{quote(row['plugin_id'])}/"
                 f"{quote(row['version'])}.tar.gz"
             )
             manifest["sha256"] = row["sha256"]
@@ -854,9 +893,9 @@ nav a{{margin-right:14px}} code{{color:#9cc7ff}}
 </style></head><body><main>{body}</main></body></html>"""
 
 
-def landing_html(catalog: dict, lang: str) -> str:
-    old = LABELS["pl"]
+def landing_html(catalog: dict, lang: str, config: SiteConfig) -> str:
     t = LABELS[lang]
+    base = config.base_path
     plugins = catalog["plugins"]
     items = []
     for manifest in plugins:
@@ -873,13 +912,13 @@ def landing_html(catalog: dict, lang: str) -> str:
     if not items:
         items.append(f'<div class="card">Brak zaakceptowanych wtyczek. {html.escape(t["pending"])}: 0.</div>')
     body = f"""
-<nav><a href="/?lang={lang}">{html.escape(t["home"])}</a>
-<a href="/register?lang={lang}">{html.escape(t["register"])}</a>
-<a href="/login?lang={lang}">{html.escape(t["login"])}</a>
-<a href="/admin?lang={lang}">{html.escape(t["admin"])}</a></nav>
+<nav><a href="{base}/?lang={lang}">{html.escape(t["home"])}</a>
+<a href="{base}/register?lang={lang}">{html.escape(t["register"])}</a>
+<a href="{base}/login?lang={lang}">{html.escape(t["login"])}</a>
+<a href="{base}/admin?lang={lang}">{html.escape(t["admin"])}</a></nav>
 <h1>{html.escape(t["title"])}</h1>
 <p class="muted">{html.escape(t["subtitle"])}</p>
-<p><code>curl {html.escape('https://luna.paganlinux.eu/api/v1/plugins.json')}</code></p>
+<p><code>curl {html.escape(config.url('/api/v1/plugins.json'))}</code></p>
 {''.join(items)}
 """
     return page(t["title"], body, lang)
@@ -887,8 +926,9 @@ def landing_html(catalog: dict, lang: str) -> str:
 
 def auth_html(lang: str, register: bool, config: SiteConfig) -> str:
     t = LABELS[lang]
+    base = config.base_path
     title = t["register"] if register else t["login"]
-    action = "/api/register" if register else "/api/login"
+    action = f"{base}/api/register" if register else f"{base}/api/login"
     extra = ""
     if register:
         extra = (
@@ -902,8 +942,8 @@ def auth_html(lang: str, register: bool, config: SiteConfig) -> str:
     else:
         lang_select = ""
     body = f"""
-<nav><a href="/?lang={lang}">{html.escape(t["home"])}</a><a href="/login?lang={lang}">{html.escape(t["login"])}</a>
-<a href="/register?lang={lang}">{html.escape(t["register"])}</a></nav>
+<nav><a href="{base}/?lang={lang}">{html.escape(t["home"])}</a><a href="{base}/login?lang={lang}">{html.escape(t["login"])}</a>
+<a href="{base}/register?lang={lang}">{html.escape(t["register"])}</a></nav>
 <h1>{html.escape(title)}</h1>
 <form id="form" class="card">
 <label>{html.escape(t["username"])}<br><input id="username" required></label><br><br>
@@ -924,16 +964,16 @@ document.getElementById('form').addEventListener('submit', async (e) => {{
   const data = await r.json();
   if (data.token) {{ localStorage.setItem('luna_plugin_token', data.token); }}
   document.getElementById('out').textContent = JSON.stringify(data, null, 2);
-  if (r.ok && {str(not register).lower()}) location.href = '/upload?lang={lang}';
+  if (r.ok && {str(not register).lower()}) location.href = '{base}/upload?lang={lang}';
 }});
 </script>"""
     return page(title, body, lang)
 
 
-def upload_html(lang: str) -> str:
+def upload_html(lang: str, base: str) -> str:
     t = LABELS[lang]
     body = f"""
-<nav><a href="/?lang={lang}">{html.escape(t["home"])}</a><a href="/admin?lang={lang}">{html.escape(t["admin"])}</a></nav>
+<nav><a href="{base}/?lang={lang}">{html.escape(t["home"])}</a><a href="{base}/admin?lang={lang}">{html.escape(t["admin"])}</a></nav>
 <h1>{html.escape(t["upload"])}</h1>
 <div class="card">
 <p class="muted">Archiwum <code>.tar.gz</code> z <code>plugin.json</code> i plikiem Lua (np. <code>main.lua</code>).</p>
@@ -945,23 +985,23 @@ send.onclick = async () => {{
   const file = document.getElementById('file').files[0];
   if (!file) return;
   const token = localStorage.getItem('luna_plugin_token') || '';
-  const r = await fetch('/api/plugins', {{method:'POST', headers:{{'Authorization':'Bearer '+token,'Content-Type':'application/gzip','X-Plugin-Filename':file.name}}, body:file}});
+  const r = await fetch('{base}/api/plugins', {{method:'POST', headers:{{'Authorization':'Bearer '+token,'Content-Type':'application/gzip','X-Plugin-Filename':file.name}}, body:file}});
   document.getElementById('out').textContent = JSON.stringify(await r.json(), null, 2);
 }};
 </script>"""
     return page(t["upload"], body, lang)
 
 
-def admin_html(lang: str) -> str:
+def admin_html(lang: str, base: str) -> str:
     t = LABELS[lang]
     body = f"""
-<nav><a href="/?lang={lang}">{html.escape(t["home"])}</a><a href="/login?lang={lang}">{html.escape(t["login"])}</a></nav>
+<nav><a href="{base}/?lang={lang}">{html.escape(t["home"])}</a><a href="{base}/login?lang={lang}">{html.escape(t["login"])}</a></nav>
 <h1>{html.escape(t["admin"])}</h1>
 <div id="list"></div><pre id="out"></pre>
 <script>
 async function refresh() {{
   const token = localStorage.getItem('luna_plugin_token') || '';
-  const r = await fetch('/api/admin/submissions?status=pending', {{headers:{{'Authorization':'Bearer '+token}}}});
+  const r = await fetch('{base}/api/admin/submissions?status=pending', {{headers:{{'Authorization':'Bearer '+token}}}});
   const data = await r.json();
   const list = document.getElementById('list');
   if (!r.ok) {{ list.textContent = JSON.stringify(data); return; }}
@@ -978,7 +1018,7 @@ async function refresh() {{
   list.querySelectorAll('button').forEach(btn => btn.onclick = async () => {{
     const id = btn.dataset.approve || btn.dataset.reject;
     const approve = !btn.dataset.reject;
-    const r = await fetch(`/api/admin/submissions/${{id}}/${{approve ? 'approve' : 'reject'}}`, {{
+    const r = await fetch(`{base}/api/admin/submissions/${{id}}/${{approve ? 'approve' : 'reject'}}`, {{
       method:'POST', headers:{{'Authorization':'Bearer '+token,'Content-Type':'application/json'}}, body:'{{}}'
     }});
     document.getElementById('out').textContent = JSON.stringify(await r.json(), null, 2);
@@ -1092,13 +1132,24 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         self._dispatch_guard(self._post)
 
+    def _strip_base(self, path: str) -> str:
+        base = self.reg.config.base_path
+        if not base:
+            return path
+        if path == base:
+            return "/"
+        if path.startswith(base + "/"):
+            return path[len(base):]
+        raise SiteError("Not found", 404)
+
     def _get(self) -> None:
         parsed = urlparse(self.path)
-        path = parsed.path
+        path = self._strip_base(parsed.path)
         query = parse_qs(parsed.query)
         lang = pick_lang(query, self.headers.get("Accept-Language", ""))
+        base = self.reg.config.base_path
         if path in ("/", "/index.html"):
-            self._send_html(landing_html(self.reg.public_catalog(), lang))
+            self._send_html(landing_html(self.reg.public_catalog(), lang, self.reg.config))
             return
         if path == "/register":
             self._send_html(auth_html(lang, True, self.reg.config))
@@ -1107,10 +1158,10 @@ class Handler(BaseHTTPRequestHandler):
             self._send_html(auth_html(lang, False, self.reg.config))
             return
         if path == "/upload":
-            self._send_html(upload_html(lang))
+            self._send_html(upload_html(lang, base))
             return
         if path == "/admin":
-            self._send_html(admin_html(lang))
+            self._send_html(admin_html(lang, base))
             return
         if path == "/verify":
             token = (query.get("token") or [""])[0]
@@ -1121,7 +1172,7 @@ class Handler(BaseHTTPRequestHandler):
                 page(
                     "E-mail potwierdzony",
                     f"<div class='card'><h1>Konto potwierdzone</h1><p>Witaj <b>{html.escape(user['username'])}</b>! Możesz się zalogować.</p>"
-                    f"<p><a href='/login?lang={lang}'>Zaloguj się</a></p></div>",
+                    f"<p><a href='{base}/login?lang={lang}'>Zaloguj się</a></p></div>",
                     lang,
                 )
             )
@@ -1168,7 +1219,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _post(self) -> None:
         parsed = urlparse(self.path)
-        path = parsed.path
+        path = self._strip_base(parsed.path)
         if path == "/api/register":
             data = self._json_body()
             user = self.reg.register(
@@ -1188,7 +1239,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/login":
             data = self._json_body()
             result = self.reg.login(str(data.get("username") or data.get("email") or ""), str(data.get("password", "")))
-            cookie = f"luna_session={result['token']}; HttpOnly; SameSite=Lax; Path=/; Max-Age={SESSION_DAYS * 86400}"
+            cookie_path = self.reg.config.base_path or "/"
+            cookie = f"luna_session={result['token']}; HttpOnly; SameSite=Lax; Path={cookie_path}; Max-Age={SESSION_DAYS * 86400}"
             self._send_json(result, extra_headers={"Set-Cookie": cookie})
             return
         if path == "/api/logout":

@@ -45,6 +45,7 @@ local testing). Production must send real e-mail via SMTP.
 | `LUNA_SITE_SMTP_FROM` | `Luna Plugins <plugins@luna.paganlinux.eu>` | sender |
 | `LUNA_SITE_DEV` | `0` | return verification links in API responses |
 | `LUNA_SITE_DISPOSABLE_FILE` | empty | extra disposable domains (one per line) |
+| `LUNA_SITE_BASE_PATH` | empty | mount under a prefix, e.g. `/plugins` on `luna.paganlinux.eu` |
 
 ## Nginx (example)
 
@@ -60,6 +61,31 @@ server {
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
     }
+}
+```
+
+### Mounting under `/plugins` on an existing site
+
+Set `LUNA_SITE_BASE_PATH=/plugins` and proxy the prefix plus the public API:
+
+```nginx
+location = /plugins { return 301 /plugins/; }
+location ^~ /plugins/ {
+    proxy_pass http://127.0.0.1:8080;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    client_max_body_size 10m;
+}
+location = /api/v1/plugins.json {
+    proxy_pass http://127.0.0.1:8080/plugins/api/v1/plugins.json;
+}
+location = /api/v1/categories.json {
+    proxy_pass http://127.0.0.1:8080/plugins/api/v1/categories.json;
+}
+location ^~ /api/v1/plugins/ {
+    rewrite ^/api/(.*)$ /plugins/api/$1 break;
+    proxy_pass http://127.0.0.1:8080;
 }
 ```
 

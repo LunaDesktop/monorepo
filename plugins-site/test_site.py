@@ -231,5 +231,50 @@ class SiteTests(unittest.TestCase):
                 self.assertIn(b"<html", raw.lower())
 
 
+class BasePathTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.tmp = tempfile.TemporaryDirectory()
+        root = Path(cls.tmp.name)
+        config = site.SiteConfig(
+            data_dir=root,
+            db_path=root / "registry.sqlite3",
+            storage_dir=root / "storage",
+            public_url="https://luna.paganlinux.eu",
+            dev=True,
+            base_path="/plugins",
+        )
+        cls.registry = site.Registry(config)
+        cls.server = site.LunaServer(("127.0.0.1", 0), cls.registry)
+        cls.base = f"http://127.0.0.1:{cls.server.server_address[1]}"
+        threading.Thread(target=cls.server.serve_forever, daemon=True).start()
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls.server.shutdown()
+        cls.server.server_close()
+        cls.tmp.cleanup()
+
+    def test_routes_and_links_use_base_path(self) -> None:
+        req = urllib.request.Request(self.base + "/plugins/")
+        with urllib.request.urlopen(req, timeout=10) as response:
+            html = response.read().decode("utf-8")
+        self.assertIn('href="/plugins/register', html)
+        self.assertIn('href="/plugins/login', html)
+
+        req = urllib.request.Request(self.base + "/plugins/api/v1/plugins.json")
+        with urllib.request.urlopen(req, timeout=10) as response:
+            payload = json.loads(response.read().decode("utf-8"))
+        self.assertEqual(payload["plugins"], [])
+
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            urllib.request.urlopen(urllib.request.Request(self.base + "/api/v1/plugins.json"), timeout=10)
+        self.assertEqual(ctx.exception.code, 404)
+
+    def test_verification_and_download_urls_include_base_path(self) -> None:
+        user = self.registry.register("baseuser", "base@example.org", "secret-password-1", "pl")
+        self.assertTrue(user["verify_url"].startswith("https://luna.paganlinux.eu/plugins/verify?token="))
+
+
 if __name__ == "__main__":
     unittest.main()
