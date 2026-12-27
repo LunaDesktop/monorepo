@@ -61,7 +61,7 @@ from http import cookies
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Optional
-from urllib.parse import parse_qs, quote, urlparse
+from urllib.parse import parse_qs, quote, unquote, urlparse
 
 PLUGIN_API = 1
 PLACEMENTS = {
@@ -232,6 +232,8 @@ class Registry:
                     role TEXT NOT NULL DEFAULT 'user',
                     language TEXT NOT NULL DEFAULT 'pl',
                     verified INTEGER NOT NULL DEFAULT 0,
+                    banned INTEGER NOT NULL DEFAULT 0,
+                    ban_reason TEXT NOT NULL DEFAULT '',
                     verify_token_hash TEXT,
                     verify_expires TEXT,
                     created_at TEXT NOT NULL
@@ -267,8 +269,91 @@ class Registry:
                     approved_at TEXT NOT NULL,
                     PRIMARY KEY (plugin_id, version)
                 );
+                CREATE TABLE IF NOT EXISTS settings (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS logs (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    created_at TEXT NOT NULL,
+                    actor TEXT NOT NULL DEFAULT '',
+                    action TEXT NOT NULL,
+                    target TEXT NOT NULL DEFAULT '',
+                    detail TEXT NOT NULL DEFAULT ''
+                );
                 """
             )
+            columns = {row["name"] for row in conn.execute("PRAGMA table_info(users)")}
+            if "banned" not in columns:
+                conn.execute("ALTER TABLE users ADD COLUMN banned INTEGER NOT NULL DEFAULT 0")
+            if "ban_reason" not in columns:
+                conn.execute("ALTER TABLE users ADD COLUMN ban_reason TEXT NOT NULL DEFAULT ''")
+
+    # ── Settings / logs ────────────────────────────────────────────────────
+
+    DEFAULT_SETTINGS = {
+        "registration_enabled": "1",
+        "require_email_verification": "1",
+        "block_disposable_emails": "1",
+    }
+
+    def _settings_raw(self, conn: sqlite3.Connection) -> dict[str, str]:
+        raw = dict(self.DEFAULT_SETTINGS)
+        for row in conn.execute("SELECT key, value FROM settings").fetchall():
+            raw[row["key"]] = row["value"]
+        return raw
+
+    def get_settings(self) -> dict:
+        with self.connect() as conn:
+            raw = self._settings_raw(conn)
+        return {key: raw.get(key, default) == "1" for key, default in self.DEFAULT_SETTINGS.items()}
+
+    def public_settings(self) -> dict:
+        settings = self.get_settings()
+        return {
+            "registration_enabled": settings["registration_enabled"],
+            "require_email_verification": settings["require_email_verification"],
+        }
+
+    def update_settings(self, actor: dict, values: dict) -> dict:
+        def as_bool(value) -> bool:
+            if isinstance(value, bool):
+                return value
+            if isinstance(value, (int, float)):
+                return value != 0
+            if isinstance(value, str):
+                return value.strip().lower() in ("1", "true", "yes", "on", "tak")
+            return False
+
+        with self._lock:
+            with self.connect() as conn:
+                for key in self.DEFAULT_SETTINGS:
+                    if key in values:
+                        val = "1" if as_bool(values[key]) else "0"
+                        conn.execute(
+                            "INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)",
+                            (key, val),
+                        )
+        updated = self.get_settings()
+        self.log(actor["username"], "settings.update", "settings", json.dumps(updated))
+        return updated
+
+    def log(self, actor: str, action: str, target: str = "", detail: str = "") -> None:
+        with self.connect() as conn:
+            conn.execute(
+                "INSERT INTO logs (created_at, actor, action, target, detail) VALUES (?, ?, ?, ?, ?)",
+                (iso(now_utc()), actor or "", action, target or "", detail or ""),
+            )
+
+    def admin_logs(self, limit: int = 100) -> list[dict]:
+        safe_limit = max(1, min(int(limit), 500))
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT id, created_at, actor, action, target, detail FROM logs "
+                "ORDER BY id DESC LIMIT ?",
+                (safe_limit,),
+            ).fetchall()
+        return [dict(row) for row in rows]
 
     # ── E-mail / accounts ───────────────────────────────────────────────────
 
@@ -297,30 +382,36 @@ class Registry:
         username = username.strip().lower()
         email = email.strip().lower()
         language = language if language in ("pl", "en", "de") else "pl"
+        settings = self.get_settings()
+        if not settings["registration_enabled"]:
+            raise SiteError("Rejestracja jest obecnie wyłączona.", 403)
         if not USER_RE.match(username):
             raise SiteError("Nazwa użytkownika: 3–32 znaki [a-z0-9._-].", 400)
         if not EMAIL_RE.match(email):
             raise SiteError("Nieprawidłowy adres e-mail.", 400)
-        if self.is_disposable_email(email):
+        if settings["block_disposable_emails"] and self.is_disposable_email(email):
             raise SiteError("Adresy tymczasowe/jednorazowe są zablokowane.", 400)
         if len(password) < 10:
             raise SiteError("Hasło musi mieć co najmniej 10 znaków.", 400)
         salt = secrets.token_bytes(16)
-        token = secrets.token_urlsafe(32)
-        token_hash = sha256_hex(token.encode("utf-8"))
-        expires = iso(now_utc() + timedelta(hours=24))
+        require_verification = settings["require_email_verification"]
+        token = secrets.token_urlsafe(32) if require_verification else None
+        token_hash = sha256_hex(token.encode("utf-8")) if token else None
+        expires = iso(now_utc() + timedelta(hours=24)) if require_verification else None
         with self.connect() as conn:
             try:
                 cur = conn.execute(
                     """INSERT INTO users
-                       (username, email, pw_salt, pw_hash, language, verify_token_hash, verify_expires, created_at)
-                       VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                       (username, email, pw_salt, pw_hash, language, verified,
+                        verify_token_hash, verify_expires, created_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                     (
                         username,
                         email,
                         salt.hex(),
                         password_hash(password, salt),
                         language,
+                        0 if require_verification else 1,
                         token_hash,
                         expires,
                         iso(now_utc()),
@@ -329,11 +420,18 @@ class Registry:
             except sqlite3.IntegrityError:
                 raise SiteError("Użytkownik lub e-mail już istnieje.", 409) from None
             user_id = cur.lastrowid
-        verify_url = self.config.url(f"/verify?token={quote(token)}")
-        self.send_verification(email, username, verify_url, language)
-        result = {"id": user_id, "username": username, "email": email, "verified": False}
-        if self.config.dev:
-            result["verify_url"] = verify_url
+        self.log(username, "register", username, email)
+        result = {
+            "id": user_id,
+            "username": username,
+            "email": email,
+            "verified": not require_verification,
+        }
+        if require_verification and token:
+            verify_url = self.config.url(f"/verify?token={quote(token)}")
+            self.send_verification(email, username, verify_url, language)
+            if self.config.dev:
+                result["verify_url"] = verify_url
         return result
 
     def send_verification(self, email: str, username: str, url: str, language: str) -> None:
@@ -411,7 +509,9 @@ class Registry:
                 "UPDATE users SET verified = 1, verify_token_hash = NULL, verify_expires = NULL WHERE id = ?",
                 (row["id"],),
             )
-            return {"id": row["id"], "username": row["username"], "verified": True}
+            username = row["username"]
+        self.log(username, "verify_email", username)
+        return {"id": row["id"], "username": username, "verified": True}
 
     def resend_verification(self, email: str) -> dict:
         email = email.strip().lower()
@@ -441,13 +541,15 @@ class Registry:
         identifier = identifier.strip().lower()
         with self.connect() as conn:
             row = conn.execute(
-                "SELECT id, username, email, pw_salt, pw_hash, role, verified, language FROM users WHERE username = ? OR email = ?",
+                "SELECT id, username, email, pw_salt, pw_hash, role, verified, banned, language FROM users WHERE username = ? OR email = ?",
                 (identifier, identifier),
             ).fetchone()
             if row is None or not hmac.compare_digest(
                 row["pw_hash"], password_hash(password, bytes.fromhex(row["pw_salt"]))
             ):
                 raise SiteError("Nieprawidłowa nazwa użytkownika lub hasło.", 401)
+            if row["banned"]:
+                raise SiteError("Konto zostało zablokowane.", 403)
             if not row["verified"]:
                 raise SiteError("Potwierdź najpierw adres e-mail.", 403)
             token = secrets.token_urlsafe(32)
@@ -457,7 +559,7 @@ class Registry:
                 "INSERT INTO sessions (token_hash, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)",
                 (token_hash, row["id"], expires, iso(now_utc())),
             )
-            return {
+            result = {
                 "token": token,
                 "expires_at": expires,
                 "user": {
@@ -468,6 +570,10 @@ class Registry:
                     "language": row["language"],
                 },
             }
+            log_actor = row["username"]
+            log_role = row["role"]
+        self.log(log_actor, "login", log_actor, log_role)
+        return result
 
     def logout(self, token: str) -> None:
         with self.connect() as conn:
@@ -479,12 +585,16 @@ class Registry:
         token_hash = sha256_hex(token.encode("utf-8"))
         with self.connect() as conn:
             row = conn.execute(
-                """SELECT u.id, u.username, u.email, u.role, u.verified, u.language, s.expires_at
+                """SELECT u.id, u.username, u.email, u.role, u.verified, u.banned,
+                          u.ban_reason, u.language, u.created_at, s.expires_at
                    FROM sessions s JOIN users u ON u.id = s.user_id
                    WHERE s.token_hash = ?""",
                 (token_hash,),
             ).fetchone()
             if row is None:
+                return None
+            if row["banned"]:
+                conn.execute("DELETE FROM sessions WHERE token_hash = ?", (token_hash,))
                 return None
             if parse_iso(row["expires_at"]) < now_utc():
                 conn.execute("DELETE FROM sessions WHERE token_hash = ?", (token_hash,))
@@ -496,6 +606,7 @@ class Registry:
                 "role": row["role"],
                 "verified": bool(row["verified"]),
                 "language": row["language"],
+                "created_at": row["created_at"],
             }
 
     def create_admin(self, username: str, email: str, password: str) -> dict:
@@ -783,6 +894,12 @@ class Registry:
                     ),
                 )
                 submission_id = cur.lastrowid
+        self.log(
+            user["username"],
+            "plugin.submit",
+            f"{plugin_id}@{manifest['version']}",
+            f"{source_format} {len(canonical)}B",
+        )
         return {
             "id": submission_id,
             "plugin_id": plugin_id,
@@ -814,6 +931,20 @@ class Registry:
             out.append(item)
         return out
 
+    def user_submissions(self, user_id: int) -> list[dict]:
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT id, plugin_id, version, manifest_json, status, note, created_at "
+                "FROM submissions WHERE uploader_id = ? ORDER BY id DESC LIMIT 100",
+                (user_id,),
+            ).fetchall()
+        out = []
+        for row in rows:
+            item = dict(row)
+            item["manifest"] = json.loads(item.pop("manifest_json"))
+            out.append(item)
+        return out
+
     def admin_overview(self, me: Optional[dict] = None) -> dict:
         with self.connect() as conn:
             one = lambda sql: conn.execute(sql).fetchone()[0]
@@ -825,12 +956,13 @@ class Registry:
                 "approved_submissions": one("SELECT COUNT(*) FROM submissions WHERE status = 'approved'"),
                 "rejected_submissions": one("SELECT COUNT(*) FROM submissions WHERE status = 'rejected'"),
                 "approved_plugins": one("SELECT COUNT(*) FROM approved_plugins"),
+                "banned_users": one("SELECT COUNT(*) FROM users WHERE banned = 1"),
             }
             users = [
                 dict(row)
                 for row in conn.execute(
-                    "SELECT id, username, email, role, verified, language, created_at "
-                    "FROM users ORDER BY id DESC LIMIT 200"
+                    "SELECT id, username, email, role, verified, banned, ban_reason, "
+                    "language, created_at FROM users ORDER BY id DESC LIMIT 200"
                 ).fetchall()
             ]
             rows = conn.execute(
@@ -854,7 +986,14 @@ class Registry:
                     ),
                 }
             )
-        return {"counts": counts, "users": users, "approved": approved, "me": me}
+        return {
+            "counts": counts,
+            "users": users,
+            "approved": approved,
+            "logs": self.admin_logs(100),
+            "settings": self.get_settings(),
+            "me": me,
+        }
 
     def moderate(self, admin: dict, submission_id: int, approve: bool, note: str = "") -> dict:
         with self._lock:
@@ -892,7 +1031,63 @@ class Registry:
                             iso(now_utc()),
                         ),
                     )
-                return {"id": submission_id, "status": status}
+                result = {"id": submission_id, "status": status}
+                plugin_ref = f"{row['plugin_id']}@{row['version']}"
+        self.log(
+            admin["username"],
+            "plugin.approve" if approve else "plugin.reject",
+            plugin_ref,
+            clean_text(note, 1024),
+        )
+        return result
+
+    def delete_plugin(self, admin: dict, plugin_id: str, version: str) -> dict:
+        with self._lock:
+            with self.connect() as conn:
+                row = conn.execute(
+                    "SELECT archive_name FROM approved_plugins WHERE plugin_id = ? AND version = ?",
+                    (plugin_id, version),
+                ).fetchone()
+                if row is None:
+                    raise SiteError("Nie znaleziono wtyczki w katalogu.", 404)
+                conn.execute(
+                    "DELETE FROM approved_plugins WHERE plugin_id = ? AND version = ?",
+                    (plugin_id, version),
+                )
+                archive_name = row["archive_name"]
+        path = self.config.storage_dir / "approved" / archive_name
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        self.log(admin["username"], "plugin.delete", f"{plugin_id}@{version}")
+        return {"ok": True, "plugin_id": plugin_id, "version": version}
+
+    def set_user_ban(
+        self, admin: dict, user_id: int, banned: bool, reason: str = ""
+    ) -> dict:
+        reason = clean_text(reason, 256)
+        with self._lock:
+            with self.connect() as conn:
+                row = conn.execute(
+                    "SELECT id, username, role FROM users WHERE id = ?", (user_id,)
+                ).fetchone()
+                if row is None:
+                    raise SiteError("Użytkownik nie istnieje.", 404)
+                if row["id"] == admin["id"]:
+                    raise SiteError("Nie można zablokować własnego konta.", 400)
+                if row["role"] == "admin":
+                    raise SiteError("Nie można zablokować konta administratora.", 400)
+                conn.execute(
+                    "UPDATE users SET banned = ?, ban_reason = ? WHERE id = ?",
+                    (1 if banned else 0, reason if banned else "", user_id),
+                )
+                if banned:
+                    conn.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
+                username = row["username"]
+        action = "user.ban" if banned else "user.unban"
+        self.log(admin["username"], action, username, reason if banned else "")
+        return {"ok": True, "id": user_id, "username": username, "banned": banned, "ban_reason": reason if banned else ""}
 
     def public_catalog(self) -> dict:
         with self.connect() as conn:
@@ -1075,6 +1270,35 @@ LABELS = {
         "footer_github": "GitHub",
         "footer_main": "luna.paganlinux.eu",
         "footer_docs": "Dokumentacja",
+        "nav_profile": "Mój profil",
+        "role_admin": "administrator",
+        "role_user": "autor",
+        "profile_title": "Mój profil",
+        "profile_member_since": "Konto utworzone",
+        "profile_language": "Język",
+        "profile_login_needed": "Zaloguj się, aby zobaczyć swój profil.",
+        "profile_submissions_title": "Moje zgłoszenia",
+        "profile_no_submissions": "Brak zgłoszeń.",
+        "settings_title": "Ustawienia rejestracji",
+        "setting_registration": "Rejestracja otwarta",
+        "setting_verify": "Wymagaj potwierdzenia e-mail",
+        "setting_disposable": "Blokuj tymczasowe e-maile",
+        "settings_save": "Zapisz ustawienia",
+        "settings_saved": "Ustawienia zapisane.",
+        "logs_title": "Logi",
+        "logs_empty": "Brak logów.",
+        "ban": "Zablokuj",
+        "unban": "Odblokuj",
+        "banned_badge": "Zablokowany",
+        "ban_prompt": "Powód blokady (opcjonalnie):",
+        "user_banned": "Konto zablokowane.",
+        "user_unbanned": "Konto odblokowane.",
+        "delete_plugin": "Usuń z katalogu",
+        "admin_deleted": "Usunięto wtyczkę z katalogu.",
+        "confirm_delete": "Usunąć tę wtyczkę z katalogu?",
+        "registration_closed_title": "Rejestracja jest wyłączona",
+        "registration_closed_text": "Administrator wyłączył tworzenie nowych kont. Wróć później lub skontaktuj się z administratorem.",
+        "already_logged_in": "Jesteś zalogowany jako {username}.",
     },
     "en": {
         "skip": "Skip to content",
@@ -1212,6 +1436,35 @@ LABELS = {
         "footer_github": "GitHub",
         "footer_main": "luna.paganlinux.eu",
         "footer_docs": "Documentation",
+        "nav_profile": "My profile",
+        "role_admin": "administrator",
+        "role_user": "author",
+        "profile_title": "My profile",
+        "profile_member_since": "Member since",
+        "profile_language": "Language",
+        "profile_login_needed": "Log in to view your profile.",
+        "profile_submissions_title": "My submissions",
+        "profile_no_submissions": "No submissions yet.",
+        "settings_title": "Registration settings",
+        "setting_registration": "Registration open",
+        "setting_verify": "Require e-mail verification",
+        "setting_disposable": "Block disposable e-mails",
+        "settings_save": "Save settings",
+        "settings_saved": "Settings saved.",
+        "logs_title": "Logs",
+        "logs_empty": "No logs yet.",
+        "ban": "Ban",
+        "unban": "Unban",
+        "banned_badge": "Banned",
+        "ban_prompt": "Ban reason (optional):",
+        "user_banned": "Account banned.",
+        "user_unbanned": "Account unbanned.",
+        "delete_plugin": "Remove from catalog",
+        "admin_deleted": "Plugin removed from the catalog.",
+        "confirm_delete": "Remove this plugin from the catalog?",
+        "registration_closed_title": "Registration is closed",
+        "registration_closed_text": "The administrator has disabled new accounts. Try again later or contact the administrator.",
+        "already_logged_in": "You are signed in as {username}.",
     },
     "de": {
         "skip": "Zum Inhalt springen",
@@ -1349,6 +1602,35 @@ LABELS = {
         "footer_github": "GitHub",
         "footer_main": "luna.paganlinux.eu",
         "footer_docs": "Dokumentation",
+        "nav_profile": "Mein Profil",
+        "role_admin": "Administrator",
+        "role_user": "Autor",
+        "profile_title": "Mein Profil",
+        "profile_member_since": "Konto seit",
+        "profile_language": "Sprache",
+        "profile_login_needed": "Melde dich an, um dein Profil zu sehen.",
+        "profile_submissions_title": "Meine Einsendungen",
+        "profile_no_submissions": "Noch keine Einsendungen.",
+        "settings_title": "Registrierungseinstellungen",
+        "setting_registration": "Registrierung geöffnet",
+        "setting_verify": "E-Mail-Bestätigung erforderlich",
+        "setting_disposable": "Wegwerf-E-Mails blockieren",
+        "settings_save": "Einstellungen speichern",
+        "settings_saved": "Einstellungen gespeichert.",
+        "logs_title": "Protokolle",
+        "logs_empty": "Keine Protokolle.",
+        "ban": "Sperren",
+        "unban": "Entsperren",
+        "banned_badge": "Gesperrt",
+        "ban_prompt": "Sperrgrund (optional):",
+        "user_banned": "Konto gesperrt.",
+        "user_unbanned": "Konto entsperrt.",
+        "delete_plugin": "Aus Katalog entfernen",
+        "admin_deleted": "Plugin aus dem Katalog entfernt.",
+        "confirm_delete": "Dieses Plugin aus dem Katalog entfernen?",
+        "registration_closed_title": "Registrierung ist geschlossen",
+        "registration_closed_text": "Der Administrator hat neue Konten deaktiviert. Versuche es später oder kontaktiere den Administrator.",
+        "already_logged_in": "Du bist als {username} angemeldet.",
     },
 }
 
@@ -1386,6 +1668,7 @@ def page(
     config: Optional[SiteConfig] = None,
     active: str = "home",
     route: str = "",
+    viewer: Optional[dict] = None,
 ) -> str:
     t = LABELS[lang]
     base = config.base_path if config else ""
@@ -1403,20 +1686,63 @@ def page(
         current = ' class="nav-item is-active" aria-current="page"' if active == key else ' class="nav-item"'
         return f'<a{current} href="{html.escape(href)}">{_icon(icon)}{html.escape(label)}</a>'
 
+    if viewer:
+        role_label = t["role_admin"] if viewer.get("role") == "admin" else t["role_user"]
+        initial = html.escape((viewer.get("username") or "?")[:1].upper())
+        account_parts = [
+            f'<p class="nav-label">{html.escape(t["nav_profile"])}</p>',
+            '<div class="account-card">'
+            f'<span class="account-avatar">{initial}</span>'
+            '<div class="account-info">'
+            f'<strong>{html.escape(viewer.get("username") or "")}</strong>'
+            f'<span>{html.escape(viewer.get("email") or "")}</span>'
+            f'<span class="tag">{html.escape(role_label)}</span>'
+            '</div></div>',
+            nav_item(nav_href("/profile"), "lock", t["profile_title"], "profile"),
+        ]
+        if viewer.get("role") == "admin":
+            account_parts.append(nav_item(nav_href("/admin"), "settings", t["nav_admin"], "admin"))
+        account_parts.append(
+            f'<button class="nav-item nav-logout" id="nav-logout" type="button">'
+            f'{_icon("close")}{html.escape(t["logout"])}</button>'
+        )
+    else:
+        account_parts = [
+            f'<p class="nav-label">{html.escape(t["nav_account"])}</p>',
+            nav_item(nav_href("/login"), "lock", t["nav_login"], "login"),
+            nav_item(nav_href("/register"), "spark", t["nav_register"], "register"),
+        ]
+
     nav = "".join(
         [
             f'<p class="nav-label">{html.escape(t["nav_registry"])}</p>',
             nav_item(nav_href("/"), "grid", t["nav_catalog"], "home"),
             nav_item(nav_href("/upload"), "code", t["nav_upload"], "upload"),
-            f'<p class="nav-label">{html.escape(t["nav_account"])}</p>',
-            nav_item(nav_href("/login"), "lock", t["nav_login"], "login"),
-            nav_item(nav_href("/register"), "spark", t["nav_register"], "register"),
-            nav_item(nav_href("/admin"), "settings", t["nav_admin"], "admin"),
+            *account_parts,
             f'<p class="nav-label">{html.escape(t["nav_developer"])}</p>',
             f'<a class="nav-item" href="https://git.paganlinux.eu/luna">{_icon("git")}{html.escape(t["nav_git"])}</a>',
             f'<a class="nav-item" href="https://luna.paganlinux.eu/">{_icon("monitor")}{html.escape(t["nav_main"])}</a>',
         ]
     )
+    nav_script = ""
+    if viewer:
+        logout_url = f"{base}/api/logout"
+        home_url = nav_href("/")
+        nav_script = """<script>
+(() => {
+  const btn = document.getElementById('nav-logout');
+  if (!btn) return;
+  btn.addEventListener('click', async () => {
+    try {
+      await fetch(__LOGOUT_URL__, { method: 'POST' });
+    } catch (err) {}
+    localStorage.removeItem('luna_plugin_token');
+    window.location.href = __HOME_URL__;
+  });
+})();
+</script>""".replace("__LOGOUT_URL__", json.dumps(logout_url)).replace(
+            "__HOME_URL__", json.dumps(home_url)
+        )
 
     theme_buttons = "".join(
         f'<button class="seg-btn" type="button" data-theme-pref="{pref}" aria-pressed="false" title="{html.escape(label)}">'
@@ -1493,6 +1819,13 @@ def page(
     .submission-card {{ display: flex; flex-direction: column; padding: 18px; }}
     .submission-actions {{ display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }}
     .muted {{ color: var(--dim); font-size: 12px; }}
+    .account-card {{ display: flex; align-items: center; gap: 10px; margin: 2px 4px 10px; padding: 10px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--card-bg); box-shadow: var(--shadow-sm); min-width: 0; }}
+    .account-avatar {{ display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; border-radius: 50%; background: var(--accent-soft); color: var(--accent); font-weight: 700; flex: 0 0 auto; }}
+    .account-info {{ display: flex; flex-direction: column; min-width: 0; gap: 2px; }}
+    .account-info strong {{ font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }}
+    .account-info span:not(.tag) {{ color: var(--dim); font-size: 10.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }}
+    .account-info .tag {{ align-self: flex-start; }}
+    .nav-item.nav-logout {{ width: 100%; border: 0; background: transparent; cursor: pointer; text-align: left; }}
     .admin-top {{ display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 14px; }}
     .admin-actions {{ display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }}
     .admin-actions .btn {{ min-height: 32px; padding: 5px 11px; font-size: 12px; }}
@@ -1504,11 +1837,23 @@ def page(
     .admin-section-head {{ display: flex; align-items: center; gap: 8px; margin: 0 0 12px; }}
     .admin-section-head h2 {{ margin: 0; font-size: 20px; letter-spacing: -0.02em; }}
     .admin-list {{ padding: 8px 14px; }}
-    .admin-row {{ display: grid; grid-template-columns: minmax(110px, 0.8fr) minmax(150px, 1.2fr) auto minmax(140px, auto); gap: 10px; align-items: center; padding: 8px 0; border-bottom: 1px solid var(--border); font-size: 12.5px; }}
+    .admin-settings {{ display: flex; flex-direction: column; gap: 10px; padding: 16px 18px; }}
+    .switch-row {{ display: flex; align-items: center; gap: 10px; font-size: 13px; cursor: pointer; }}
+    .switch-row input {{ width: 16px; height: 16px; accent-color: var(--accent); }}
+    .admin-row {{ display: grid; grid-template-columns: minmax(110px, 0.8fr) minmax(150px, 1.2fr) auto minmax(140px, auto) auto; gap: 10px; align-items: center; padding: 8px 0; border-bottom: 1px solid var(--border); font-size: 12.5px; }}
     .admin-row:last-child {{ border-bottom: 0; }}
     .admin-row .email {{ color: var(--dim); overflow-wrap: anywhere; }}
     .admin-row .meta {{ color: var(--dim); font-size: 11px; white-space: nowrap; }}
     .admin-badges {{ display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; }}
+    .log-row {{ display: grid; grid-template-columns: 150px 110px 150px 170px minmax(0, 1fr); gap: 8px; align-items: start; padding: 6px 0; border-bottom: 1px solid var(--border); font-size: 11.5px; }}
+    .log-row:last-child {{ border-bottom: 0; }}
+    .log-row .log-time {{ color: var(--dim); font-family: var(--mono); }}
+    .log-row .log-actor {{ font-weight: 600; }}
+    .log-row .log-action {{ color: var(--accent); font-weight: 600; overflow-wrap: anywhere; }}
+    .log-row .log-target, .log-row .log-detail {{ overflow-wrap: anywhere; }}
+    @media (max-width: 1000px) {{
+      .log-row {{ grid-template-columns: 1fr; gap: 2px; }}
+    }}
     @media (max-width: 800px) {{
       .stats-grid {{ grid-template-columns: repeat(2, minmax(0, 1fr)); }}
       .admin-row {{ grid-template-columns: 1fr; gap: 3px; }}
@@ -1613,15 +1958,44 @@ def page(
     </footer>
   </div>
   <div class="toast" role="status" aria-live="polite"></div>
+  {nav_script}
   <script src="/assets/app.js" defer></script>
 </body>
 </html>"""
 
 
-def landing_html(catalog: dict, lang: str, config: SiteConfig) -> str:
+def landing_html(
+    catalog: dict,
+    lang: str,
+    config: SiteConfig,
+    viewer: Optional[dict] = None,
+    settings: Optional[dict] = None,
+) -> str:
     t = LABELS[lang]
     base = config.base_path
     plugins = catalog["plugins"]
+    registration_open = True if settings is None else bool(settings.get("registration_enabled", True))
+    if viewer:
+        if viewer.get("role") == "admin":
+            secondary_cta = (
+                f'<a class="btn" href="{base}/admin?lang={lang}">{_icon("settings")}'
+                f'{html.escape(t["nav_admin"])}</a>'
+            )
+        else:
+            secondary_cta = (
+                f'<a class="btn" href="{base}/profile?lang={lang}">{_icon("lock")}'
+                f'{html.escape(t["profile_title"])}</a>'
+            )
+    elif registration_open:
+        secondary_cta = (
+            f'<a class="btn" href="{base}/register?lang={lang}">{_icon("spark")}'
+            f'{html.escape(t["cta_register"])}</a>'
+        )
+    else:
+        secondary_cta = (
+            f'<a class="btn" href="{base}/login?lang={lang}">{_icon("lock")}'
+            f'{html.escape(t["nav_login"])}</a>'
+        )
     category_order = ["Widgets", "System", "Media", "Productivity", "Development", "Other"]
 
     def cat_label(category: str) -> str:
@@ -1690,7 +2064,7 @@ def landing_html(catalog: dict, lang: str, config: SiteConfig) -> str:
             <p>{html.escape(t["catalog_empty_text"])}</p>
             <div class="actions" style="margin:0">
               <a class="btn btn-primary" href="{base}/upload?lang={lang}">{_icon("code")}{html.escape(t["catalog_empty_cta"])}</a>
-              <a class="btn" href="{base}/register?lang={lang}">{_icon("spark")}{html.escape(t["cta_register"])}</a>
+              {secondary_cta}
             </div>
           </div>
         </div>"""
@@ -1709,7 +2083,7 @@ def landing_html(catalog: dict, lang: str, config: SiteConfig) -> str:
     <p class="lead">{t["hero_lead"]}</p>
     <div class="actions">
       <a class="btn btn-primary" href="{base}/upload?lang={lang}">{_icon("code")}{html.escape(t["cta_upload"])}</a>
-      <a class="btn" href="{base}/register?lang={lang}">{_icon("spark")}{html.escape(t["cta_register"])}</a>
+      {secondary_cta}
       <a class="btn" href="https://git.paganlinux.eu/luna">{_icon("git")}{html.escape(t["cta_repo"])}</a>
     </div>
     <p class="hero-note">{html.escape(t["hero_note"])}</p>
@@ -1790,10 +2164,16 @@ end</code></pre>
   </div>
 </section>
 """
-    return page(t["title"], body, lang, config, active="home", route="")
+    return page(t["title"], body, lang, config, active="home", route="", viewer=viewer)
 
 
-def auth_html(lang: str, register: bool, config: SiteConfig) -> str:
+def auth_html(
+    lang: str,
+    register: bool,
+    config: SiteConfig,
+    viewer: Optional[dict] = None,
+    settings: Optional[dict] = None,
+) -> str:
     t = LABELS[lang]
     base = config.base_path
     title = t["register"] if register else t["login"]
@@ -1802,6 +2182,59 @@ def auth_html(lang: str, register: bool, config: SiteConfig) -> str:
     action = f"{base}/api/register" if register else f"{base}/api/login"
     upload_url = f"{base}/upload?lang={lang}"
     admin_url = f"{base}/admin?lang={lang}"
+    if viewer:
+        username = html.escape(viewer.get("username") or "")
+        role_label = t["role_admin"] if viewer.get("role") == "admin" else t["role_user"]
+        target = admin_url if viewer.get("role") == "admin" else upload_url
+        target_label = t["nav_admin"] if viewer.get("role") == "admin" else t["nav_upload"]
+        body = f"""
+<section class="section" style="max-width:820px;margin-bottom:0">
+  <p class="eyebrow"><span class="eyebrow-dot" aria-hidden="true"></span>{html.escape(t["nav_profile"])}</p>
+  <h1 class="page-title">{html.escape(t["profile_title"])}</h1>
+  <p class="page-lead">{html.escape(t["already_logged_in"].replace("{username}", viewer.get("username") or ""))}</p>
+  <div class="card empty-state">
+    <span class="account-avatar">{(viewer.get("username") or "?")[:1].upper()}</span>
+    <div>
+      <h3>{username} <span class="tag">{html.escape(role_label)}</span></h3>
+      <p>{html.escape(viewer.get("email") or "")}</p>
+      <div class="actions" style="margin:0">
+        <a class="btn btn-primary" href="{base}/profile?lang={lang}">{_icon("lock")}{html.escape(t["profile_title"])}</a>
+        <a class="btn" href="{target}">{_icon("code")}{html.escape(target_label)}</a>
+      </div>
+    </div>
+  </div>
+</section>
+"""
+        return page(
+            f'{t["profile_title"]} — Luna Plugins',
+            body,
+            lang,
+            config,
+            active="profile",
+            route="/login" if not register else "/register",
+            viewer=viewer,
+        )
+    registration_open = True if settings is None else bool(settings.get("registration_enabled", True))
+    if register and not registration_open:
+        body = f"""
+<section class="section" style="max-width:820px;margin-bottom:0">
+  <p class="eyebrow"><span class="eyebrow-dot" aria-hidden="true"></span>{html.escape(t["nav_account"])}</p>
+  <h1 class="page-title">{html.escape(t["registration_closed_title"])}</h1>
+  <p class="page-lead">{html.escape(t["registration_closed_text"])}</p>
+  <div class="actions">
+    <a class="btn btn-primary" href="{base}/login?lang={lang}">{_icon("lock")}{html.escape(t["nav_login"])}</a>
+  </div>
+</section>
+"""
+        return page(
+            f'{t["registration_closed_title"]} — Luna Plugins',
+            body,
+            lang,
+            config,
+            active="register",
+            route="/register",
+            viewer=None,
+        )
     extra = ""
     if register:
         extra = (
@@ -1871,7 +2304,7 @@ def auth_html(lang: str, register: bool, config: SiteConfig) -> str:
       const data = await response.json();
       if (data.token) localStorage.setItem('luna_plugin_token', data.token);
       if (response.ok) {
-        show(true, MSG.register ? MSG.okRegister : MSG.okLogin);
+        show(true, MSG.register ? (data.message || MSG.okRegister) : MSG.okLogin);
         if (!MSG.register) {
           const dest = data.user && data.user.role === 'admin' ? MSG.admin : MSG.upload;
           window.setTimeout(() => { window.location.href = dest; }, 700);
@@ -1895,10 +2328,18 @@ def auth_html(lang: str, register: bool, config: SiteConfig) -> str:
         .replace("__ERROR__", json.dumps(t["auth_error"]))
     )
     body += script
-    return page(f'{title} — Luna Plugins', body, lang, config, active="register" if register else "login", route="/register" if register else "/login")
+    return page(
+        f'{title} — Luna Plugins',
+        body,
+        lang,
+        config,
+        active="register" if register else "login",
+        route="/register" if register else "/login",
+        viewer=None,
+    )
 
 
-def upload_html(lang: str, config: SiteConfig) -> str:
+def upload_html(lang: str, config: SiteConfig, viewer: Optional[dict] = None) -> str:
     t = LABELS[lang]
     base = config.base_path
     upload_url = f"{base}/api/plugins"
@@ -1938,6 +2379,7 @@ def upload_html(lang: str, config: SiteConfig) -> str:
     needLogin: __NEED_LOGIN__,
     success: __SUCCESS__,
     error: __ERROR__,
+    loggedIn: __LOGGED_IN__,
   };
   function show(ok, text) {
     out.hidden = false;
@@ -1947,16 +2389,17 @@ def upload_html(lang: str, config: SiteConfig) -> str:
   send.addEventListener('click', async () => {
     const file = document.getElementById('file').files[0];
     const token = localStorage.getItem('luna_plugin_token') || '';
-    if (!token) { show(false, MSG.needLogin); return; }
+    if (!token && !MSG.loggedIn) { show(false, MSG.needLogin); return; }
     if (!file) { show(false, MSG.error); return; }
+    const headers = {
+      'Content-Type': 'application/gzip',
+      'X-Plugin-Filename': file.name,
+    };
+    if (!MSG.loggedIn && token) headers['Authorization'] = 'Bearer ' + token;
     try {
       const response = await fetch(MSG.url, {
         method: 'POST',
-        headers: {
-          'Authorization': 'Bearer ' + token,
-          'Content-Type': 'application/gzip',
-          'X-Plugin-Filename': file.name,
-        },
+        headers,
         body: file,
       });
       const data = await response.json();
@@ -1976,12 +2419,21 @@ def upload_html(lang: str, config: SiteConfig) -> str:
         .replace("__NEED_LOGIN__", json.dumps(t["upload_need_login"]))
         .replace("__SUCCESS__", json.dumps(t["upload_success"]))
         .replace("__ERROR__", json.dumps(t["upload_error"]))
+        .replace("__LOGGED_IN__", "true" if viewer else "false")
     )
     body += script
-    return page(f'{t["upload"]} — Luna Plugins', body, lang, config, active="upload", route="/upload")
+    return page(
+        f'{t["upload"]} — Luna Plugins',
+        body,
+        lang,
+        config,
+        active="upload",
+        route="/upload",
+        viewer=viewer,
+    )
 
 
-def admin_html(lang: str, config: SiteConfig) -> str:
+def admin_html(lang: str, config: SiteConfig, viewer: Optional[dict] = None) -> str:
     t = LABELS[lang]
     base = config.base_path
     list_url = f"{base}/api/admin/submissions?status=pending"
@@ -1989,6 +2441,10 @@ def admin_html(lang: str, config: SiteConfig) -> str:
     approve_url = f"{base}/api/admin/submissions/"
     logout_url = f"{base}/api/logout"
     login_url = f"{base}/login?lang={lang}"
+    admin_url = f"{base}/admin?lang={lang}"
+    settings_url = f"{base}/api/admin/settings"
+    plugins_url = f"{base}/api/admin/plugins/"
+    users_url = f"{base}/api/admin/users/"
     body = f"""
 <section class="section" style="margin-bottom:0">
   <div class="admin-top">
@@ -2015,6 +2471,19 @@ def admin_html(lang: str, config: SiteConfig) -> str:
   </div>
   <div id="panel" hidden>
     <div id="stats" class="stats-grid"></div>
+
+    <section class="admin-section">
+      <header class="admin-section-head"><h2>{html.escape(t["settings_title"])}</h2></header>
+      <div class="card admin-settings">
+        <label class="switch-row"><input id="set-registration" type="checkbox"><span>{html.escape(t["setting_registration"])}</span></label>
+        <label class="switch-row"><input id="set-verify" type="checkbox"><span>{html.escape(t["setting_verify"])}</span></label>
+        <label class="switch-row"><input id="set-disposable" type="checkbox"><span>{html.escape(t["setting_disposable"])}</span></label>
+        <div class="actions" style="margin:12px 0 0">
+          <button id="save-settings" class="btn btn-primary" type="button">{_icon("settings")}{html.escape(t["settings_save"])}</button>
+        </div>
+      </div>
+    </section>
+
     <section class="admin-section">
       <header class="admin-section-head">
         <h2>{html.escape(t["pending"])}</h2>
@@ -2022,6 +2491,7 @@ def admin_html(lang: str, config: SiteConfig) -> str:
       </header>
       <div id="pending" class="plugin-grid"></div>
     </section>
+
     <section class="admin-section">
       <header class="admin-section-head">
         <h2>{html.escape(t["published_title"])}</h2>
@@ -2029,6 +2499,7 @@ def admin_html(lang: str, config: SiteConfig) -> str:
       </header>
       <div id="published" class="plugin-grid"></div>
     </section>
+
     <section class="admin-section">
       <header class="admin-section-head">
         <h2>{html.escape(t["users_title"])}</h2>
@@ -2036,11 +2507,20 @@ def admin_html(lang: str, config: SiteConfig) -> str:
       </header>
       <div id="users" class="card admin-list"></div>
     </section>
+
+    <section class="admin-section">
+      <header class="admin-section-head">
+        <h2>{html.escape(t["logs_title"])}</h2>
+        <span id="logs-count" class="tag">0</span>
+      </header>
+      <div id="logs" class="card admin-list admin-logs"></div>
+    </section>
   </div>
 </section>
 """
     script = """<script>
 (() => {
+  const SERVER_VIEWER = __SERVER_VIEWER__;
   const out = document.getElementById('out');
   const panel = document.getElementById('panel');
   const loginNote = document.getElementById('login-note');
@@ -2051,14 +2531,24 @@ def admin_html(lang: str, config: SiteConfig) -> str:
   const pendingEl = document.getElementById('pending');
   const publishedEl = document.getElementById('published');
   const usersEl = document.getElementById('users');
+  const logsEl = document.getElementById('logs');
   const pendingCount = document.getElementById('pending-count');
   const publishedCount = document.getElementById('published-count');
   const usersCount = document.getElementById('users-count');
+  const logsCount = document.getElementById('logs-count');
+  const setRegistration = document.getElementById('set-registration');
+  const setVerify = document.getElementById('set-verify');
+  const setDisposable = document.getElementById('set-disposable');
+  const saveSettingsBtn = document.getElementById('save-settings');
   const MSG = {
     overviewUrl: __OVERVIEW_URL__,
     listUrl: __LIST_URL__,
     approveUrl: __APPROVE_URL__,
     logoutUrl: __LOGOUT_URL__,
+    adminUrl: __ADMIN_URL__,
+    settingsUrl: __SETTINGS_URL__,
+    pluginsUrl: __PLUGINS_URL__,
+    usersUrl: __USERS_URL__,
     empty: __EMPTY__,
     needLogin: __NEED_LOGIN__,
     forbidden: __FORBIDDEN__,
@@ -2075,15 +2565,33 @@ def admin_html(lang: str, config: SiteConfig) -> str:
     statPublished: __STAT_PUBLISHED__,
     publishedEmpty: __PUBLISHED_EMPTY__,
     usersEmpty: __USERS_EMPTY__,
+    logsEmpty: __LOGS_EMPTY__,
     verifiedBadge: __VERIFIED_BADGE__,
     unverifiedBadge: __UNVERIFIED_BADGE__,
+    bannedBadge: __BANNED_BADGE__,
     author: __AUTHOR__,
     download: __DOWNLOAD__,
-    category: __CATEGORY__,
+    deletePlugin: __DELETE_PLUGIN__,
+    confirmDelete: __CONFIRM_DELETE__,
+    adminDeleted: __ADMIN_DELETED__,
+    ban: __BAN__,
+    unban: __UNBAN__,
+    banPrompt: __BAN_PROMPT__,
+    userBanned: __USER_BANNED__,
+    userUnbanned: __USER_UNBANNED__,
+    settingsSaved: __SETTINGS_SAVED__,
     cats: __CATS__,
   };
   function token() {
     return localStorage.getItem('luna_plugin_token') || '';
+  }
+  function authHeaders() {
+    if (SERVER_VIEWER) return {};
+    const current = token();
+    return current ? { 'Authorization': 'Bearer ' + current } : {};
+  }
+  function hasSession() {
+    return SERVER_VIEWER || !!token();
   }
   function show(ok, text) {
     out.hidden = false;
@@ -2138,6 +2646,11 @@ def admin_html(lang: str, config: SiteConfig) -> str:
       statsEl.appendChild(card);
     });
   }
+  function renderSettings(settings) {
+    setRegistration.checked = !!settings.registration_enabled;
+    setVerify.checked = !!settings.require_email_verification;
+    setDisposable.checked = !!settings.block_disposable_emails;
+  }
   function renderPending(items) {
     pendingEl.replaceChildren();
     pendingCount.textContent = String(items.length);
@@ -2167,7 +2680,7 @@ def admin_html(lang: str, config: SiteConfig) -> str:
         try {
           const response = await fetch(MSG.approveUrl + item.id + '/' + (approve ? 'approve' : 'reject'), {
             method: 'POST',
-            headers: { 'Authorization': 'Bearer ' + token(), 'Content-Type': 'application/json' },
+            headers: Object.assign({ 'Content-Type': 'application/json' }, authHeaders()),
             body: '{}',
           });
           const result = await response.json().catch(() => ({}));
@@ -2210,14 +2723,35 @@ def admin_html(lang: str, config: SiteConfig) -> str:
       const size = (Number(item.size || 0) / 1024).toFixed(1) + ' KB';
       meta.appendChild(el('span', '', size + (item.approved_at ? ' · ' + item.approved_at : '')));
       meta.appendChild(el('span', 'spacer'));
-      const link = el('a', 'btn btn-primary', MSG.download);
+      const link = el('a', 'btn', MSG.download);
       link.href = item.download_url;
       meta.appendChild(link);
+      const delBtn = el('button', 'btn', MSG.deletePlugin);
+      delBtn.type = 'button';
+      delBtn.addEventListener('click', async () => {
+        if (!window.confirm(MSG.confirmDelete)) return;
+        try {
+          const response = await fetch(
+            MSG.pluginsUrl + encodeURIComponent(item.id) + '/' + encodeURIComponent(item.version) + '/remove',
+            { method: 'POST', headers: Object.assign({ 'Content-Type': 'application/json' }, authHeaders()), body: '{}' }
+          );
+          const result = await response.json().catch(() => ({}));
+          if (response.ok) {
+            show(true, MSG.adminDeleted);
+            loadAll();
+          } else {
+            show(false, result.error || MSG.actionError);
+          }
+        } catch (err) {
+          show(false, MSG.actionError);
+        }
+      });
+      meta.appendChild(delBtn);
       card.appendChild(meta);
       publishedEl.appendChild(card);
     });
   }
-  function renderUsers(items) {
+  function renderUsers(items, me) {
     usersEl.replaceChildren();
     usersCount.textContent = String(items.length);
     if (!items.length) {
@@ -2233,14 +2767,68 @@ def admin_html(lang: str, config: SiteConfig) -> str:
       const badges = el('div', 'admin-badges');
       badges.appendChild(el('span', 'tag', user.role === 'admin' ? 'admin' : user.role));
       badges.appendChild(el('span', 'tag', user.verified ? MSG.verifiedBadge : MSG.unverifiedBadge));
+      if (user.banned) badges.appendChild(el('span', 'tag', MSG.bannedBadge));
       row.appendChild(badges);
-      row.appendChild(el('span', 'meta', user.created_at || ''));
+      let metaText = user.created_at || '';
+      if (user.banned && user.ban_reason) metaText += ' · ' + user.ban_reason;
+      row.appendChild(el('span', 'meta', metaText));
+      if (user.role !== 'admin' && (!me || user.id !== me.id)) {
+        const actionBtn = el('button', 'btn', user.banned ? MSG.unban : MSG.ban);
+        actionBtn.type = 'button';
+        actionBtn.style.minHeight = '28px';
+        actionBtn.style.padding = '3px 9px';
+        actionBtn.style.fontSize = '11px';
+        actionBtn.addEventListener('click', async () => {
+          let reason = '';
+          if (!user.banned) {
+            const prompted = window.prompt(MSG.banPrompt, '');
+            if (prompted === null) return;
+            reason = prompted;
+          }
+          try {
+            const response = await fetch(
+              MSG.usersUrl + user.id + '/' + (user.banned ? 'unban' : 'ban'),
+              { method: 'POST', headers: Object.assign({ 'Content-Type': 'application/json' }, authHeaders()), body: JSON.stringify({ reason }) }
+            );
+            const result = await response.json().catch(() => ({}));
+            if (response.ok) {
+              show(true, user.banned ? MSG.userUnbanned : MSG.userBanned);
+              loadAll();
+            } else {
+              show(false, result.error || MSG.actionError);
+            }
+          } catch (err) {
+            show(false, MSG.actionError);
+          }
+        });
+        row.appendChild(actionBtn);
+      } else {
+        row.appendChild(el('span', '', ''));
+      }
       usersEl.appendChild(row);
     });
   }
+  function renderLogs(items) {
+    logsEl.replaceChildren();
+    logsCount.textContent = String(items.length);
+    if (!items.length) {
+      const row = el('p', 'plugin-desc', MSG.logsEmpty);
+      row.style.margin = '8px 0';
+      logsEl.appendChild(row);
+      return;
+    }
+    items.forEach((log) => {
+      const row = el('div', 'log-row');
+      row.appendChild(el('span', 'log-time', log.created_at || ''));
+      row.appendChild(el('span', 'log-actor', log.actor || ''));
+      row.appendChild(el('span', 'log-action', log.action || ''));
+      row.appendChild(el('span', 'log-target', log.target || ''));
+      row.appendChild(el('span', 'log-detail', log.detail || ''));
+      logsEl.appendChild(row);
+    });
+  }
   async function loadAll() {
-    const current = token();
-    if (!current) {
+    if (!hasSession()) {
       panel.hidden = true;
       refreshBtn.hidden = true;
       logoutBtn.hidden = true;
@@ -2250,7 +2838,7 @@ def admin_html(lang: str, config: SiteConfig) -> str:
       return;
     }
     try {
-      const headers = { 'Authorization': 'Bearer ' + current };
+      const headers = authHeaders();
       const [overviewRes, subsRes] = await Promise.all([
         fetch(MSG.overviewUrl, { headers }),
         fetch(MSG.listUrl, { headers }),
@@ -2278,29 +2866,44 @@ def admin_html(lang: str, config: SiteConfig) -> str:
           .replace('{role}', overview.me.role);
       }
       renderStats(overview.counts || {});
+      renderSettings(overview.settings || {});
       renderPending(subs.submissions || []);
       renderPublished(overview.approved || []);
-      renderUsers(overview.users || []);
+      renderUsers(overview.users || [], overview.me);
+      renderLogs(overview.logs || []);
     } catch (err) {
       show(false, MSG.actionError);
     }
   }
   refreshBtn.addEventListener('click', loadAll);
-  logoutBtn.addEventListener('click', async () => {
-    const current = token();
+  saveSettingsBtn.addEventListener('click', async () => {
     try {
-      await fetch(MSG.logoutUrl, {
+      const response = await fetch(MSG.settingsUrl, {
         method: 'POST',
-        headers: current ? { 'Authorization': 'Bearer ' + current } : {},
+        headers: Object.assign({ 'Content-Type': 'application/json' }, authHeaders()),
+        body: JSON.stringify({
+          registration_enabled: setRegistration.checked,
+          require_email_verification: setVerify.checked,
+          block_disposable_emails: setDisposable.checked,
+        }),
       });
+      const result = await response.json().catch(() => ({}));
+      if (response.ok) {
+        if (result.settings) renderSettings(result.settings);
+        show(true, MSG.settingsSaved);
+      } else {
+        show(false, result.error || MSG.actionError);
+      }
+    } catch (err) {
+      show(false, MSG.actionError);
+    }
+  });
+  logoutBtn.addEventListener('click', async () => {
+    try {
+      await fetch(MSG.logoutUrl, { method: 'POST', headers: authHeaders() });
     } catch (err) {}
     localStorage.removeItem('luna_plugin_token');
-    sessionEl.textContent = '';
-    out.hidden = true;
-    panel.hidden = true;
-    refreshBtn.hidden = true;
-    logoutBtn.hidden = true;
-    loginNote.hidden = false;
+    window.location.href = MSG.adminUrl;
   });
   loadAll();
 })();
@@ -2309,10 +2912,15 @@ def admin_html(lang: str, config: SiteConfig) -> str:
         key[len("cat_"):]: value for key, value in t.items() if key.startswith("cat_")
     }
     replacements = {
+        "__SERVER_VIEWER__": "true" if viewer else "false",
         "__OVERVIEW_URL__": json.dumps(overview_url),
         "__LIST_URL__": json.dumps(list_url),
         "__APPROVE_URL__": json.dumps(approve_url),
         "__LOGOUT_URL__": json.dumps(logout_url),
+        "__ADMIN_URL__": json.dumps(admin_url),
+        "__SETTINGS_URL__": json.dumps(settings_url),
+        "__PLUGINS_URL__": json.dumps(plugins_url),
+        "__USERS_URL__": json.dumps(users_url),
         "__EMPTY__": json.dumps(t["admin_empty"]),
         "__NEED_LOGIN__": json.dumps(t["admin_need_login"]),
         "__FORBIDDEN__": json.dumps(t["admin_forbidden"]),
@@ -2329,18 +2937,143 @@ def admin_html(lang: str, config: SiteConfig) -> str:
         "__STAT_PUBLISHED__": json.dumps(t["stat_published"]),
         "__PUBLISHED_EMPTY__": json.dumps(t["published_empty"]),
         "__USERS_EMPTY__": json.dumps(t["users_empty"]),
+        "__LOGS_EMPTY__": json.dumps(t["logs_empty"]),
         "__VERIFIED_BADGE__": json.dumps(t["verified_badge"]),
         "__UNVERIFIED_BADGE__": json.dumps(t["unverified_badge"]),
+        "__BANNED_BADGE__": json.dumps(t["banned_badge"]),
         "__AUTHOR__": json.dumps(t["author"]),
         "__DOWNLOAD__": json.dumps(t["download"]),
-        "__CATEGORY__": json.dumps(t["category"]),
+        "__DELETE_PLUGIN__": json.dumps(t["delete_plugin"]),
+        "__CONFIRM_DELETE__": json.dumps(t["confirm_delete"]),
+        "__ADMIN_DELETED__": json.dumps(t["admin_deleted"]),
+        "__BAN__": json.dumps(t["ban"]),
+        "__UNBAN__": json.dumps(t["unban"]),
+        "__BAN_PROMPT__": json.dumps(t["ban_prompt"]),
+        "__USER_BANNED__": json.dumps(t["user_banned"]),
+        "__USER_UNBANNED__": json.dumps(t["user_unbanned"]),
+        "__SETTINGS_SAVED__": json.dumps(t["settings_saved"]),
         "__CATS__": json.dumps(cats, ensure_ascii=False),
     }
     for key, value in replacements.items():
         script = script.replace(key, value)
     body += script
-    return page(f'{t["admin"]} — Luna Plugins', body, lang, config, active="admin", route="/admin")
+    return page(
+        f'{t["admin"]} — Luna Plugins',
+        body,
+        lang,
+        config,
+        active="admin",
+        route="/admin",
+        viewer=viewer,
+    )
 
+
+def profile_html(
+    lang: str,
+    config: SiteConfig,
+    viewer: Optional[dict],
+    submissions: Optional[list[dict]] = None,
+) -> str:
+    t = LABELS[lang]
+    base = config.base_path
+    if not viewer:
+        body = f"""
+<section class="section" style="max-width:820px;margin-bottom:0">
+  <p class="eyebrow"><span class="eyebrow-dot" aria-hidden="true"></span>{html.escape(t["nav_profile"])}</p>
+  <h1 class="page-title">{html.escape(t["profile_title"])}</h1>
+  <p class="page-lead">{html.escape(t["profile_login_needed"])}</p>
+  <div class="actions">
+    <a class="btn btn-primary" href="{base}/login?lang={lang}">{_icon("lock")}{html.escape(t["nav_login"])}</a>
+  </div>
+</section>
+"""
+        return page(
+            f'{t["profile_title"]} — Luna Plugins',
+            body,
+            lang,
+            config,
+            active="profile",
+            route="/profile",
+            viewer=None,
+        )
+
+    role_label = t["role_admin"] if viewer.get("role") == "admin" else t["role_user"]
+    initial = html.escape((viewer.get("username") or "?")[:1].upper())
+    username = html.escape(viewer.get("username") or "")
+    email = html.escape(viewer.get("email") or "")
+    created = html.escape(viewer.get("created_at") or "")
+    language = html.escape(viewer.get("language") or lang)
+    verified = bool(viewer.get("verified"))
+    verify_badge = t["verified_badge"] if verified else t["unverified_badge"]
+    target = f"{base}/admin?lang={lang}" if viewer.get("role") == "admin" else f"{base}/upload?lang={lang}"
+    target_label = t["nav_admin"] if viewer.get("role") == "admin" else t["nav_upload"]
+    subs = submissions or []
+    cards = []
+    for item in subs:
+        manifest = item.get("manifest") or {}
+        name = html.escape(manifest.get("name") or item.get("plugin_id") or "")
+        plugin_id = html.escape(str(manifest.get("id") or item.get("plugin_id") or ""))
+        version = html.escape(str(manifest.get("version") or item.get("version") or ""))
+        category = html.escape(
+            str(manifest.get("category") or "Other")
+        )
+        status = html.escape(str(item.get("status") or ""))
+        created_at = html.escape(str(item.get("created_at") or ""))
+        note = html.escape(str(item.get("note") or ""))
+        note_html = f'<div class="muted">{note}</div>' if note else ""
+        cards.append(
+            f'<article class="card submission-card">'
+            f'<div class="plugin-head"><div><h3>{name}</h3>'
+            f'<div class="plugin-id">{plugin_id} · v{version}</div></div>'
+            f'<span class="tag">{status}</span></div>'
+            f'<div class="plugin-meta" style="margin-top:0;padding-top:8px;border-top:0">'
+            f'<span>{category}</span><span class="spacer"></span><span>{created_at}</span></div>'
+            f'{note_html}</article>'
+        )
+    if cards:
+        subs_html = f'<div class="plugin-grid">{"".join(cards)}</div>'
+    else:
+        subs_html = f'<div class="card" style="padding:18px"><p class="plugin-desc" style="margin:0">{html.escape(t["profile_no_submissions"])}</p></div>'
+    body = f"""
+<section class="section" style="max-width:960px;margin-bottom:0">
+  <p class="eyebrow"><span class="eyebrow-dot" aria-hidden="true"></span>{html.escape(t["nav_profile"])}</p>
+  <h1 class="page-title">{html.escape(t["profile_title"])}</h1>
+  <div class="card form-card is-wide" style="max-width:960px;margin-bottom:18px">
+    <div style="display:flex;align-items:center;gap:16px;flex-wrap:wrap">
+      <span class="account-avatar" style="width:64px;height:64px;font-size:26px">{initial}</span>
+      <div style="min-width:0">
+        <h2 style="margin:0 0 2px;font-size:24px;letter-spacing:-0.02em">{username}</h2>
+        <p class="plugin-desc" style="margin:0 0 6px;overflow-wrap:anywhere">{email}</p>
+        <div class="admin-badges" style="justify-content:flex-start">
+          <span class="tag">{html.escape(role_label)}</span>
+          <span class="tag">{html.escape(verify_badge)}</span>
+          <span class="tag">{language}</span>
+        </div>
+      </div>
+    </div>
+    <p class="muted" style="margin:14px 0 0">{html.escape(t["profile_member_since"])}: {created}</p>
+    <div class="actions" style="margin:14px 0 0">
+      <a class="btn" href="{target}">{_icon("code")}{html.escape(target_label)}</a>
+    </div>
+  </div>
+  <section class="admin-section">
+    <header class="admin-section-head">
+      <h2>{html.escape(t["profile_submissions_title"])}</h2>
+      <span class="tag">{len(subs)}</span>
+    </header>
+    {subs_html}
+  </section>
+</section>
+"""
+    return page(
+        f'{t["profile_title"]} — Luna Plugins',
+        body,
+        lang,
+        config,
+        active="profile",
+        route="/profile",
+        viewer=viewer,
+    )
 
 
 # ── HTTP server ─────────────────────────────────────────────────────────────
@@ -2466,20 +3199,29 @@ class Handler(BaseHTTPRequestHandler):
         query = parse_qs(parsed.query)
         lang = pick_lang(query, self.headers.get("Accept-Language", ""))
         base = self.reg.config.base_path
+        page_routes = {"/", "/index.html", "/register", "/login", "/upload", "/admin", "/profile", "/verify"}
+        viewer = self.reg.session_user(self._token()) if path in page_routes else None
+        settings = self.reg.get_settings() if path in ("/", "/index.html", "/register", "/login") else None
         if path in ("/", "/index.html"):
-            self._send_html(landing_html(self.reg.public_catalog(), lang, self.reg.config))
+            self._send_html(
+                landing_html(self.reg.public_catalog(), lang, self.reg.config, viewer, settings)
+            )
             return
         if path == "/register":
-            self._send_html(auth_html(lang, True, self.reg.config))
+            self._send_html(auth_html(lang, True, self.reg.config, viewer, settings))
             return
         if path == "/login":
-            self._send_html(auth_html(lang, False, self.reg.config))
+            self._send_html(auth_html(lang, False, self.reg.config, viewer, settings))
             return
         if path == "/upload":
-            self._send_html(upload_html(lang, self.reg.config))
+            self._send_html(upload_html(lang, self.reg.config, viewer))
             return
         if path == "/admin":
-            self._send_html(admin_html(lang, self.reg.config))
+            self._send_html(admin_html(lang, self.reg.config, viewer))
+            return
+        if path == "/profile":
+            subs = self.reg.user_submissions(viewer["id"]) if viewer else []
+            self._send_html(profile_html(lang, self.reg.config, viewer, subs))
             return
         if path == "/verify":
             token = (query.get("token") or [""])[0]
@@ -2498,7 +3240,15 @@ class Handler(BaseHTTPRequestHandler):
 </section>
 """
             self._send_html(
-                page(f'{t["verify_ok_title"]} — Luna Plugins', verify_body, lang, self.reg.config, active="login", route="/verify")
+                page(
+                    f'{t["verify_ok_title"]} — Luna Plugins',
+                    verify_body,
+                    lang,
+                    self.reg.config,
+                    active="login",
+                    route="/verify",
+                    viewer=viewer,
+                )
             )
             return
         if path == "/api/v1/plugins.json":
@@ -2511,12 +3261,28 @@ class Handler(BaseHTTPRequestHandler):
             )
             self._send_json({"categories": categories})
             return
+        if path == "/api/v1/settings":
+            self._send_json(self.reg.public_settings())
+            return
         if path == "/api/me":
             self._send_json({"user": self._require_user()})
             return
         if path == "/api/admin/overview":
             user = self._require_user(admin=True)
             self._send_json(self.reg.admin_overview(user))
+            return
+        if path == "/api/admin/settings":
+            self._require_user(admin=True)
+            self._send_json({"settings": self.reg.get_settings()})
+            return
+        if path == "/api/admin/logs":
+            self._require_user(admin=True)
+            limit_raw = (query.get("limit") or ["100"])[0]
+            try:
+                limit = int(limit_raw)
+            except ValueError:
+                limit = 100
+            self._send_json({"logs": self.reg.admin_logs(limit)})
             return
         if path == "/api/admin/submissions":
             self._require_user(admin=True)
@@ -2556,7 +3322,11 @@ class Handler(BaseHTTPRequestHandler):
                 str(data.get("password", "")),
                 str(data.get("language", "pl")),
             )
-            message = "Konto utworzone. Sprawdź e-mail i kliknij link weryfikacyjny."
+            message = (
+                "Konto utworzone i aktywne."
+                if user.get("verified")
+                else "Konto utworzone. Sprawdź e-mail i kliknij link weryfikacyjny."
+            )
             result = {"ok": True, "message": message, **user}
             self._send_json(result, 201)
             return
@@ -2575,7 +3345,9 @@ class Handler(BaseHTTPRequestHandler):
             token = self._token()
             if token:
                 self.reg.logout(token)
-            self._send_json({"ok": True})
+            cookie_path = self.reg.config.base_path or "/"
+            cookie = f"luna_session=; HttpOnly; SameSite=Lax; Path={cookie_path}; Max-Age=0"
+            self._send_json({"ok": True}, extra_headers={"Set-Cookie": cookie})
             return
         if path == "/api/plugins":
             user = self._require_user()
@@ -2596,6 +3368,37 @@ class Handler(BaseHTTPRequestHandler):
                 data = self._json_body()
                 result = self.reg.moderate(
                     user, submission_id, rest[1] == "approve", str(data.get("note", ""))
+                )
+                self._send_json(result)
+                return
+        if path == "/api/admin/settings":
+            user = self._require_user(admin=True)
+            data = self._json_body()
+            if isinstance(data.get("settings"), dict):
+                data = data["settings"]
+            updated = self.reg.update_settings(user, data)
+            self._send_json({"ok": True, "settings": updated})
+            return
+        if path.startswith("/api/admin/plugins/"):
+            user = self._require_user(admin=True)
+            rest = path[len("/api/admin/plugins/"):].split("/")
+            if len(rest) == 3 and rest[2] in ("remove", "delete"):
+                result = self.reg.delete_plugin(
+                    user, unquote(rest[0]), unquote(rest[1])
+                )
+                self._send_json(result)
+                return
+        if path.startswith("/api/admin/users/"):
+            user = self._require_user(admin=True)
+            rest = path[len("/api/admin/users/"):].split("/")
+            if len(rest) == 2 and rest[1] in ("ban", "unban"):
+                try:
+                    target_id = int(rest[0])
+                except ValueError:
+                    raise SiteError("Nieprawidłowy identyfikator użytkownika.", 400) from None
+                data = self._json_body()
+                result = self.reg.set_user_ban(
+                    user, target_id, rest[1] == "ban", str(data.get("reason", ""))
                 )
                 self._send_json(result)
                 return

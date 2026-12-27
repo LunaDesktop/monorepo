@@ -117,7 +117,9 @@ Ready-to-copy production files (systemd unit + nginx snippet for `/plugins` on
   non-empty `placements`, `category` in `Widgets/System/Media/Productivity/Development/Other`,
   `permissions` subset of `network`, `api = 1`.
 
-Submissions start as `pending`. An administrator approves or rejects them:
+Submissions start as `pending`. An administrator approves or rejects them
+(and can ban/unban users, remove published plugins, change registration
+settings and inspect the audit log) from `/plugins/admin`:
 
 ```bash
 curl -X POST -H "Authorization: Bearer $ADMIN_TOKEN" \
@@ -146,6 +148,7 @@ Approved plugins appear in `GET /api/v1/plugins.json` and are downloadable from
 |---|---|---|---|
 | GET | `/api/v1/plugins.json` | — | public approved catalog (`luna-plugin` / Store) |
 | GET | `/api/v1/categories.json` | — | categories |
+| GET | `/api/v1/settings` | — | public registration settings |
 | GET | `/api/v1/plugins/<id>/<version>.tar.gz` | — | download archive |
 | POST | `/api/register` | — | `{username,email,password,language}` |
 | GET | `/verify?token=...` | — | confirm e-mail |
@@ -154,10 +157,16 @@ Approved plugins appear in `GET /api/v1/plugins.json` and are downloadable from
 | POST | `/api/logout` | Bearer | invalidate session |
 | GET | `/api/me` | Bearer | current user |
 | POST | `/api/plugins` | Bearer + verified | upload `.tar.gz` |
-| GET | `/api/admin/overview` | admin | stats, users and published plugins |
+| GET | `/api/admin/overview` | admin | stats, users, published plugins, logs and settings |
+| GET | `/api/admin/settings` | admin | registration settings |
+| POST | `/api/admin/settings` | admin | update `registration_enabled`, `require_email_verification`, `block_disposable_emails` |
+| GET | `/api/admin/logs?limit=100` | admin | audit log |
 | GET | `/api/admin/submissions?status=pending` | admin | moderation queue |
 | POST | `/api/admin/submissions/<id>/approve` | admin | publish |
 | POST | `/api/admin/submissions/<id>/reject` | admin | reject |
+| POST | `/api/admin/plugins/<id>/<version>/remove` | admin | remove a published plugin |
+| POST | `/api/admin/users/<id>/ban` | admin | ban a user (invalidates sessions) |
+| POST | `/api/admin/users/<id>/unban` | admin | lift a ban |
 
 All JSON responses are UTF-8. The catalog is in the same shape expected by
 `libluna-plugins` (`Manifest` fields + `download_url`, `sha256`, `size`,

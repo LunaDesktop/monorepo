@@ -127,6 +127,169 @@ class SiteTests(unittest.TestCase):
         self.assertEqual(status, 200, payload)
         return payload["token"]
 
+    def test_ban_and_unban_user(self) -> None:
+        token = self.register_and_login("banme", "banme@example.org")
+        _, admin_payload = self.json_request(
+            "POST",
+            "/api/login",
+            {"username": "admin", "password": "admin-password-123"},
+        )
+        admin_token = admin_payload["token"]
+        status, overview = self.json_request(
+            "GET", "/api/admin/overview", headers={"Authorization": f"Bearer {admin_token}"}
+        )
+        target = next(u for u in overview["users"] if u["username"] == "banme")
+
+        status, banned = self.json_request(
+            "POST",
+            f"/api/admin/users/{target['id']}/ban",
+            {"reason": "test ban"},
+            headers={"Authorization": f"Bearer {admin_token}"},
+        )
+        self.assertEqual(status, 200, banned)
+        self.assertTrue(banned["banned"])
+
+        status, payload = self.json_request(
+            "POST", "/api/login", {"username": "banme", "password": "secret-password-1"}
+        )
+        self.assertEqual(status, 403, payload)
+        status, _, _ = self.request("GET", "/api/me", headers={"Authorization": f"Bearer {token}"})
+        self.assertEqual(status, 401)
+
+        status, unbanned = self.json_request(
+            "POST",
+            f"/api/admin/users/{target['id']}/unban",
+            {},
+            headers={"Authorization": f"Bearer {admin_token}"},
+        )
+        self.assertEqual(status, 200, unbanned)
+        self.assertFalse(unbanned["banned"])
+        status, payload = self.json_request(
+            "POST", "/api/login", {"username": "banme", "password": "secret-password-1"}
+        )
+        self.assertEqual(status, 200, payload)
+
+    def test_delete_plugin_and_logs(self) -> None:
+        token = self.register_and_login("deleter", "deleter@example.org")
+        archive = plugin_archive(base_manifest(id="todelete", version="1.0.0"))
+        status, raw, _ = self.request(
+            "POST",
+            "/api/plugins",
+            raw_body=archive,
+            headers={"Authorization": f"Bearer {token}", "Content-Type": "application/gzip"},
+        )
+        self.assertEqual(status, 201, raw)
+        submission = json.loads(raw.decode("utf-8"))
+        _, admin_payload = self.json_request(
+            "POST",
+            "/api/login",
+            {"username": "admin", "password": "admin-password-123"},
+        )
+        admin_token = admin_payload["token"]
+        status, _ = self.json_request(
+            "POST",
+            f"/api/admin/submissions/{submission['id']}/approve",
+            {},
+            headers={"Authorization": f"Bearer {admin_token}"},
+        )
+        self.assertEqual(status, 200)
+
+        status, deleted = self.json_request(
+            "POST",
+            "/api/admin/plugins/todelete/1.0.0/remove",
+            {},
+            headers={"Authorization": f"Bearer {admin_token}"},
+        )
+        self.assertEqual(status, 200, deleted)
+        _, raw, _ = self.request("GET", "/api/v1/plugins.json")
+        catalog = json.loads(raw.decode("utf-8"))
+        self.assertFalse(any(p["id"] == "todelete" for p in catalog["plugins"]))
+
+        status, overview = self.json_request(
+            "GET", "/api/admin/overview", headers={"Authorization": f"Bearer {admin_token}"}
+        )
+        self.assertEqual(status, 200)
+        actions = {entry["action"] for entry in overview["logs"]}
+        self.assertIn("plugin.approve", actions)
+        self.assertIn("plugin.delete", actions)
+
+    def test_registration_settings_toggle(self) -> None:
+        _, admin_payload = self.json_request(
+            "POST",
+            "/api/login",
+            {"username": "admin", "password": "admin-password-123"},
+        )
+        admin_token = admin_payload["token"]
+        try:
+            status, payload = self.json_request(
+                "POST",
+                "/api/admin/settings",
+                {"registration_enabled": False},
+                headers={"Authorization": f"Bearer {admin_token}"},
+            )
+            self.assertEqual(status, 200, payload)
+            status, payload = self.json_request(
+                "POST",
+                "/api/register",
+                {
+                    "username": "closed",
+                    "email": "closed@example.org",
+                    "password": "secret-password-1",
+                    "language": "en",
+                },
+            )
+            self.assertEqual(status, 403, payload)
+
+            status, payload = self.json_request(
+                "POST",
+                "/api/admin/settings",
+                {"registration_enabled": True, "require_email_verification": False},
+                headers={"Authorization": f"Bearer {admin_token}"},
+            )
+            self.assertEqual(status, 200, payload)
+            status, payload = self.json_request(
+                "POST",
+                "/api/register",
+                {
+                    "username": "instant",
+                    "email": "instant@example.org",
+                    "password": "secret-password-1",
+                    "language": "en",
+                },
+            )
+            self.assertEqual(status, 201, payload)
+            self.assertTrue(payload["verified"])
+            status, payload = self.json_request(
+                "POST", "/api/login", {"username": "instant", "password": "secret-password-1"}
+            )
+            self.assertEqual(status, 200, payload)
+        finally:
+            self.json_request(
+                "POST",
+                "/api/admin/settings",
+                {
+                    "registration_enabled": True,
+                    "require_email_verification": True,
+                    "block_disposable_emails": True,
+                },
+                headers={"Authorization": f"Bearer {admin_token}"},
+            )
+
+    def test_logged_in_navigation_shows_profile(self) -> None:
+        token = self.register_and_login("navuser", "navuser@example.org")
+        status, raw, headers = self.request("GET", "/", headers={"Authorization": f"Bearer {token}"})
+        self.assertEqual(status, 200)
+        html = raw.decode("utf-8")
+        self.assertIn("nav-logout", html)
+        self.assertIn("navuser", html)
+        self.assertNotIn('href="/login', html)
+        self.assertNotIn('href="/register', html)
+        status, raw, _ = self.request(
+            "GET", "/profile", headers={"Authorization": f"Bearer {token}"}
+        )
+        self.assertEqual(status, 200)
+        self.assertIn("navuser@example.org", raw.decode("utf-8"))
+
     def test_disposable_email_is_rejected(self) -> None:
         status, payload = self.json_request(
             "POST",
