@@ -13,6 +13,7 @@
 pub mod install;
 pub mod manifest;
 pub mod net;
+pub mod prefs;
 pub mod runtime;
 
 pub use install::{
@@ -23,6 +24,7 @@ pub use manifest::{
     has_image_extension, valid_setting_key, Localized, Manifest, Placement, SettingOption,
     SettingSpec, SettingValue, PLUGIN_API,
 };
+pub use prefs::{apply_style, PluginPreference, PluginPrefs, WidgetStyle, PREFS_FILE};
 pub use runtime::{
     load_plugin_locale, Plugin, PluginManager, RenderedWidget, WidgetItem, WidgetView,
 };

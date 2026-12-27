@@ -101,6 +101,21 @@ Setting values are edited in **Settings → Plugins** and saved to
 `~/.config/luna/plugins/<id>.json`; `label_key`/`description_key` refer to keys
 in the plugin's translation files.
 
+### Widget visibility and style
+
+**Settings → Plugins** lists every installed plugin with:
+
+- a **Show plugin** master switch,
+- per-placement switches from `plugin.json` (`Desktop`, `Panel`, `Calendar
+  popup`, `Settings popup`, `Notifications popup`) — e.g. keep the weather
+  widget only in `popup-settings` and hide it on the desktop,
+- **Widget style**: accent colour override (`#rrggbb` or empty = plugin/theme
+  colour), **Compact card**, and visibility switches for title, subtitle, body,
+  item rows and the progress bar.
+
+Preferences are stored in `~/.config/luna/plugins/prefs.json` and picked up live
+by the desktop and shell (within ~1 s).
+
 The sandbox removes `os`, `io`, `package`, `debug`, `require`, `dofile`,
 `loadfile`, `load` and `collectgarbage`. Plugins cannot access files or spawn
 processes.

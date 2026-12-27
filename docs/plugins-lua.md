@@ -151,6 +151,21 @@ Wtyczki**. Wartości są zapisywane do `~/.config/luna/plugins/<id>.json`, a
 skrypt czyta je w `ctx.config`. `label_key`/`description_key` wskazują klucze w
 plikach tłumaczeń wtyczki (np. `settings.city`).
 
+### Wyświetlanie i styl widgetu
+
+**Ustawienia → Wtyczki** listują każdą zainstalowaną wtyczkę razem z:
+
+- przełącznikiem **Pokaż wtyczkę** (globalne włączenie/wyłączenie),
+- przełącznikami miejsc z `plugin.json` (`Pulpit`, `Panel`, `Wyskakujący
+  kalendarz`, `Wyskakujące ustawienia`, `Wyskakujące powiadomienia`) — możesz
+  np. zostawić wtyczkę tylko w `popup-settings` i ukryć na pulpicie,
+- sekcją **Styl widgetu**: nadpisanie koloru akcentu (`#rrggbb` albo puste =
+  kolor wtyczki/motywu), tryb **Kompaktowa karta**, oraz przełączniki
+  widoczności tytułu, podtytułu, treści, wierszy danych i paska postępu.
+
+Preferencje są zapisywane w `~/.config/luna/plugins/prefs.json` i stosowane
+przez pulpit oraz powłokę na żywo (zmiana widoczna w ciągu ~1 s).
+
 **Piaskownica:** `os`, `io`, `package`, `debug`, `require`, `dofile`,
 `loadfile`, `load`, `collectgarbage` są ustawione na `nil`. Wtyczka nie ma
 dostępu do plików ani procesów. Sieć jest tylko przez `luna.http_get`.

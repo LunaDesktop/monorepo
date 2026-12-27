@@ -8,6 +8,7 @@ use mlua::{Lua, Table, Value};
 use serde::{Deserialize, Serialize};
 
 use crate::manifest::{Manifest, Placement};
+use crate::prefs::{apply_style, PluginPrefs, WidgetStyle};
 use crate::PluginError;
 
 /// One key/value row rendered under the widget body.
@@ -63,6 +64,8 @@ pub struct RenderedWidget {
     pub description: String,
     pub category: String,
     pub view: WidgetView,
+    /// User style overrides (compact mode, accent, hidden sections).
+    pub style: WidgetStyle,
 }
 
 struct CachedRender {
@@ -471,15 +474,18 @@ pub struct PluginManager {
     config_dir: PathBuf,
     plugins: Vec<Plugin>,
     errors: HashMap<PathBuf, String>,
+    prefs: PluginPrefs,
 }
 
 impl PluginManager {
     pub fn load(plugins_dir: PathBuf, config_dir: PathBuf) -> Self {
+        let prefs = PluginPrefs::load(&config_dir);
         let mut manager = Self {
             plugins_dir,
             config_dir,
             plugins: Vec::new(),
             errors: HashMap::new(),
+            prefs,
         };
         manager.reload();
         manager
@@ -562,21 +568,48 @@ impl PluginManager {
             if !plugin.manifest.placements.contains(&placement) {
                 continue;
             }
-            let view = plugin.render(now, locale);
+            let pref = self.prefs.preference(&plugin.manifest.id);
+            if !pref.allows_placement(placement, &plugin.manifest.placements) {
+                continue;
+            }
+            let mut view = plugin.render(now, locale);
+            apply_style(&mut view, &pref.style);
             out.push(RenderedWidget {
                 plugin_id: plugin.manifest.id.clone(),
                 name: plugin.manifest.display_name(locale),
                 description: plugin.manifest.display_description(locale),
                 category: plugin.manifest.category_label(locale),
                 view,
+                style: pref.style,
             });
         }
         out
     }
 
+    /// Current user display/style preferences.
+    pub fn prefs(&self) -> &PluginPrefs {
+        &self.prefs
+    }
+
+    /// Mutable preferences (call [`PluginManager::save_prefs`] afterwards).
+    pub fn prefs_mut(&mut self) -> &mut PluginPrefs {
+        &mut self.prefs
+    }
+
+    /// Save preferences to `prefs.json` in the config directory.
+    pub fn save_prefs(&self) -> Result<(), PluginError> {
+        self.prefs.save(&self.config_dir)
+    }
+
+    /// Reload preferences from disk (e.g. after editing them in Settings).
+    pub fn reload_prefs(&mut self) {
+        self.prefs = PluginPrefs::load(&self.config_dir);
+    }
+
     /// Clear every render cache (e.g. after installing/removing a plugin).
     pub fn refresh(&mut self) {
         self.reload();
+        self.reload_prefs();
     }
 }
 
@@ -776,5 +809,68 @@ mod tests {
         let de = manager.render_at(Placement::Desktop, "de", Instant::now());
         assert_eq!(de[0].view.title, "Weather");
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn prefs_filter_placements_and_apply_style() {
+        let root = temp_dir("prefs");
+        let config = temp_dir("prefs-cfg");
+        write_plugin(
+            &root,
+            "styled",
+            &["desktop", "popup-settings"],
+            r##"
+            function render(ctx)
+                return {
+                    title = "Weather",
+                    subtitle = "Warszawa",
+                    body = "Clear",
+                    accent = "#4aa3ff",
+                    progress = 0.5,
+                    items = { { label = "Humidity", value = "50%" } },
+                }
+            end
+            "##,
+            None,
+        );
+        std::fs::write(
+            config.join("prefs.json"),
+            r##"{
+                "version": 1,
+                "plugins": {
+                    "styled": {
+                        "enabled": true,
+                        "placements": ["popup-settings"],
+                        "style": {
+                            "accent": "#112233",
+                            "compact": true,
+                            "show_subtitle": false,
+                            "show_items": false
+                        }
+                    }
+                }
+            }"##,
+        )
+        .unwrap();
+        let mut manager = PluginManager::load(root.clone(), config.clone());
+        assert!(manager
+            .render_at(Placement::Desktop, "en", Instant::now())
+            .is_empty());
+        let widgets = manager.render_at(Placement::PopupSettings, "en", Instant::now());
+        assert_eq!(widgets.len(), 1);
+        let widget = &widgets[0];
+        assert_eq!(widget.view.title, "Weather");
+        assert_eq!(widget.view.subtitle, "");
+        assert_eq!(widget.view.body, "Clear");
+        assert_eq!(widget.view.accent.as_deref(), Some("#112233"));
+        assert!(widget.view.items.is_empty());
+        assert!(widget.style.compact);
+
+        manager.prefs_mut().set_enabled("styled", false);
+        assert!(manager
+            .render_at(Placement::PopupSettings, "en", Instant::now())
+            .is_empty());
+        let _ = std::fs::remove_dir_all(root);
+        let _ = std::fs::remove_dir_all(config);
     }
 }
