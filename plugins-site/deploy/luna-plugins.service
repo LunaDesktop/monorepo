@@ -1,0 +1,25 @@
+[Unit]
+Description=Luna Lua Plugin Registry (luna.paganlinux.eu)
+After=network.target nginx.service
+Wants=network.target
+
+[Service]
+Type=simple
+User=luna-plugins
+Group=luna-plugins
+WorkingDirectory=/opt/luna-plugins
+EnvironmentFile=/etc/luna-plugins.conf
+ExecStart=/usr/bin/python3 /opt/luna-plugins/luna_plugins_site.py serve --host 127.0.0.1 --port 8091
+Restart=always
+RestartSec=5
+# sendmail/postdrop is setgid; local mail fallback needs this (like pagan-web).
+NoNewPrivileges=false
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/luna-plugins /var/spool/postfix/maildrop /var/spool/postfix/public
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

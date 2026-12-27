@@ -37,7 +37,7 @@ local testing). Production must send real e-mail via SMTP.
 | `LUNA_SITE_DB` | `$DATA/registry.sqlite3` | SQLite database |
 | `LUNA_SITE_STORAGE` | `$DATA/storage` | pending/approved archives |
 | `LUNA_SITE_PUBLIC_URL` | `https://luna.paganlinux.eu` | canonical base URL in links |
-| `LUNA_SITE_SMTP_HOST` | empty | SMTP host; empty logs verification links |
+| `LUNA_SITE_SMTP_HOST` | empty | SMTP host; when disabled/empty, delivery falls back to local `sendmail` (or logs the link in dev) |
 | `LUNA_SITE_SMTP_PORT` | `587` | SMTP port |
 | `LUNA_SITE_SMTP_USER` | empty | SMTP login |
 | `LUNA_SITE_SMTP_PASSWORD` | empty | SMTP password |
@@ -92,6 +92,11 @@ location ^~ /api/v1/plugins/ {
 Do not expose the service without HTTPS — session tokens travel in
 `Authorization: Bearer` headers. Run it as an unprivileged user with
 `StateDirectory=luna-plugins` / writable `LUNA_SITE_DATA`.
+
+Ready-to-copy production files (systemd unit + nginx snippet for `/plugins` on
+`luna.paganlinux.eu`) live in [`deploy/`](deploy/). The unit keeps
+`NoNewPrivileges=false` and writable postfix spool paths because the local
+`sendmail` fallback uses the setgid `postdrop` helper.
 
 ## Plugin upload contract
 
