@@ -798,6 +798,7 @@ def valid_relative_path(path: str) -> bool:
 
 LABELS = {
     "pl": {
+        "skip": "Przejdź do treści",
         "title": "Luna Plugins — zweryfikowane wtyczki Lua",
         "subtitle": "Widgety do pulpitu, kalendarza i panelu ustawień.",
         "register": "Rejestracja",
@@ -809,14 +810,117 @@ LABELS = {
         "email": "E-mail",
         "password": "Hasło",
         "send": "Wyślij",
-        "download": "Pobierz",
+        "download": "Pobierz .tar.gz",
         "category": "Kategoria",
         "pending": "Oczekujące zgłoszenia",
         "approve": "Akceptuj",
         "reject": "Odrzuć",
         "logout": "Wyloguj",
+        "brand": "Luna",
+        "crumb": "Wtyczki",
+        "titlebar_center": "Luna · libLuna · Wtyczki",
+        "docs": "Dokumentacja",
+        "theme_light": "Jasny",
+        "theme_dark": "Ciemny",
+        "theme_auto": "Auto",
+        "accent_label": "Kolor akcentu",
+        "accent_title": "Kolor akcentu",
+        "accent_sub": "tak jak w Ustawieniach Luny",
+        "accent_note": "Wygląd to tokeny, nie stałe rozsiane po kodzie. Zmiana akcentu tutaj działa tak samo jak w Lunie — tylko na tej stronie.",
+        "nav_registry": "Rejestr",
+        "nav_account": "Konto",
+        "nav_developer": "Dla deweloperów",
+        "nav_catalog": "Katalog wtyczek",
+        "nav_upload": "Dodaj wtyczkę",
+        "nav_login": "Zaloguj się",
+        "nav_register": "Utwórz konto",
+        "nav_admin": "Panel administratora",
+        "nav_docs": "Dokumentacja wtyczek",
+        "nav_git": "Kod źródłowy",
+        "nav_main": "Strona Luny",
+        "status_title": "Zweryfikowany rejestr",
+        "status_text": "Każda wtyczka ma potwierdzonego autora i akceptację administratora.",
+        "status_link": "Zobacz katalog",
+        "repo_git": "git.paganlinux.eu/luna",
+        "repo_github": "GitHub (mirror)",
+        "hero_eyebrow": "Rejestr wtyczek Lua",
+        "hero_title": "Wtyczki, które ożywiają pulpit.",
+        "hero_lead": "<strong>Luna Plugins</strong> to zweryfikowany rejestr wtyczek Lua 5.4 do środowiska Luna. Widgety trafiają na pulpit, panel, kalendarz, ustawienia i powiadomienia — w motywie i języku użytkownika.",
+        "cta_upload": "Dodaj wtyczkę",
+        "cta_register": "Utwórz konto",
+        "cta_repo": "Kod projektu",
+        "hero_note": "Lua 5.4 · sandbox bez os/io/package · weryfikacja e-mail i akceptacja administratora",
+        "catalog_eyebrow": "Katalog",
+        "catalog_title": "Zweryfikowane wtyczki",
+        "catalog_lead": "Katalog jest tym samym plikiem JSON, który pobiera luna-plugin i Luna Store. Kategorie działają też jako filtr na stronie Plugins w sklepie.",
+        "catalog_empty_title": "Katalog jest jeszcze pusty",
+        "catalog_empty_text": "Pierwsza wtyczka pojawi się tutaj po przesłaniu archiwum, weryfikacji autora i akceptacji administratora.",
+        "catalog_empty_cta": "Dodaj pierwszą wtyczkę",
+        "all_categories": "Wszystkie",
+        "cat_Widgets": "Widgety",
+        "cat_System": "System",
+        "cat_Media": "Media",
+        "cat_Productivity": "Produktywność",
+        "cat_Development": "Programowanie",
+        "cat_Other": "Inne",
+        "author": "Autor",
+        "feat_widgets_title": "Widgety wszędzie",
+        "feat_widgets_text": "Desktop, panel, kalendarz, szybkie ustawienia i powiadomienia — jedno miejsce deklaracji w plugin.json.",
+        "feat_sandbox_title": "Bezpieczny sandbox",
+        "feat_sandbox_text": "Lua 5.4 bez dostępu do plików, procesów i modułów. Sieć tylko wtedy, gdy manifest deklaruje uprawnienie network.",
+        "feat_store_title": "Sklep i CLI",
+        "feat_store_text": "luna-plugin instaluje, aktualizuje i usuwa wtyczki; Luna Store pokazuje je na stronie Plugins z filtrem kategorii.",
+        "api_eyebrow": "Dla twórców",
+        "api_title": "Zainstaluj i przetestuj",
+        "api_lead": "Opublikowane wtyczki są w jednym katalogu JSON. Do instalacji wystarczy luna-plugin, a do podglądu widgetu — zwykły CLI.",
+        "api_card_label": "bash · luna-plugin",
+        "api_copy": "Kopiuj",
+        "api_copied": "Skopiowano",
+        "api_toast": "Komendy skopiowane do schowka.",
+        "api_notes_title": "Jak oddać wtyczkę",
+        "api_note_1": "Zarejestruj konto i potwierdź e-mail (adresy tymczasowe są blokowane).",
+        "api_note_2": "Przygotuj archiwum .tar.gz z plugin.json i plikiem Lua.",
+        "api_note_3": "Wyślij je w panelu, a administrator zaakceptuje wersję.",
+        "api_note_4": "Po akceptacji wtyczka pojawi się w katalogu i w Luna Store.",
+        "auth_lead_register": "Konto autora jest potrzebne do wysyłania wtyczek. Po rejestracji sprawdź e-mail i kliknij link weryfikacyjny.",
+        "auth_lead_login": "Zaloguj się, aby wysłać wtyczkę lub wejść do panelu administratora.",
+        "auth_lang": "Język",
+        "login_submit": "Zaloguj się",
+        "register_submit": "Utwórz konto",
+        "auth_success_login": "Zalogowano. Przenoszę do panelu wtyczek…",
+        "auth_success_register": "Konto utworzone. Sprawdź e-mail i kliknij link weryfikacyjny.",
+        "auth_error": "Nie udało się wykonać żądania.",
+        "upload_lead": "Wgraj archiwum .tar.gz z manifestem plugin.json i skryptem Lua. Nowa wersja czeka na akceptację administratora.",
+        "upload_file": "Archiwum wtyczki",
+        "upload_submit": "Wyślij do akceptacji",
+        "upload_need_login": "Najpierw zaloguj się jako autor wtyczki.",
+        "upload_success": "Wysłano {id} w wersji {version}. Status: oczekuje na akceptację.",
+        "upload_error": "Nie udało się wysłać wtyczki.",
+        "upload_requirements_title": "Wymagania archiwum",
+        "upload_req_1": "plugin.json z polami id, name, version, entry, placements, category i api = 1",
+        "upload_req_2": "kategoria: Widgets, System, Media, Productivity, Development lub Other",
+        "upload_req_3": "bez ścieżek .., dowiązań symbolicznych i urządzeń",
+        "upload_req_4": "maks. 8 MiB archiwum, 16 MiB po rozpakowaniu, 256 plików",
+        "admin_lead": "Zgłoszenia wtyczek czekające na akceptację. Po zatwierdzeniu trafiają do publicznego katalogu.",
+        "admin_need_login": "Zaloguj się kontem administratora, aby zobaczyć zgłoszenia.",
+        "admin_empty": "Brak oczekujących zgłoszeń.",
+        "admin_loading": "Ładowanie zgłoszeń…",
+        "admin_approved": "Zaakceptowano wtyczkę.",
+        "admin_rejected": "Odrzucono zgłoszenie.",
+        "admin_action_error": "Nie udało się zaktualizować zgłoszenia.",
+        "admin_submitted": "Wysłano",
+        "verify_ok_title": "E-mail potwierdzony",
+        "verify_ok_text": "Konto {username} jest aktywne. Możesz się zalogować i wysyłać wtyczki.",
+        "verify_login": "Zaloguj się",
+        "footer_note": "Wtyczki Lua dla Luny · weryfikacja i moderacja · bez trackerów",
+        "footer_catalog": "Katalog",
+        "footer_git": "Git",
+        "footer_github": "GitHub",
+        "footer_main": "luna.paganlinux.eu",
+        "footer_docs": "Dokumentacja",
     },
     "en": {
+        "skip": "Skip to content",
         "title": "Luna Plugins — verified Lua plugins",
         "subtitle": "Widgets for the desktop, calendar and settings popup.",
         "register": "Register",
@@ -828,14 +932,117 @@ LABELS = {
         "email": "E-mail",
         "password": "Password",
         "send": "Submit",
-        "download": "Download",
+        "download": "Download .tar.gz",
         "category": "Category",
         "pending": "Pending submissions",
         "approve": "Approve",
         "reject": "Reject",
         "logout": "Log out",
+        "brand": "Luna",
+        "crumb": "Plugins",
+        "titlebar_center": "Luna · libLuna · Plugins",
+        "docs": "Documentation",
+        "theme_light": "Light",
+        "theme_dark": "Dark",
+        "theme_auto": "Auto",
+        "accent_label": "Accent colour",
+        "accent_title": "Accent colour",
+        "accent_sub": "same as Luna Settings",
+        "accent_note": "Appearance is tokens, not constants scattered through the code. Changing the accent here works like in Luna — for this page only.",
+        "nav_registry": "Registry",
+        "nav_account": "Account",
+        "nav_developer": "For developers",
+        "nav_catalog": "Plugin catalog",
+        "nav_upload": "Upload plugin",
+        "nav_login": "Log in",
+        "nav_register": "Create account",
+        "nav_admin": "Admin panel",
+        "nav_docs": "Plugin documentation",
+        "nav_git": "Source code",
+        "nav_main": "Luna website",
+        "status_title": "Verified registry",
+        "status_text": "Every plugin has a confirmed author and administrator approval.",
+        "status_link": "Browse the catalog",
+        "repo_git": "git.paganlinux.eu/luna",
+        "repo_github": "GitHub (mirror)",
+        "hero_eyebrow": "Lua plugin registry",
+        "hero_title": "Plugins that bring the desktop to life.",
+        "hero_lead": "<strong>Luna Plugins</strong> is a verified registry of Lua 5.4 plugins for the Luna environment. Widgets appear on the desktop, panel, calendar, settings and notifications — in the user's theme and language.",
+        "cta_upload": "Upload a plugin",
+        "cta_register": "Create account",
+        "cta_repo": "Project source",
+        "hero_note": "Lua 5.4 · sandbox without os/io/package · e-mail verification and admin approval",
+        "catalog_eyebrow": "Catalog",
+        "catalog_title": "Verified plugins",
+        "catalog_lead": "This catalog is the same JSON consumed by luna-plugin and Luna Store. Categories also work as a filter on the Store's Plugins page.",
+        "catalog_empty_title": "The catalog is still empty",
+        "catalog_empty_text": "The first plugin will appear here after its archive is uploaded, the author is verified and an administrator approves it.",
+        "catalog_empty_cta": "Submit the first plugin",
+        "all_categories": "All",
+        "cat_Widgets": "Widgets",
+        "cat_System": "System",
+        "cat_Media": "Media",
+        "cat_Productivity": "Productivity",
+        "cat_Development": "Development",
+        "cat_Other": "Other",
+        "author": "Author",
+        "feat_widgets_title": "Widgets everywhere",
+        "feat_widgets_text": "Desktop, panel, calendar, quick settings and notifications — declared once in plugin.json.",
+        "feat_sandbox_title": "Safe sandbox",
+        "feat_sandbox_text": "Lua 5.4 without filesystem, process or module access. Network only when the manifest declares the network permission.",
+        "feat_store_title": "Store and CLI",
+        "feat_store_text": "luna-plugin installs, updates and removes plugins; Luna Store lists them on its Plugins page with category filters.",
+        "api_eyebrow": "For creators",
+        "api_title": "Install and test",
+        "api_lead": "Published plugins live in a single JSON catalog. luna-plugin handles installation and the CLI lets you preview a widget.",
+        "api_card_label": "bash · luna-plugin",
+        "api_copy": "Copy",
+        "api_copied": "Copied",
+        "api_toast": "Commands copied to the clipboard.",
+        "api_notes_title": "How to submit a plugin",
+        "api_note_1": "Register an account and verify your e-mail (temporary addresses are blocked).",
+        "api_note_2": "Create a .tar.gz archive with plugin.json and the Lua entry file.",
+        "api_note_3": "Upload it in the panel; an administrator approves the version.",
+        "api_note_4": "Once approved, the plugin appears in the catalog and Luna Store.",
+        "auth_lead_register": "An author account is required to submit plugins. After registering, check your e-mail and follow the verification link.",
+        "auth_lead_login": "Log in to upload a plugin or open the administrator panel.",
+        "auth_lang": "Language",
+        "login_submit": "Log in",
+        "register_submit": "Create account",
+        "auth_success_login": "Logged in. Redirecting to the plugin panel…",
+        "auth_success_register": "Account created. Check your e-mail and follow the verification link.",
+        "auth_error": "The request failed.",
+        "upload_lead": "Upload a .tar.gz archive containing plugin.json and the Lua entry script. New versions wait for administrator approval.",
+        "upload_file": "Plugin archive",
+        "upload_submit": "Submit for approval",
+        "upload_need_login": "Log in as a plugin author first.",
+        "upload_success": "Uploaded {id} version {version}. Status: pending approval.",
+        "upload_error": "Could not upload the plugin.",
+        "upload_requirements_title": "Archive requirements",
+        "upload_req_1": "plugin.json with id, name, version, entry, placements, category and api = 1",
+        "upload_req_2": "category: Widgets, System, Media, Productivity, Development or Other",
+        "upload_req_3": "no .. paths, symlinks or device nodes",
+        "upload_req_4": "max 8 MiB archive, 16 MiB unpacked, 256 files",
+        "admin_lead": "Plugin submissions waiting for approval. Approved entries appear in the public catalog.",
+        "admin_need_login": "Log in with an administrator account to view submissions.",
+        "admin_empty": "No pending submissions.",
+        "admin_loading": "Loading submissions…",
+        "admin_approved": "Plugin approved.",
+        "admin_rejected": "Submission rejected.",
+        "admin_action_error": "Could not update the submission.",
+        "admin_submitted": "Submitted",
+        "verify_ok_title": "E-mail confirmed",
+        "verify_ok_text": "Account {username} is active. You can log in and submit plugins.",
+        "verify_login": "Log in",
+        "footer_note": "Lua plugins for Luna · verification and moderation · no trackers",
+        "footer_catalog": "Catalog",
+        "footer_git": "Git",
+        "footer_github": "GitHub",
+        "footer_main": "luna.paganlinux.eu",
+        "footer_docs": "Documentation",
     },
     "de": {
+        "skip": "Zum Inhalt springen",
         "title": "Luna Plugins — verifizierte Lua-Plugins",
         "subtitle": "Widgets für Desktop, Kalender und Einstellungen.",
         "register": "Registrieren",
@@ -847,15 +1054,116 @@ LABELS = {
         "email": "E-Mail",
         "password": "Passwort",
         "send": "Senden",
-        "download": "Herunterladen",
+        "download": "Download .tar.gz",
         "category": "Kategorie",
         "pending": "Offene Einsendungen",
         "approve": "Akzeptieren",
         "reject": "Ablehnen",
         "logout": "Abmelden",
+        "brand": "Luna",
+        "crumb": "Plugins",
+        "titlebar_center": "Luna · libLuna · Plugins",
+        "docs": "Dokumentation",
+        "theme_light": "Hell",
+        "theme_dark": "Dunkel",
+        "theme_auto": "Auto",
+        "accent_label": "Akzentfarbe",
+        "accent_title": "Akzentfarbe",
+        "accent_sub": "wie in den Luna-Einstellungen",
+        "accent_note": "Aussehen besteht aus Tokens, nicht aus im Code verstreuten Konstanten. Die Akzentfarbe hier wirkt wie in Luna — nur für diese Seite.",
+        "nav_registry": "Register",
+        "nav_account": "Konto",
+        "nav_developer": "Für Entwickler",
+        "nav_catalog": "Plugin-Katalog",
+        "nav_upload": "Plugin hochladen",
+        "nav_login": "Anmelden",
+        "nav_register": "Konto erstellen",
+        "nav_admin": "Adminpanel",
+        "nav_docs": "Plugin-Dokumentation",
+        "nav_git": "Quellcode",
+        "nav_main": "Luna-Website",
+        "status_title": "Verifiziertes Register",
+        "status_text": "Jedes Plugin hat einen bestätigten Autor und Admin-Freigabe.",
+        "status_link": "Katalog ansehen",
+        "repo_git": "git.paganlinux.eu/luna",
+        "repo_github": "GitHub (Mirror)",
+        "hero_eyebrow": "Lua-Plugin-Register",
+        "hero_title": "Plugins, die den Desktop beleben.",
+        "hero_lead": "<strong>Luna Plugins</strong> ist ein verifiziertes Register für Lua-5.4-Plugins der Luna-Umgebung. Widgets erscheinen auf Desktop, Panel, Kalender, Einstellungen und Benachrichtigungen — im Design und in der Sprache des Nutzers.",
+        "cta_upload": "Plugin hochladen",
+        "cta_register": "Konto erstellen",
+        "cta_repo": "Projektquellcode",
+        "hero_note": "Lua 5.4 · Sandbox ohne os/io/package · E-Mail-Bestätigung und Admin-Freigabe",
+        "catalog_eyebrow": "Katalog",
+        "catalog_title": "Verifizierte Plugins",
+        "catalog_lead": "Der Katalog ist dieselbe JSON, die luna-plugin und Luna Store nutzen. Kategorien dienen auch als Filter auf der Plugins-Seite im Store.",
+        "catalog_empty_title": "Der Katalog ist noch leer",
+        "catalog_empty_text": "Das erste Plugin erscheint hier, sobald das Archiv hochgeladen, der Autor bestätigt und es von einem Admin freigegeben wurde.",
+        "catalog_empty_cta": "Erstes Plugin einreichen",
+        "all_categories": "Alle",
+        "cat_Widgets": "Widgets",
+        "cat_System": "System",
+        "cat_Media": "Medien",
+        "cat_Productivity": "Produktivität",
+        "cat_Development": "Entwicklung",
+        "cat_Other": "Sonstige",
+        "author": "Autor",
+        "feat_widgets_title": "Widgets überall",
+        "feat_widgets_text": "Desktop, Panel, Kalender, Schnelleinstellungen und Benachrichtigungen — einmal in plugin.json deklariert.",
+        "feat_sandbox_title": "Sichere Sandbox",
+        "feat_sandbox_text": "Lua 5.4 ohne Datei-, Prozess- oder Modulzugriff. Netzwerk nur, wenn das Manifest die Berechtigung network angibt.",
+        "feat_store_title": "Store und CLI",
+        "feat_store_text": "luna-plugin installiert, aktualisiert und entfernt Plugins; Luna Store listet sie auf der Plugins-Seite mit Kategoriefilter.",
+        "api_eyebrow": "Für Entwickler",
+        "api_title": "Installieren und testen",
+        "api_lead": "Veröffentlichte Plugins liegen in einem JSON-Katalog. Für die Installation genügt luna-plugin, für die Vorschau die CLI.",
+        "api_card_label": "bash · luna-plugin",
+        "api_copy": "Kopieren",
+        "api_copied": "Kopiert",
+        "api_toast": "Befehle in die Zwischenablage kopiert.",
+        "api_notes_title": "So reichst du ein Plugin ein",
+        "api_note_1": "Konto registrieren und E-Mail bestätigen (Wegwerf-Adressen sind gesperrt).",
+        "api_note_2": "Ein .tar.gz-Archiv mit plugin.json und der Lua-Datei erstellen.",
+        "api_note_3": "Im Panel hochladen; ein Admin genehmigt die Version.",
+        "api_note_4": "Nach der Freigabe erscheint das Plugin im Katalog und in Luna Store.",
+        "auth_lead_register": "Für das Einreichen von Plugins ist ein Autorenkonto nötig. Nach der Registrierung die E-Mail prüfen und den Bestätigungslink öffnen.",
+        "auth_lead_login": "Melde dich an, um ein Plugin hochzuladen oder das Adminpanel zu öffnen.",
+        "auth_lang": "Sprache",
+        "login_submit": "Anmelden",
+        "register_submit": "Konto erstellen",
+        "auth_success_login": "Angemeldet. Weiterleitung zum Plugin-Panel…",
+        "auth_success_register": "Konto erstellt. Prüfe die E-Mail und öffne den Bestätigungslink.",
+        "auth_error": "Die Anfrage ist fehlgeschlagen.",
+        "upload_lead": "Lade ein .tar.gz-Archiv mit plugin.json und Lua-Skript hoch. Neue Versionen warten auf die Admin-Freigabe.",
+        "upload_file": "Plugin-Archiv",
+        "upload_submit": "Zur Freigabe senden",
+        "upload_need_login": "Melde dich zuerst als Plugin-Autor an.",
+        "upload_success": "{id} Version {version} gesendet. Status: wartet auf Freigabe.",
+        "upload_error": "Das Plugin konnte nicht hochgeladen werden.",
+        "upload_requirements_title": "Anforderungen an das Archiv",
+        "upload_req_1": "plugin.json mit id, name, version, entry, placements, category und api = 1",
+        "upload_req_2": "Kategorie: Widgets, System, Media, Productivity, Development oder Other",
+        "upload_req_3": "keine ..-Pfade, Symlinks oder Gerätedateien",
+        "upload_req_4": "max. 8 MiB Archiv, 16 MiB entpackt, 256 Dateien",
+        "admin_lead": "Plugin-Einsendungen, die auf Freigabe warten. Genehmigte Einträge erscheinen im öffentlichen Katalog.",
+        "admin_need_login": "Melde dich mit einem Admin-Konto an, um Einsendungen zu sehen.",
+        "admin_empty": "Keine offenen Einsendungen.",
+        "admin_loading": "Einsendungen werden geladen…",
+        "admin_approved": "Plugin freigegeben.",
+        "admin_rejected": "Einsendung abgelehnt.",
+        "admin_action_error": "Einsendung konnte nicht aktualisiert werden.",
+        "admin_submitted": "Gesendet",
+        "verify_ok_title": "E-Mail bestätigt",
+        "verify_ok_text": "Konto {username} ist aktiv. Du kannst dich anmelden und Plugins einreichen.",
+        "verify_login": "Anmelden",
+        "footer_note": "Lua-Plugins für Luna · Verifizierung und Moderation · keine Tracker",
+        "footer_catalog": "Katalog",
+        "footer_git": "Git",
+        "footer_github": "GitHub",
+        "footer_main": "luna.paganlinux.eu",
+        "footer_docs": "Dokumentation",
     },
 }
-
 
 def pick_lang(query: dict[str, list[str]], accept: str = "") -> str:
     value = (query.get("lang") or [""])[0].strip().lower()
@@ -877,157 +1185,719 @@ def localized(manifest: dict, lang: str, key: str) -> str:
     return manifest.get(key, "")
 
 
-def page(title: str, body: str, lang: str = "pl") -> str:
+def _icon(name: str, cls: str = "icon") -> str:
+    return (
+        f'<svg class="{cls}" aria-hidden="true" focusable="false">'
+        f'<use href="/assets/icons.svg#i-{name}"/></svg>'
+    )
+
+
+def page(
+    title: str,
+    body: str,
+    lang: str = "pl",
+    config: Optional[SiteConfig] = None,
+    active: str = "home",
+    route: str = "",
+) -> str:
+    t = LABELS[lang]
+    base = config.base_path if config else ""
+    route_path = route if route.startswith("/") or not route else f"/{route}"
+    if not route_path:
+        route_path = "/"
+
+    def nav_href(path: str) -> str:
+        return f"{base}{path}?lang={lang}"
+
+    def lang_href(code: str) -> str:
+        return f"{base}{route_path}?lang={code}"
+
+    def nav_item(href: str, icon: str, label: str, key: str) -> str:
+        current = ' class="nav-item is-active" aria-current="page"' if active == key else ' class="nav-item"'
+        return f'<a{current} href="{html.escape(href)}">{_icon(icon)}{html.escape(label)}</a>'
+
+    nav = "".join(
+        [
+            f'<p class="nav-label">{html.escape(t["nav_registry"])}</p>',
+            nav_item(nav_href("/"), "grid", t["nav_catalog"], "home"),
+            nav_item(nav_href("/upload"), "code", t["nav_upload"], "upload"),
+            f'<p class="nav-label">{html.escape(t["nav_account"])}</p>',
+            nav_item(nav_href("/login"), "lock", t["nav_login"], "login"),
+            nav_item(nav_href("/register"), "spark", t["nav_register"], "register"),
+            nav_item(nav_href("/admin"), "settings", t["nav_admin"], "admin"),
+            f'<p class="nav-label">{html.escape(t["nav_developer"])}</p>',
+            f'<a class="nav-item" href="https://git.paganlinux.eu/luna">{_icon("git")}{html.escape(t["nav_git"])}</a>',
+            f'<a class="nav-item" href="https://luna.paganlinux.eu/">{_icon("monitor")}{html.escape(t["nav_main"])}</a>',
+        ]
+    )
+
+    theme_buttons = "".join(
+        f'<button class="seg-btn" type="button" data-theme-pref="{pref}" aria-pressed="false" title="{html.escape(label)}">'
+        f'{_icon(icon)}<span>{html.escape(label)}</span></button>'
+        for pref, icon, label in (
+            ("light", "sun", t["theme_light"]),
+            ("dark", "moon", t["theme_dark"]),
+            ("auto", "auto", t["theme_auto"]),
+        )
+    )
+    accents = (
+        ("blue", "#3584e4", "Niebieski"),
+        ("teal", "#2190a4", "Morski"),
+        ("green", "#3a944a", "Zielony"),
+        ("yellow", "#c88800", "Żółty"),
+        ("orange", "#ed5b00", "Pomarańczowy"),
+        ("red", "#e62d42", "Czerwony"),
+        ("pink", "#d56199", "Różowy"),
+        ("purple", "#9141ac", "Fioletowy"),
+        ("slate", "#6f8396", "Szary"),
+    )
+    accent_dots = "".join(
+        f'<button class="accent-dot" type="button" data-accent="{name}" style="--dot:{color}" '
+        f'aria-label="{label}" aria-pressed="{str(name == "blue").lower()}"></button>'
+        for name, color, label in accents
+    )
+
     return f"""<!doctype html>
-<html lang="{lang}"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>{html.escape(title)}</title>
-<style>
-body{{font-family:system-ui,sans-serif;background:#0f1115;color:#e6e9ef;margin:0}}
-main{{max-width:920px;margin:0 auto;padding:32px 20px}}
-a{{color:#7ab7ff}} .card{{background:#181c24;border:1px solid #2a3040;border-radius:12px;padding:18px;margin:12px 0}}
-input,button,textarea{{font:inherit;padding:8px 10px;border-radius:8px;border:1px solid #334;background:#111620;color:#e6e9ef}}
-button{{background:#2d6cdf;border-color:#2d6cdf;cursor:pointer}} .row{{display:flex;gap:8px;flex-wrap:wrap;align-items:center}}
-.muted{{color:#98a2b3}} .tag{{font-size:.8em;background:#243047;padding:2px 8px;border-radius:99px}}
-nav a{{margin-right:14px}} code{{color:#9cc7ff}}
-</style></head><body><main>{body}</main></body></html>"""
+<html lang="{lang}" data-theme="light" data-theme-pref="auto">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{html.escape(title)}</title>
+  <meta name="description" content="{html.escape(t["subtitle"])}">
+  <meta name="theme-color" content="#fafafa">
+  <link rel="icon" href="/assets/luna.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/assets/styles.css">
+  <style>
+    .page-title {{ margin: 0 0 10px; font-size: clamp(30px, 3.4vw, 44px); line-height: 1.08; letter-spacing: -0.03em; }}
+    .page-lead {{ max-width: 64ch; margin: 0 0 22px; color: var(--dim); font-size: 16px; line-height: 1.62; }}
+    .page-lead strong {{ color: var(--text); font-weight: 600; }}
+    .plugin-grid {{ display: grid; grid-template-columns: repeat(auto-fill, minmax(270px, 1fr)); gap: 14px; }}
+    .plugin-card {{ display: flex; flex-direction: column; padding: 18px; transition: transform 0.18s ease, box-shadow 0.18s ease, border-color 0.18s ease; }}
+    .plugin-card:hover {{ transform: translateY(-2px); box-shadow: var(--shadow-md); border-color: var(--accent-line); }}
+    .plugin-card[hidden] {{ display: none; }}
+    .plugin-head {{ display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; margin-bottom: 8px; }}
+    .plugin-head h3 {{ margin: 0; font-size: 18px; line-height: 1.25; letter-spacing: -0.02em; }}
+    .plugin-id {{ margin-top: 2px; color: var(--dim); font-family: var(--mono); font-size: 11px; }}
+    .plugin-desc {{ margin: 0 0 12px; color: var(--dim); font-size: 13.5px; line-height: 1.56; }}
+    .plugin-meta {{ display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: auto; padding-top: 12px; border-top: 1px solid var(--border); color: var(--dim); font-size: 11.5px; }}
+    .plugin-meta .spacer {{ flex: 1; }}
+    .plugin-meta .btn {{ min-height: 32px; padding: 5px 11px; font-size: 12px; }}
+    .filter-chips {{ display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 18px; }}
+    .filter-chip {{ min-height: 29px; padding: 4px 11px; border: 1px solid var(--border); border-radius: 999px; background: var(--card-bg); color: var(--dim); font-size: 11.5px; font-weight: 600; cursor: pointer; transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease; }}
+    .filter-chip:hover {{ background: var(--shade); color: var(--text); }}
+    .filter-chip[aria-pressed="true"] {{ border-color: var(--accent-line); background: var(--accent-soft); color: var(--accent); }}
+    .empty-state {{ display: flex; align-items: flex-start; gap: 16px; padding: 22px; }}
+    .empty-state > div:last-child {{ flex: 1 1 360px; min-width: 0; }}
+    .empty-state h3 {{ margin: 0 0 4px; font-size: 18px; letter-spacing: -0.02em; }}
+    .empty-state p {{ margin: 0 0 10px; color: var(--dim); font-size: 13.5px; max-width: 62ch; }}
+    .form-card {{ max-width: 520px; padding: 22px; }}
+    .form-card.is-wide {{ max-width: 100%; }}
+    .field {{ margin-bottom: 14px; }}
+    .field label {{ display: block; margin: 0 0 6px; color: var(--dim); font-size: 12px; font-weight: 600; }}
+    .field input, .field select {{ width: 100%; min-height: 38px; padding: 7px 11px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--view-bg); color: var(--text); font: inherit; font-size: 13.5px; box-shadow: var(--shadow-sm); }}
+    .field input:focus, .field select:focus {{ outline: 2px solid var(--accent); outline-offset: 0; }}
+    .field input[type="file"] {{ padding: 9px; }}
+    .notice {{ margin-top: 14px; padding: 11px 13px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--shade); color: var(--text); font-size: 13px; white-space: pre-wrap; word-break: break-word; }}
+    .notice.ok {{ border-color: var(--accent-line); background: var(--accent-soft); }}
+    .notice.err {{ border-color: rgba(230, 45, 66, 0.5); background: rgba(230, 45, 66, 0.12); }}
+    .notice[hidden] {{ display: none; }}
+    .hero-code {{ width: 100%; max-width: 520px; margin: 0; }}
+    .submission-card {{ display: flex; flex-direction: column; padding: 18px; }}
+    .submission-actions {{ display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }}
+    .muted {{ color: var(--dim); font-size: 12px; }}
+    @media (max-width: 700px) {{
+      .empty-state {{ flex-direction: column; }}
+      .empty-state > div:last-child {{ flex: 0 1 auto; }}
+    }}
+  </style>
+  <script>
+    (function () {{
+      var pref = "auto";
+      try {{ pref = localStorage.getItem("luna-theme") || "auto"; }} catch (e) {{}}
+      var dark = pref === "dark" || (pref !== "light" && window.matchMedia("(prefers-color-scheme: dark)").matches);
+      var root = document.documentElement;
+      root.dataset.themePref = pref;
+      root.dataset.theme = dark ? "dark" : "light";
+    }})();
+  </script>
+</head>
+<body>
+  <a class="skip-link" href="#main">{html.escape(t["skip"])}</a>
+  <div class="app" id="top">
+    <header class="titlebar">
+      <div class="titlebar-left">
+        <button class="icon-btn menu-btn" type="button" aria-label="Menu" aria-expanded="false" aria-controls="sidebar" data-label-open="Menu" data-label-close="Menu">
+          {_icon("menu")}
+        </button>
+        <a class="brand" href="{base}/?lang={lang}" aria-label="Luna Plugins">
+          <img src="/assets/luna.svg" alt="" width="22" height="22">
+          <span>{html.escape(t["brand"])}</span>
+        </a>
+        <span class="crumb">{html.escape(t["crumb"])}</span>
+      </div>
+      <div class="titlebar-right">
+        <a class="btn docs-top-link" href="/docs/" title="{html.escape(t["docs"])}">
+          {_icon("book")}<span>{html.escape(t["docs"])}</span>
+        </a>
+        <div class="seg theme-seg" role="group" aria-label="{html.escape(t["theme_light"])}/{html.escape(t["theme_dark"])}/{html.escape(t["theme_auto"])}">
+          {theme_buttons}
+        </div>
+        <button class="icon-btn accent-btn" type="button" popovertarget="appearance-popover" aria-label="{html.escape(t["accent_label"])}" title="{html.escape(t["accent_label"])}">
+          <span class="accent-swatch" aria-hidden="true"></span>
+        </button>
+        <div class="popover" id="appearance-popover" popover>
+          <div class="popover-head">
+            <strong>{html.escape(t["accent_title"])}</strong>
+            <span>{html.escape(t["accent_sub"])}</span>
+          </div>
+          <div class="accent-grid" role="group" aria-label="{html.escape(t["accent_title"])}">
+            {accent_dots}
+          </div>
+          <p class="popover-note">{html.escape(t["accent_note"])}</p>
+        </div>
+        <div class="seg lang-seg" role="group" aria-label="{html.escape(t["auth_lang"])}">
+          <a class="seg-btn{' is-active' if lang == 'pl' else ''}" href="{lang_href('pl')}" hreflang="pl"{' aria-current="page"' if lang == 'pl' else ''}>PL</a>
+          <a class="seg-btn{' is-active' if lang == 'en' else ''}" href="{lang_href('en')}" hreflang="en"{' aria-current="page"' if lang == 'en' else ''}>EN</a>
+          <a class="seg-btn{' is-active' if lang == 'de' else ''}" href="{lang_href('de')}" hreflang="de"{' aria-current="page"' if lang == 'de' else ''}>DE</a>
+        </div>
+        <div class="window-controls" aria-hidden="true">
+          <span class="win-dot" title="Min"> {_icon("minimize")} </span>
+          <span class="win-dot" title="Max"> {_icon("maximize")} </span>
+          <button class="win-dot win-close" type="button" aria-label="Close" data-toast="{html.escape(t["status_title"])}">
+            {_icon("close")}
+          </button>
+        </div>
+      </div>
+    </header>
+    <div class="app-body">
+      <aside class="sidebar" id="sidebar">
+        <nav aria-label="{html.escape(t["nav_registry"])}">
+          {nav}
+        </nav>
+        <div class="sidebar-foot">
+          <div class="status-card">
+            <div class="status-line"><span class="status-dot" aria-hidden="true"></span><strong>{html.escape(t["status_title"])}</strong></div>
+            <p>{html.escape(t["status_text"])}</p>
+            <a href="{nav_href('/')}">{html.escape(t["status_link"])} →</a>
+          </div>
+          <a class="repo-link" href="https://git.paganlinux.eu/luna">{_icon("git")}{html.escape(t["repo_git"])}</a>
+          <a class="repo-link" href="https://github.com/LunaDesktop">{_icon("github")}{html.escape(t["repo_github"])}</a>
+        </div>
+      </aside>
+      <div class="scrim" hidden></div>
+      <main class="content" id="main">
+        {body}
+      </main>
+    </div>
+    <footer class="site-footer">
+      <div class="footer-brand">
+        <img src="/assets/luna.svg" alt="" width="18" height="18">
+        Luna Plugins <span>· {html.escape(t["footer_note"])}</span>
+      </div>
+      <div class="footer-links">
+        <a href="{nav_href('/')}">{html.escape(t["footer_catalog"])}</a>
+        <a href="https://git.paganlinux.eu/luna">{html.escape(t["footer_git"])}</a>
+        <a href="https://github.com/LunaDesktop">{html.escape(t["footer_github"])}</a>
+        <a href="/docs/">{html.escape(t["footer_docs"])}</a>
+        <a href="https://luna.paganlinux.eu/">{html.escape(t["footer_main"])}</a>
+      </div>
+    </footer>
+  </div>
+  <div class="toast" role="status" aria-live="polite"></div>
+  <script src="/assets/app.js" defer></script>
+</body>
+</html>"""
 
 
 def landing_html(catalog: dict, lang: str, config: SiteConfig) -> str:
     t = LABELS[lang]
     base = config.base_path
     plugins = catalog["plugins"]
-    items = []
+    category_order = ["Widgets", "System", "Media", "Productivity", "Development", "Other"]
+
+    def cat_label(category: str) -> str:
+        return t.get(f"cat_{category}", category or t["cat_Other"])
+
+    present: list[str] = []
+    for manifest in plugins:
+        category = str(manifest.get("category") or "Other")
+        if category not in present:
+            present.append(category)
+    present.sort(key=lambda c: (category_order.index(c) if c in category_order else len(category_order), c.lower()))
+
+    chips = ""
+    if plugins:
+        chips_parts = [f'<button class="filter-chip" type="button" data-cat="*" aria-pressed="true">{html.escape(t["all_categories"])}</button>']
+        for category in present:
+            chips_parts.append(
+                f'<button class="filter-chip" type="button" data-cat="{html.escape(category, quote=True)}" aria-pressed="false">'
+                f'{html.escape(cat_label(category))}</button>'
+            )
+        chips = f'<div class="filter-chips" role="group">{"".join(chips_parts)}</div>'
+
+    cards = []
     for manifest in plugins:
         name = html.escape(localized(manifest, lang, "name"))
         desc = html.escape(localized(manifest, lang, "description"))
-        category = html.escape(localized(manifest, lang, "category") or "General")
-        url = html.escape(manifest["download_url"])
-        items.append(
-            f'<div class="card"><div class="row"><b>{name}</b> '
-            f'<span class="tag">{category}</span><span class="muted">v{html.escape(manifest["version"])}</span></div>'
-            f'<p>{desc}</p><div class="muted">{html.escape(manifest.get("author") or "")}</div>'
-            f'<p><a href="{url}">{html.escape(t["download"])}</a></p></div>'
+        category = str(manifest.get("category") or "Other")
+        category_label = html.escape(cat_label(category))
+        author = html.escape(manifest.get("author") or "")
+        plugin_id = html.escape(str(manifest.get("id", "")))
+        version = html.escape(str(manifest.get("version", "")))
+        url = html.escape(manifest["download_url"], quote=True)
+        author_html = (
+            f'<span>{html.escape(t["author"])}: {author}</span>' if author else ""
         )
-    if not items:
-        items.append(f'<div class="card">Brak zaakceptowanych wtyczek. {html.escape(t["pending"])}: 0.</div>')
+        cards.append(
+            f'<article class="card plugin-card" data-category="{html.escape(category, quote=True)}">'
+            f'<div class="plugin-head"><div><h3>{name}</h3>'
+            f'<div class="plugin-id">{plugin_id} · v{version}</div></div>'
+            f'<span class="tag">{category_label}</span></div>'
+            f'<p class="plugin-desc">{desc}</p>'
+            f'<div class="plugin-meta">{author_html}<span class="spacer"></span>'
+            f'<a class="btn btn-primary" href="{url}">{_icon("folder")}{html.escape(t["download"])}</a>'
+            f"</div></article>"
+        )
+
+    if cards:
+        catalog_body = f"{chips}<div class=\"plugin-grid\">{''.join(cards)}</div>"
+        filter_script = """<script>
+(() => {
+  const chips = document.querySelectorAll('.filter-chip');
+  const cards = document.querySelectorAll('.plugin-card');
+  chips.forEach((chip) => chip.addEventListener('click', () => {
+    const cat = chip.dataset.cat;
+    chips.forEach((c) => c.setAttribute('aria-pressed', String(c === chip)));
+    cards.forEach((card) => { card.hidden = !(cat === '*' || card.dataset.category === cat); });
+  }));
+})();
+</script>"""
+    else:
+        filter_script = ""
+        catalog_body = f"""<div class="card empty-state">
+          <div class="layer-icon">{_icon("apps")}</div>
+          <div>
+            <h3>{html.escape(t["catalog_empty_title"])}</h3>
+            <p>{html.escape(t["catalog_empty_text"])}</p>
+            <div class="actions" style="margin:0">
+              <a class="btn btn-primary" href="{base}/upload?lang={lang}">{_icon("code")}{html.escape(t["catalog_empty_cta"])}</a>
+              <a class="btn" href="{base}/register?lang={lang}">{_icon("spark")}{html.escape(t["cta_register"])}</a>
+            </div>
+          </div>
+        </div>"""
+
+    code = (
+        f"luna-plugin catalog\n"
+        f"luna-plugin install weather\n"
+        f"luna-plugin run weather --placement desktop\n"
+        f"curl {config.url('/api/v1/plugins.json')}"
+    )
     body = f"""
-<nav><a href="{base}/?lang={lang}">{html.escape(t["home"])}</a>
-<a href="{base}/register?lang={lang}">{html.escape(t["register"])}</a>
-<a href="{base}/login?lang={lang}">{html.escape(t["login"])}</a>
-<a href="{base}/admin?lang={lang}">{html.escape(t["admin"])}</a></nav>
-<h1>{html.escape(t["title"])}</h1>
-<p class="muted">{html.escape(t["subtitle"])}</p>
-<p><code>curl {html.escape(config.url('/api/v1/plugins.json'))}</code></p>
-{''.join(items)}
+<section class="hero">
+  <div class="hero-copy">
+    <p class="eyebrow"><span class="eyebrow-dot" aria-hidden="true"></span>{html.escape(t["hero_eyebrow"])}</p>
+    <h1>{html.escape(t["hero_title"])}</h1>
+    <p class="lead">{t["hero_lead"]}</p>
+    <div class="actions">
+      <a class="btn btn-primary" href="{base}/upload?lang={lang}">{_icon("code")}{html.escape(t["cta_upload"])}</a>
+      <a class="btn" href="{base}/register?lang={lang}">{_icon("spark")}{html.escape(t["cta_register"])}</a>
+      <a class="btn" href="https://git.paganlinux.eu/luna">{_icon("git")}{html.escape(t["cta_repo"])}</a>
+    </div>
+    <p class="hero-note">{html.escape(t["hero_note"])}</p>
+  </div>
+  <div class="hero-visual">
+    <div class="code-card hero-code">
+      <div class="code-head"><span>Lua 5.4 · plugin.json</span></div>
+      <pre><code><span class="c">-- widget deklaruje miejsce i renderuje widok</span>
+function render(ctx)
+  return {{
+    title = "Pogoda",
+    value = "12°C",
+    subtitle = "Open-Meteo",
+    items = {{
+      {{ label = "Wilgotność", value = "64%" }},
+    }},
+  }}
+end</code></pre>
+    </div>
+  </div>
+</section>
+
+<section class="section" id="katalog">
+  <header class="section-head">
+    <p class="eyebrow">{html.escape(t["catalog_eyebrow"])}</p>
+    <h2>{html.escape(t["catalog_title"])}</h2>
+    <p>{html.escape(t["catalog_lead"])}</p>
+  </header>
+  {catalog_body}
+  {filter_script}
+</section>
+
+<section class="section" id="mozliwosci">
+  <div class="layer-grid">
+    <article class="card layer-card">
+      <div class="layer-top"><div class="layer-icon">{_icon("layers")}</div><span class="tag">Widgets</span></div>
+      <h3>{html.escape(t["feat_widgets_title"])}</h3>
+      <p>{html.escape(t["feat_widgets_text"])}</p>
+    </article>
+    <article class="card layer-card">
+      <div class="layer-top"><div class="layer-icon">{_icon("lock")}</div><span class="tag">Sandbox</span></div>
+      <h3>{html.escape(t["feat_sandbox_title"])}</h3>
+      <p>{html.escape(t["feat_sandbox_text"])}</p>
+    </article>
+    <article class="card layer-card">
+      <div class="layer-top"><div class="layer-icon">{_icon("store")}</div><span class="tag">Store · CLI</span></div>
+      <h3>{html.escape(t["feat_store_title"])}</h3>
+      <p>{html.escape(t["feat_store_text"])}</p>
+    </article>
+  </div>
+</section>
+
+<section class="section" id="api">
+  <header class="section-head">
+    <p class="eyebrow">{html.escape(t["api_eyebrow"])}</p>
+    <h2>{html.escape(t["api_title"])}</h2>
+    <p>{html.escape(t["api_lead"])}</p>
+  </header>
+  <div class="run-grid">
+    <div class="code-card">
+      <div class="code-head">
+        <span>{html.escape(t["api_card_label"])}</span>
+        <button class="copy-btn" type="button" data-copied="{html.escape(t["api_copied"])}" data-toast="{html.escape(t["api_toast"])}">
+          {_icon("copy")}{html.escape(t["api_copy"])}
+        </button>
+      </div>
+      <pre><code>{html.escape(code)}</code></pre>
+    </div>
+    <div class="card run-notes">
+      <h3>{html.escape(t["api_notes_title"])}</h3>
+      <ul>
+        <li>{html.escape(t["api_note_1"])}</li>
+        <li>{html.escape(t["api_note_2"])}</li>
+        <li>{html.escape(t["api_note_3"])}</li>
+        <li>{html.escape(t["api_note_4"])}</li>
+      </ul>
+    </div>
+  </div>
+</section>
 """
-    return page(t["title"], body, lang)
+    return page(t["title"], body, lang, config, active="home", route="")
 
 
 def auth_html(lang: str, register: bool, config: SiteConfig) -> str:
     t = LABELS[lang]
     base = config.base_path
     title = t["register"] if register else t["login"]
+    submit = t["register_submit"] if register else t["login_submit"]
+    lead = t["auth_lead_register"] if register else t["auth_lead_login"]
     action = f"{base}/api/register" if register else f"{base}/api/login"
+    upload_url = f"{base}/upload?lang={lang}"
     extra = ""
     if register:
         extra = (
-            f'<label>{html.escape(t["email"])}<br><input id="email" type="email" required></label><br><br>'
-        )
-        lang_select = (
-            '<label>Język<br><select id="language">'
-            '<option value="pl">Polski</option><option value="en">English</option><option value="de">Deutsch</option>'
-            "</select></label><br><br>"
+            f'<div class="field"><label for="email">{html.escape(t["email"])}</label>'
+            f'<input id="email" type="email" autocomplete="email" required></div>'
+            f'<div class="field"><label for="language">{html.escape(t["auth_lang"])}</label>'
+            f'<select id="language"><option value="pl"{' selected' if lang == 'pl' else ''}>Polski</option>'
+            f'<option value="en"{' selected' if lang == 'en' else ''}>English</option>'
+            f'<option value="de"{' selected' if lang == 'de' else ''}>Deutsch</option></select></div>'
         )
     else:
-        lang_select = ""
+        extra = '<input id="language" type="hidden" value="pl">'
     body = f"""
-<nav><a href="{base}/?lang={lang}">{html.escape(t["home"])}</a><a href="{base}/login?lang={lang}">{html.escape(t["login"])}</a>
-<a href="{base}/register?lang={lang}">{html.escape(t["register"])}</a></nav>
-<h1>{html.escape(title)}</h1>
-<form id="form" class="card">
-<label>{html.escape(t["username"])}<br><input id="username" required></label><br><br>
-{extra}
-<label>{html.escape(t["password"])}<br><input id="password" type="password" required></label><br><br>
-{lang_select}
-<button type="submit">{html.escape(t["send"])}</button></form>
-<pre id="out"></pre>
-<script>
-document.getElementById('form').addEventListener('submit', async (e) => {{
-  e.preventDefault();
-  const body = {{ username: username.value, password: password.value }};
-  if ({str(register).lower()}) {{
-    body.email = document.getElementById('email').value;
-    body.language = document.getElementById('language').value;
-  }}
-  const r = await fetch('{action}', {{method:'POST', headers:{{'Content-Type':'application/json'}}, body: JSON.stringify(body)}});
-  const data = await r.json();
-  if (data.token) {{ localStorage.setItem('luna_plugin_token', data.token); }}
-  document.getElementById('out').textContent = JSON.stringify(data, null, 2);
-  if (r.ok && {str(not register).lower()}) location.href = '{base}/upload?lang={lang}';
-}});
+<section class="section" style="max-width:820px;margin-bottom:0">
+  <p class="eyebrow"><span class="eyebrow-dot" aria-hidden="true"></span>{html.escape(t["nav_account"])}</p>
+  <h1 class="page-title">{html.escape(title)}</h1>
+  <p class="page-lead">{html.escape(lead)}</p>
+  <form id="form" class="card form-card">
+    <div class="field">
+      <label for="username">{html.escape(t["username"])}</label>
+      <input id="username" autocomplete="username" required>
+    </div>
+    {extra}
+    <div class="field">
+      <label for="password">{html.escape(t["password"])}</label>
+      <input id="password" type="password" autocomplete="{'new-password' if register else 'current-password'}" required>
+    </div>
+    <button class="btn btn-primary" type="submit">{_icon("spark")}{html.escape(submit)}</button>
+  </form>
+  <div id="out" class="notice" hidden></div>
+  <p class="hero-note" style="margin-top:16px">
+    <a href="{base}/{'login' if register else 'register'}?lang={lang}">{html.escape(t["login"] if register else t["register"])}</a>
+  </p>
+</section>
+"""
+    script = """<script>
+(() => {
+  const form = document.getElementById('form');
+  const out = document.getElementById('out');
+  const MSG = {
+    action: __ACTION__,
+    register: __REGISTER__,
+    upload: __UPLOAD__,
+    okLogin: __OK_LOGIN__,
+    okRegister: __OK_REGISTER__,
+    error: __ERROR__,
+  };
+  function show(ok, text) {
+    out.hidden = false;
+    out.className = 'notice ' + (ok ? 'ok' : 'err');
+    out.textContent = text;
+  }
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const body = { username: document.getElementById('username').value, password: document.getElementById('password').value };
+    if (MSG.register) {
+      body.email = document.getElementById('email').value;
+      body.language = document.getElementById('language').value;
+    }
+    try {
+      const response = await fetch(MSG.action, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      const data = await response.json();
+      if (data.token) localStorage.setItem('luna_plugin_token', data.token);
+      if (response.ok) {
+        show(true, MSG.register ? MSG.okRegister : MSG.okLogin);
+        if (!MSG.register) window.setTimeout(() => { window.location.href = MSG.upload; }, 700);
+      } else {
+        show(false, data.error || MSG.error);
+      }
+    } catch (err) {
+      show(false, MSG.error);
+    }
+  });
+})();
 </script>"""
-    return page(title, body, lang)
+    script = (
+        script.replace("__ACTION__", json.dumps(action))
+        .replace("__REGISTER__", "true" if register else "false")
+        .replace("__UPLOAD__", json.dumps(upload_url))
+        .replace("__OK_LOGIN__", json.dumps(t["auth_success_login"]))
+        .replace("__OK_REGISTER__", json.dumps(t["auth_success_register"]))
+        .replace("__ERROR__", json.dumps(t["auth_error"]))
+    )
+    body += script
+    return page(f'{title} — Luna Plugins', body, lang, config, active="register" if register else "login", route="/register" if register else "/login")
 
 
-def upload_html(lang: str, base: str) -> str:
+def upload_html(lang: str, config: SiteConfig) -> str:
     t = LABELS[lang]
+    base = config.base_path
+    upload_url = f"{base}/api/plugins"
+    login_url = f"{base}/login?lang={lang}"
     body = f"""
-<nav><a href="{base}/?lang={lang}">{html.escape(t["home"])}</a><a href="{base}/admin?lang={lang}">{html.escape(t["admin"])}</a></nav>
-<h1>{html.escape(t["upload"])}</h1>
-<div class="card">
-<p class="muted">Archiwum <code>.tar.gz</code> z <code>plugin.json</code> i plikiem Lua (np. <code>main.lua</code>).</p>
-<input id="file" type="file" accept=".gz,.tgz,application/gzip">
-<button id="send">{html.escape(t["send"])}</button>
-</div><pre id="out"></pre>
-<script>
-send.onclick = async () => {{
-  const file = document.getElementById('file').files[0];
-  if (!file) return;
-  const token = localStorage.getItem('luna_plugin_token') || '';
-  const r = await fetch('{base}/api/plugins', {{method:'POST', headers:{{'Authorization':'Bearer '+token,'Content-Type':'application/gzip','X-Plugin-Filename':file.name}}, body:file}});
-  document.getElementById('out').textContent = JSON.stringify(await r.json(), null, 2);
-}};
+<section class="section" style="max-width:860px;margin-bottom:0">
+  <p class="eyebrow"><span class="eyebrow-dot" aria-hidden="true"></span>{html.escape(t["nav_upload"])}</p>
+  <h1 class="page-title">{html.escape(t["upload"])}</h1>
+  <p class="page-lead">{html.escape(t["upload_lead"])}</p>
+  <div class="card form-card is-wide">
+    <div class="field">
+      <label for="file">{html.escape(t["upload_file"])}</label>
+      <input id="file" type="file" accept=".gz,.tgz,application/gzip">
+    </div>
+    <button id="send" class="btn btn-primary" type="button">{_icon("code")}{html.escape(t["upload_submit"])}</button>
+  </div>
+  <div id="out" class="notice" hidden></div>
+  <div class="card run-notes" style="margin-top:14px">
+    <h3>{html.escape(t["upload_requirements_title"])}</h3>
+    <ul>
+      <li>{html.escape(t["upload_req_1"])}</li>
+      <li>{html.escape(t["upload_req_2"])}</li>
+      <li>{html.escape(t["upload_req_3"])}</li>
+      <li>{html.escape(t["upload_req_4"])}</li>
+    </ul>
+    <p>{html.escape(t["upload_need_login"])} <a href="{login_url}">{html.escape(t["nav_login"])}</a></p>
+  </div>
+</section>
+"""
+    script = """<script>
+(() => {
+  const out = document.getElementById('out');
+  const send = document.getElementById('send');
+  const MSG = {
+    url: __URL__,
+    needLogin: __NEED_LOGIN__,
+    success: __SUCCESS__,
+    error: __ERROR__,
+  };
+  function show(ok, text) {
+    out.hidden = false;
+    out.className = 'notice ' + (ok ? 'ok' : 'err');
+    out.textContent = text;
+  }
+  send.addEventListener('click', async () => {
+    const file = document.getElementById('file').files[0];
+    const token = localStorage.getItem('luna_plugin_token') || '';
+    if (!token) { show(false, MSG.needLogin); return; }
+    if (!file) { show(false, MSG.error); return; }
+    try {
+      const response = await fetch(MSG.url, {
+        method: 'POST',
+        headers: {
+          'Authorization': 'Bearer ' + token,
+          'Content-Type': 'application/gzip',
+          'X-Plugin-Filename': file.name,
+        },
+        body: file,
+      });
+      const data = await response.json();
+      if (response.ok) {
+        show(true, MSG.success.replace('{id}', data.plugin_id).replace('{version}', data.version));
+      } else {
+        show(false, data.error || MSG.error);
+      }
+    } catch (err) {
+      show(false, MSG.error);
+    }
+  });
+})();
 </script>"""
-    return page(t["upload"], body, lang)
+    script = (
+        script.replace("__URL__", json.dumps(upload_url))
+        .replace("__NEED_LOGIN__", json.dumps(t["upload_need_login"]))
+        .replace("__SUCCESS__", json.dumps(t["upload_success"]))
+        .replace("__ERROR__", json.dumps(t["upload_error"]))
+    )
+    body += script
+    return page(f'{t["upload"]} — Luna Plugins', body, lang, config, active="upload", route="/upload")
 
 
-def admin_html(lang: str, base: str) -> str:
+def admin_html(lang: str, config: SiteConfig) -> str:
     t = LABELS[lang]
+    base = config.base_path
+    list_url = f"{base}/api/admin/submissions?status=pending"
+    approve_url = f"{base}/api/admin/submissions/"
+    login_url = f"{base}/login?lang={lang}"
     body = f"""
-<nav><a href="{base}/?lang={lang}">{html.escape(t["home"])}</a><a href="{base}/login?lang={lang}">{html.escape(t["login"])}</a></nav>
-<h1>{html.escape(t["admin"])}</h1>
-<div id="list"></div><pre id="out"></pre>
-<script>
-async function refresh() {{
-  const token = localStorage.getItem('luna_plugin_token') || '';
-  const r = await fetch('{base}/api/admin/submissions?status=pending', {{headers:{{'Authorization':'Bearer '+token}}}});
-  const data = await r.json();
+<section class="section" style="margin-bottom:0">
+  <p class="eyebrow"><span class="eyebrow-dot" aria-hidden="true"></span>{html.escape(t["nav_admin"])}</p>
+  <h1 class="page-title">{html.escape(t["admin"])}</h1>
+  <p class="page-lead">{html.escape(t["admin_lead"])}</p>
+  <div id="out" class="notice" hidden></div>
+  <div id="list" class="plugin-grid" style="margin-top:16px"></div>
+  <p class="hero-note" id="login-note" hidden style="margin-top:16px">
+    <a href="{login_url}">{html.escape(t["nav_login"])}</a>
+  </p>
+</section>
+"""
+    script = """<script>
+(() => {
+  const out = document.getElementById('out');
   const list = document.getElementById('list');
-  if (!r.ok) {{ list.textContent = JSON.stringify(data); return; }}
-  list.innerHTML = '';
-  for (const item of data.submissions) {{
-    const div = document.createElement('div'); div.className = 'card';
-    const m = item.manifest;
-    div.innerHTML = `<b>${{m.name}}</b> <span class="tag">${{m.category}}</span> <code>${{m.id}} v${{m.version}}</code>
-      <p>${{m.description || ''}}</p>
-      <button data-approve="${{item.id}}">${t["approve"]}</button>
-      <button data-reject="${{item.id}}">${t["reject"]}</button>`;
-    list.appendChild(div);
-  }}
-  list.querySelectorAll('button').forEach(btn => btn.onclick = async () => {{
-    const id = btn.dataset.approve || btn.dataset.reject;
-    const approve = !btn.dataset.reject;
-    const r = await fetch(`{base}/api/admin/submissions/${{id}}/${{approve ? 'approve' : 'reject'}}`, {{
-      method:'POST', headers:{{'Authorization':'Bearer '+token,'Content-Type':'application/json'}}, body:'{{}}'
-    }});
-    document.getElementById('out').textContent = JSON.stringify(await r.json(), null, 2);
-    refresh();
-  }});
-}}
-refresh();
+  const loginNote = document.getElementById('login-note');
+  const MSG = {
+    listUrl: __LIST_URL__,
+    approveUrl: __APPROVE_URL__,
+    empty: __EMPTY__,
+    loading: __LOADING__,
+    needLogin: __NEED_LOGIN__,
+    approved: __APPROVED__,
+    rejected: __REJECTED__,
+    actionError: __ACTION_ERROR__,
+    submitted: __SUBMITTED__,
+    approve: __APPROVE__,
+    reject: __REJECT__,
+  };
+  function show(ok, text) {
+    out.hidden = false;
+    out.className = 'notice ' + (ok ? 'ok' : 'err');
+    out.textContent = text;
+  }
+  function el(tag, cls, text) {
+    const node = document.createElement(tag);
+    if (cls) node.className = cls;
+    if (text !== undefined) node.textContent = text;
+    return node;
+  }
+  async function refresh() {
+    const token = localStorage.getItem('luna_plugin_token') || '';
+    if (!token) {
+      list.replaceChildren();
+      loginNote.hidden = false;
+      show(false, MSG.needLogin);
+      return;
+    }
+    loginNote.hidden = true;
+    try {
+      const response = await fetch(MSG.listUrl, { headers: { 'Authorization': 'Bearer ' + token } });
+      const data = await response.json();
+      if (!response.ok) { list.replaceChildren(); show(false, data.error || MSG.actionError); return; }
+      list.replaceChildren();
+      if (!data.submissions.length) {
+        const card = el('div', 'card empty-state');
+        const text = el('div');
+        text.appendChild(el('h3', '', MSG.empty));
+        card.appendChild(text);
+        list.appendChild(card);
+        return;
+      }
+      data.submissions.forEach((item) => {
+        const manifest = item.manifest || {};
+        const card = el('article', 'card submission-card');
+        const head = el('div', 'plugin-head');
+        const info = el('div');
+        info.appendChild(el('h3', '', manifest.name || manifest.id || item.plugin_id));
+        info.appendChild(el('div', 'plugin-id', (manifest.id || item.plugin_id) + ' · v' + (manifest.version || item.version)));
+        head.appendChild(info);
+        head.appendChild(el('span', 'tag', manifest.category || 'Other'));
+        card.appendChild(head);
+        if (manifest.description) card.appendChild(el('p', 'plugin-desc', manifest.description));
+        if (item.created_at) card.appendChild(el('div', 'muted', MSG.submitted + ': ' + item.created_at));
+        const actions = el('div', 'submission-actions');
+        const approveBtn = el('button', 'btn btn-primary', MSG.approve);
+        approveBtn.type = 'button';
+        const rejectBtn = el('button', 'btn', MSG.reject);
+        rejectBtn.type = 'button';
+        const moderate = async (approve) => {
+          try {
+            const response = await fetch(MSG.approveUrl + item.id + '/' + (approve ? 'approve' : 'reject'), {
+              method: 'POST',
+              headers: { 'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json' },
+              body: '{}',
+            });
+            const result = await response.json();
+            if (response.ok) {
+              show(true, approve ? MSG.approved : MSG.rejected);
+              refresh();
+            } else {
+              show(false, result.error || MSG.actionError);
+            }
+          } catch (err) {
+            show(false, MSG.actionError);
+          }
+        };
+        approveBtn.addEventListener('click', () => moderate(true));
+        rejectBtn.addEventListener('click', () => moderate(false));
+        actions.appendChild(approveBtn);
+        actions.appendChild(rejectBtn);
+        card.appendChild(actions);
+        list.appendChild(card);
+      });
+    } catch (err) {
+      show(false, MSG.actionError);
+    }
+  }
+  refresh();
+})();
 </script>"""
-    return page(t["admin"], body, lang)
+    script = (
+        script.replace("__LIST_URL__", json.dumps(list_url))
+        .replace("__APPROVE_URL__", json.dumps(approve_url))
+        .replace("__EMPTY__", json.dumps(t["admin_empty"]))
+        .replace("__LOADING__", json.dumps(t["admin_loading"]))
+        .replace("__NEED_LOGIN__", json.dumps(t["admin_need_login"]))
+        .replace("__APPROVED__", json.dumps(t["admin_approved"]))
+        .replace("__REJECTED__", json.dumps(t["admin_rejected"]))
+        .replace("__ACTION_ERROR__", json.dumps(t["admin_action_error"]))
+        .replace("__SUBMITTED__", json.dumps(t["admin_submitted"]))
+        .replace("__APPROVE__", json.dumps(t["approve"]))
+        .replace("__REJECT__", json.dumps(t["reject"]))
+    )
+    body += script
+    return page(f'{t["admin"]} — Luna Plugins', body, lang, config, active="admin", route="/admin")
 
 
 # ── HTTP server ─────────────────────────────────────────────────────────────
@@ -1062,7 +1932,12 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("Content-Security-Policy", "default-src 'self'; script-src 'unsafe-inline'")
+        self.send_header(
+            "Content-Security-Policy",
+            "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; "
+            "img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; "
+            "frame-ancestors 'self'; base-uri 'self'",
+        )
         self.end_headers()
         self.wfile.write(body)
 
@@ -1158,23 +2033,29 @@ class Handler(BaseHTTPRequestHandler):
             self._send_html(auth_html(lang, False, self.reg.config))
             return
         if path == "/upload":
-            self._send_html(upload_html(lang, base))
+            self._send_html(upload_html(lang, self.reg.config))
             return
         if path == "/admin":
-            self._send_html(admin_html(lang, base))
+            self._send_html(admin_html(lang, self.reg.config))
             return
         if path == "/verify":
             token = (query.get("token") or [""])[0]
             if not token:
                 raise SiteError("Brak tokenu weryfikacyjnego.", 400)
             user = self.reg.verify_account(token)
+            t = LABELS[lang]
+            verify_body = f"""
+<section class="section" style="max-width:820px;margin-bottom:0">
+  <p class="eyebrow"><span class="eyebrow-dot" aria-hidden="true"></span>{html.escape(t["nav_account"])}</p>
+  <h1 class="page-title">{html.escape(t["verify_ok_title"])}</h1>
+  <p class="page-lead">{html.escape(t["verify_ok_text"].replace("{username}", user["username"]))}</p>
+  <div class="actions">
+    <a class="btn btn-primary" href="{base}/login?lang={lang}">{_icon("lock")}{html.escape(t["verify_login"])}</a>
+  </div>
+</section>
+"""
             self._send_html(
-                page(
-                    "E-mail potwierdzony",
-                    f"<div class='card'><h1>Konto potwierdzone</h1><p>Witaj <b>{html.escape(user['username'])}</b>! Możesz się zalogować.</p>"
-                    f"<p><a href='{base}/login?lang={lang}'>Zaloguj się</a></p></div>",
-                    lang,
-                )
+                page(f'{t["verify_ok_title"]} — Luna Plugins', verify_body, lang, self.reg.config, active="login", route="/verify")
             )
             return
         if path == "/api/v1/plugins.json":
