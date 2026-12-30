@@ -21,3 +21,4 @@ __pycache__/
 /docs/github/*.md
 /tools
 .publish
+/luna-connect

@@ -36,21 +36,29 @@ każda rodzina ma własny, stały odcień, a kształt mówi, do czego ikona słu
 
 | Rola | Wypełnienie | Rozjaśnienie | Kontur | Przykłady |
 |---|---|---|---|---|
-| Maślana | `#F3D27C` | `#FBF0C8` | `#A4782C` | katalogi, dom, gwiazda |
-| Brzoskwiniowa | `#F5C2A3` | `#FCE7D9` | `#B8734A` | sklep, edycja, archiwum |
-| Różowa | `#F2B7C6` | `#FBE4EA` | `#B8697F` | muzyka, gry, zasilanie |
-| Liliowa | `#CBBEE8` | `#EDE7F8` | `#7B67AB` | zegar, czat, wideo, księżyc |
-| Błękitna | `#B5D5F1` | `#E4F0FB` | `#527FAE` | przeglądarka, dokument, kod, urządzenia |
-| Miętowa | `#B2E1C9` | `#E2F5EC` | `#4C9274` | terminal, Wi‑Fi, bateria |
-| Papierowa | `#F1EDE3` | `#FBF9F3` | `#8B8794` | kartki, drukarka, zdjęcia |
-| Perłowa | `#C7D2EB` | `#E9EEF9` | `#65749C` | ustawienia, użytkownik, suwaki |
+| Maślana | `#F4BC3F` | `#FFE9A8` | `#8F5B10` | katalogi, dom, gwiazda |
+| Brzoskwiniowa | `#F7A172` | `#FFDFC9` | `#A54B1E` | sklep, edycja, archiwum |
+| Różowa | `#F47FA1` | `#FFD5E1` | `#A8345B` | muzyka, gry, zasilanie |
+| Liliowa | `#AD8BF0` | `#E6DAFF` | `#5C37AE` | zegar, czat, wideo, księżyc |
+| Błękitna | `#6FBBF2` | `#D6EDFF` | `#2765A0` | przeglądarka, dokument, kod, urządzenia |
+| Miętowa | `#4FCEB9` | `#D0F6EF` | `#167A6B` | terminal, Wi‑Fi, bateria |
+| Papierowa | `#ECE5D6` | `#FCFAF4` | `#797584` | kartki, drukarka, zdjęcia |
+| Perłowa | `#96AFEC` | `#E1E9FF` | `#415899` | ustawienia, użytkownik, suwaki |
+
+## Styl kafelkowy
+
+Ikony aplikacji (Pliki, Sklep, Terminal, przeglądarka, poczta, czat, gry)
+są zaokrąglonymi kafelkami w nasyconym kolorze z ciepłym, białym glifem
+i delikatnym połyskiem u góry. Ikony miejsc, typów plików i statusu
+zostają płaskimi obiektami w tej samej palecie, dzięki czemu lista plików
+czy panel nie wyglądają jak rząd przycisków.
 
 ## Znaczenie ikon
 
 | Ikona | Co przedstawia | Gdzie działa |
 |---|---|---|
-| `Files` | katalog z wystającą kartką | menedżer plików, launcher |
-| `Terminal` | okno terminala z promptem `>_` | terminal, taskbar |
+| `Files` | kafelek z białym folderem | menedżer plików, launcher |
+| `Terminal` | kafelek z oknem terminala i promptem `>_` | terminal, taskbar |
 | `Settings` | zębate koło — ten sam kształt w panelu i pakiecie ikon | Ustawienia, Quick Panel |
 | `Home` | dom z dachem, oknem i drzwiami | katalog domowy |
 | `Document` | kartka z zagiętym rogiem i liniami | dokumenty, PDF, tekst |
@@ -65,7 +73,8 @@ każda rodzina ma własny, stały odcień, a kształt mówi, do czego ikona słu
 | `Globe` | kula ziemska z kontynentami | przeglądarka, sieć |
 | `Mail` | koperta z klapką | poczta |
 | `Chat` | dymek z trzema kropkami | komunikatory |
-| `Store` | torba z uchwytem | sklep z aplikacjami |
+| `Store` | kafelek z białą torbą i uchwytem | sklep z aplikacjami |
+| `Clipboard` | tablica z kartką i uchwytem | schowek, kopiowanie plików |
 | `Clock` | tarcza zegara | czas, historia |
 | `User` | sylwetka osoby | konto, ekran blokady |
 | `Wifi`, `Volume`, `Battery`, `Power`, `Bluetooth` | stan urządzeń | panel, OSD |
@@ -134,6 +143,28 @@ dla innych toolkitów. Jest to **domyślny** zestaw Luny — gdy pakietu nie ma
 (np. świeże źródła bez `make icons`), ten sam rysunek powstaje wektorowo.
 Aliasy (np. `application-pdf` → `text-x-generic`) są dowiązaniami symbolicznymi,
 zarówno dla PNG, jak i SVG, więc pakiet nie powiela tych samych plików.
+
+### Biblioteka ikon aplikacji
+
+Oprócz ikon systemowych generator rysuje też szeroką bibliotekę ikon aplikacji
+w stylu kafelków (rysunki w `apps/luna-demo/src/bin/export-icons/art.rs`).
+Dzięki temu launcher i taskbar rozpoznają setki popularnych programów bez
+dodawania ich do publicznego enuma `IconName`:
+
+- **Przeglądarki:** Firefox/LibreWolf/Zen/Waterfox, Chromium, Chrome, Brave,
+  Vivaldi, Edge, Opera, Tor, Epiphany, Falkon, Qutebrowser, Midori i inne.
+- **Terminale:** GNOME Terminal, Konsole, Xfce Terminal, Alacritty, kitty, foot,
+  WezTerm, urxvt, xterm, Terminator, Tilix, Guake, Sakura, Ghostty i inne.
+- **Edytory i IDE:** VS Code, VSCodium, Zed, Neovim, Vim, Emacs, Sublime Text,
+  Kate, Geany, gedit, Mousepad, Xed, FeatherPad, Bluefish, Arduino IDE i inne.
+- **Menedżery plików, multimedia, biuro, komunikacja, narzędzia i gry:**
+  Nautilus, Thunar, Dolphin, GIMP, Inkscape, Krita, VLC, mpv, Spotify,
+  LibreOffice, Zathura, Calibre, Thunderbird, Telegram, Discord, Signal,
+  GParted, KeepassXC, Steam, Lutris, Prism Launcher itd.
+
+Każda pozycja jest eksportowana pod nazwą z pliku `.desktop` (np.
+`firefox-esr`, `org.gnome.Nautilus`, `kitty`, `com.spotify.Client`), a wersje
+skalowalne trafiają do `scalable/apps/*.svg`.
 
 ### Ikony na paski i przyciski
 

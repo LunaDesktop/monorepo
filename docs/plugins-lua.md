@@ -14,11 +14,18 @@ Przykład: [`plugins/weather`](../plugins/weather) — widget pogody z Open-Mete
 weather/
 ├── plugin.json
 ├── main.lua
-├── en.json          # tłumaczenia interfejsu (opcjonalnie)
-├── pl.json
-├── de.json
-└── screenshots/     # obrazy podglądowe (opcjonalnie)
-    └── desktop.png
+├── assets/
+│   ├── img/              # ikony/obrazki widgetu (PNG lub SVG)
+│   │   ├── cloudy.svg
+│   │   ├── humidity.svg
+│   │   └── …
+│   └── style/            # style widgetu (JSON)
+│       ├── widget.json
+│       └── popup-settings.json
+└── lang/                 # tłumaczenia (JSON)
+    ├── en.json
+    ├── pl.json
+    └── de.json
 ```
 
 Katalog instalujący: `~/.local/share/luna/plugins/<id>/`.
@@ -81,6 +88,7 @@ także z **Ustawienia → Wtyczki**).
 | `i18n` | nie | Tłumaczenia `name`/`description`/`category` dla `pl`, `en`, `de`, … |
 | `images` | nie | Lista obrazów podglądowych (max 8; `.png`, `.jpg`, `.jpeg`, `.webp`, `.gif`). W rejestrze pojawiają się jako `image_urls` w katalogu |
 | `settings` | nie | Schemat ustawień edytowanych w Ustawieniach: `key`, `type` (`text`, `number`, `bool`, `select`), `label`, opcjonalnie `label_key`, `description`, `description_key`, `default`, `options`, `min`, `max`, `step`, `unit` |
+| `style` | nie | **Przestarzałe**: dawniej domyślny styl widgetu; obecnie wygląd widgetów dyktuje libLuna (zobacz niżej), a ten blok jest tylko akceptowany dla zgodności starych wtyczek |
 | `api` | nie | Wersja API wtyczki; obecnie `1` |
 
 \* lokalnie `category` może być dowolna; rejestr `luna.paganlinux.eu` przyjmuje
@@ -97,11 +105,10 @@ function render(ctx)
         subtitle = "Warszawa",
         body = "Bezchmurnie",
         icon = "weather",
-        accent = "#4aa3ff",
         progress = 0.4,
         items = {
             { label = "Wilgotność", value = "55%" },
-            { label = "Wiatr", value = "12 km/h", accent = "#7ee787" },
+            { label = "Wiatr", value = "12 km/h" },
         },
     }
 end
@@ -115,18 +122,28 @@ Dostępne w `ctx`:
 | `ctx.now` | Znacznik czasu Unix (sekundy) |
 | `ctx.config` | Zawartość `~/.config/luna/plugins/<id>.json` jako tabela Lua |
 | `ctx.i18n` | Słownik tłumaczeń z plików językowych wtyczki (`en.json`, `pl.json`, …) |
+| `ctx.placement` | Miejsce renderowania: `desktop`, `panel`, `popup-calendar`, `popup-settings`, `popup-notifications` lub `detail` (w oknie szczegółów) |
+| `ctx.asset(path)` | Zwraca ścieżkę do zasobu: `img/sun.svg` → `assets/img/sun.svg` |
 | `ctx.plugin_id` | Identyfikator wtyczki |
 
-Dostępne globalnie: `luna.now`, `luna.locale`, `luna.i18n`,
-`luna.http_get(url)` (tylko z uprawnieniem `network`; zwraca treść odpowiedzi,
-max 1 MiB, timeout 20 s).
+Dostępne globalnie: `luna.now`, `luna.locale`, `luna.placement`, `luna.i18n`,
+`luna.asset(path)`, `luna.http_get(url)` (tylko z uprawnieniem `network`; zwraca
+treść odpowiedzi, max 1 MiB, timeout 20 s) oraz `luna.json_decode(text)` —
+zwraca tabelę Lua (błąd przy niepoprawnym JSON zgłasza wyjątek, więc wołaj w
+`pcall`).
+
+Cache `render()` jest liczony osobno dla każdej pary `placement` + język.
+Wtyczka zwraca **treść** (teksty, ikony, obrazki), a nie wygląd — styl karty
+(pełna na pulpicie, kompaktowa w popupach) i okno szczegółów ustala libLuna
+(`libluna_plugins::ui`).
 
 ### Tłumaczenia w plikach JSON
 
-Napisy interfejsu trzymaj w plikach `<lang>.json` obok `plugin.json` (albo w
-katalogu `i18n/`). To zwykły obiekt JSON; zagnieżdżone obiekty są spłaszczane do
-kluczy z kropką (`"settings": {"city": "Miasto"}` → `ctx.i18n["settings.city"]`).
-Język `en.json` jest zawsze wczytywany jako fallback i nadpisywany przez język
+Napisy interfejsu trzymaj w `lang/<lang>.json` (preferowane; dla zgodności
+obsługiwane są też `i18n/<lang>.json` i `<lang>.json` obok `plugin.json`). To
+zwykły obiekt JSON; zagnieżdżone obiekty są spłaszczane do kluczy z kropką
+(`"settings": {"city": "Miasto"}` → `ctx.i18n["settings.city"]`). Język
+`en.json` jest zawsze wczytywany jako fallback i nadpisywany przez język
 użytkownika.
 
 ```json
@@ -151,20 +168,97 @@ Wtyczki**. Wartości są zapisywane do `~/.config/luna/plugins/<id>.json`, a
 skrypt czyta je w `ctx.config`. `label_key`/`description_key` wskazują klucze w
 plikach tłumaczeń wtyczki (np. `settings.city`).
 
+### Zasoby i style (`assets/`)
+
+- `assets/img/*.png` i `assets/img/*.svg` — ikony/obrazki używane w `image` i
+  `items[].icon` (np. `luna.asset("img/humidity.svg")`). Ścieżki są względne wobec
+  katalogu wtyczki; host blokuje wyjście poza katalog. `image` (główny obrazek
+  pogody) rysowany jest w oryginalnych kolorach, a ikony wierszy (SVG/PNG) są
+  spójnie barwione akcentem motywu — styl ikon należy do libLuny.
+- `assets/style/*.json` oraz `style` w `plugin.json` — **przestarzałe**. Host
+  nadal je wczytuje przy migracji starych preferencji użytkownika, ale nie
+  wpływają na wygląd nowych widgetów. Styl widgetów jest wspólny i należy do
+  libLuny.
+
+### Okno szczegółów (`detail(ctx)`)
+
+Kliknięcie widgetu (na pulpicie albo obok popupu powłoki) otwiera
+`luna-plugin-view --plugin <id>` — okno z pełną treścią wtyczki. Wtyczka może
+definiować `function detail(ctx)` (alias `details(ctx)`); wtedy `ctx.placement` i
+`luna.placement` mają wartość `"detail"`. Zwracana tabela rozszerza pola widgetu
+o sekcje:
+
+```lua
+function detail(ctx)
+    return {
+        title = "Pogoda",
+        subtitle = "Warszawa",
+        body = "6.7°C · Zachmurzenie", -- część przed „ · ” to duży nagłówek, reszta — podpis
+        icon = "weather",
+        image = luna.asset("img/cloudy.svg"),
+        items = {                      -- kafelki danych (max 9)
+            { label = "Wiatr", value = "10 km/h", icon = luna.asset("img/wind.svg") },
+        },
+        sections = {                   -- karty wierszy (max 8 sekcji po 64 wiersze)
+            {
+                title = "Prognoza 7 dni",
+                subtitle = "Warszawa",
+                rows = {
+                    { label = "Pon 28.12", value = "6° / 1°", detail = "Zachmurzenie · 20%",
+                      icon = luna.asset("img/cloudy.svg") },
+                },
+            },
+        },
+    }
+end
+```
+
+Gdy wtyczka nie ma `detail()`, libLuna pokazuje w tym oknie kartę z `render(ctx)`.
+`luna-plugin detail <id>` wypisuje wyrenderowany widok szczegółów jako JSON (do
+debugowania). Przykład `plugins/weather` używa dziennej prognozy Open-Meteo,
+żeby pokazać sekcję 7-dniową.
+
 ### Wyświetlanie i styl widgetu
 
-**Ustawienia → Wtyczki** listują każdą zainstalowaną wtyczkę razem z:
+Wygląd widgetów dyktuje **libLuna**: na pulpicie karta jest pełna, a w panelu i
+popupach automatycznie kompaktowa (mniejsze odstępy i czcionki). Karta używa
+poświaty akcentu motywu, podbarwionej ramki, większego badge'a/obrazka,
+wierszy danych w formie pigułek i zaokrąglonego paska wartości; okno szczegółów
+korzysta z tych samych tokenów (karta hero, siatka kafelków, karty sekcji).
+Wtyczka zwraca tylko treść — ta sama karta wygląda spójnie jak elementy systemu,
+niezależnie od autora wtyczki. Użytkownik może dodatkowo nadpisać styl w
+Ustawieniach.
 
-- przełącznikiem **Pokaż wtyczkę** (globalne włączenie/wyłączenie),
-- przełącznikami miejsc z `plugin.json` (`Pulpit`, `Panel`, `Wyskakujący
+**Ustawienia → Wtyczki** pokazuje listę zainstalowanych wtyczek; przy każdej
+jest ikona ustawień (koło zębate), która otwiera osobną kartę z konfiguracją
+danej wtyczki (przycisk „wstecz” wraca do listy). Na karcie wtyczki są:
+
+- przełącznik **Pokaż wtyczkę** (globalne włączenie/wyłączenie),
+- przełączniki miejsc z `plugin.json` (`Pulpit`, `Panel`, `Wyskakujący
   kalendarz`, `Wyskakujące ustawienia`, `Wyskakujące powiadomienia`) — możesz
   np. zostawić wtyczkę tylko w `popup-settings` i ukryć na pulpicie,
-- sekcją **Styl widgetu**: nadpisanie koloru akcentu (`#rrggbb` albo puste =
-  kolor wtyczki/motywu), tryb **Kompaktowa karta**, oraz przełączniki
-  widoczności tytułu, podtytułu, treści, wierszy danych i paska postępu.
+- sekcja **Styl widgetu**: nadpisanie koloru akcentu (`#rrggbb` albo puste =
+  kolor wtyczki/motywu), tryb **Kompaktowa karta** oraz przełączniki
+  widoczności tytułu, podtytułu, treści, wierszy danych i paska wartości.
 
 Preferencje są zapisywane w `~/.config/luna/plugins/prefs.json` i stosowane
-przez pulpit oraz powłokę na żywo (zmiana widoczna w ciągu ~1 s).
+przez pulpit oraz powłokę na żywo (zmiana widoczna w ciągu ~1 s). Preferencje
+stylu to tylko nadpisania — pola, których nie zmieniasz, dalej podlegają
+stylowi libLuny dla danego miejsca. Domyślnie wtyczka pojawia się tylko w
+pierwszym miejscu z manifestu; pozostałe włączasz ręcznie. Gdy ta sama wtyczka
+jest pokazywana w otwartym popupie (kalendarz/quick menu), jej kopia na
+pulpicie jest chwilowo ukrywana.
+
+Widgety na pulpicie można **przeciągać myszką**, aby ustawić własny układ.
+Pozycja jest zapisywana w `prefs.json` (`desktop_positions`, osobno dla każdego
+monitora) jako ułamek obszaru roboczego, więc pozostaje sensowna po zmianie
+rozdzielczości. Wtyczki bez zapisanej pozycji układają się w stos przy prawej
+krawędzi.
+
+Przykład: `plugins/weather` ma ustawienie `auto_location` — po podaniu miasta w
+Ustawieniach wtyczka geokoduje je przez Open-Meteo i zwraca ikony, obrazek
+pogody oraz prognozę 7-dniową w `detail(ctx)`; układ karty (w tym kompaktowy w
+popupach) i okno szczegółów ustala libLuna.
 
 **Piaskownica:** `os`, `io`, `package`, `debug`, `require`, `dofile`,
 `loadfile`, `load`, `collectgarbage` są ustawione na `nil`. Wtyczka nie ma
@@ -177,10 +271,11 @@ dostępu do plików ani procesów. Sieć jest tylko przez `luna.http_get`.
 | `title` | string | Tytuł karty (domyślnie nazwa wtyczki) |
 | `subtitle` | string | Podtytuł |
 | `body` | string | Treść (jedna linia, przycinana) |
-| `icon` | string | Podpowiedź ikony (`weather`, `clock`, `calendar`…) |
-| `accent` | `#rrggbb` | Kolor akcentu |
-| `progress` | 0..1 | Pasek postępu |
-| `items` | lista | Max 6 wierszy `{label, value, accent?}` |
+| `icon` | string | Podpowiedź ikonki wektorowej (`weather`, `clock`, `calendar`…) |
+| `image` | string | Ścieżka do obrazka wtyczki (`assets/img/…png|svg`, np. `luna.asset("img/cloudy.svg")`) |
+| `accent` | `#rrggbb` | **Przestarzałe**: kolor akcentu widgetu (ikony, badge) ustala libLuna z motywu; można nadpisać w Ustawieniach |
+| `progress` | 0..1 | Opcjonalny pasek wartości na dole karty (np. wilgotność lub AQI); w Ustawieniach można go ukryć |
+| `items` | lista | Max 6 wierszy `{label, value, icon?}` — `icon` to obrazek z `assets/img/…` (SVG/PNG jest barwiony akcentem motywu; `accent` w wierszu jest ignorowane) |
 
 Błąd lub wyjątek w `render()` nie psuje środowiska: karta pokazuje komunikat
 błędu.
@@ -217,6 +312,7 @@ luna-plugin catalog [--category Widgets] [--locale pl]
 luna-plugin list
 luna-plugin updates
 luna-plugin update [weather]
+luna-plugin detail weather --locale pl
 luna-plugin install weather
 luna-plugin remove weather
 ```

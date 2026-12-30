@@ -115,6 +115,7 @@ Confirm root password = Root-Passwort bestätigen
 Encryption passphrase = Verschlüsselungspassphrase
 Confirm passphrase = Passphrase bestätigen
 No swap file = Keine Auslagerungsdatei
+Automatic swap file (based on RAM) = Automatische Auslagerungsdatei (nach RAM)
 2 GiB swap file = 2 GiB Auslagerungsdatei
 4 GiB swap file = 4 GiB Auslagerungsdatei
 8 GiB swap file = 8 GiB Auslagerungsdatei

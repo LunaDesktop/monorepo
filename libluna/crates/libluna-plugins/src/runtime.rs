@@ -7,8 +7,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use mlua::{Lua, Table, Value};
 use serde::{Deserialize, Serialize};
 
-use crate::manifest::{Manifest, Placement};
-use crate::prefs::{apply_style, PluginPrefs, WidgetStyle};
+use crate::manifest::{valid_relative_path, Manifest, Placement};
+use crate::prefs::{apply_style, PluginPrefs, StylePatch, WidgetStyle};
 use crate::PluginError;
 
 /// One key/value row rendered under the widget body.
@@ -20,6 +20,9 @@ pub struct WidgetItem {
     pub value: String,
     #[serde(default)]
     pub accent: Option<String>,
+    /// Optional icon asset (`assets/img/...png|svg`).
+    #[serde(default)]
+    pub icon: Option<String>,
 }
 
 /// Declarative widget view returned by Lua `render(ctx)`.
@@ -34,6 +37,9 @@ pub struct WidgetView {
     /// Semantic icon hint (`weather`, `clock`, `calendar`, `terminal`, …).
     #[serde(default)]
     pub icon: String,
+    /// Optional image asset (`assets/img/...png|svg`).
+    #[serde(default)]
+    pub image: Option<String>,
     /// Optional `#rrggbb` accent colour.
     #[serde(default)]
     pub accent: Option<String>,
@@ -56,6 +62,98 @@ impl WidgetView {
     }
 }
 
+/// One row in a detail section (e.g. a day in a weather forecast).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct DetailRow {
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub value: String,
+    /// Secondary line under the label (condition, precipitation, …).
+    #[serde(default)]
+    pub detail: String,
+    /// Optional icon asset (`assets/img/...png|svg`).
+    #[serde(default)]
+    pub icon: Option<String>,
+    #[serde(default)]
+    pub accent: Option<String>,
+}
+
+/// Titled group of rows in the detail view.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct DetailSection {
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub subtitle: String,
+    #[serde(default)]
+    pub rows: Vec<DetailRow>,
+}
+
+/// Full-size content returned by Lua `detail(ctx)` — shown in the plugin window.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct DetailView {
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub subtitle: String,
+    #[serde(default)]
+    pub body: String,
+    #[serde(default)]
+    pub icon: String,
+    #[serde(default)]
+    pub image: Option<String>,
+    #[serde(default)]
+    pub accent: Option<String>,
+    #[serde(default)]
+    pub progress: Option<f32>,
+    #[serde(default)]
+    pub items: Vec<WidgetItem>,
+    #[serde(default)]
+    pub sections: Vec<DetailSection>,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+impl DetailView {
+    pub fn error(message: impl Into<String>) -> Self {
+        Self {
+            error: Some(truncate(&message.into(), 400)),
+            ..Self::default()
+        }
+    }
+
+    /// Detail synthesized from a compact widget when a plugin has no `detail()`.
+    pub fn from_widget(view: &WidgetView) -> Self {
+        Self {
+            title: view.title.clone(),
+            subtitle: view.subtitle.clone(),
+            body: view.body.clone(),
+            icon: view.icon.clone(),
+            image: view.image.clone(),
+            accent: view.accent.clone(),
+            progress: view.progress,
+            items: view.items.clone(),
+            sections: Vec::new(),
+            error: view.error.clone(),
+        }
+    }
+}
+
+/// Full detail content ready to paint in the plugin view window.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RenderedDetail {
+    pub plugin_id: String,
+    pub name: String,
+    pub description: String,
+    pub category: String,
+    pub dir: PathBuf,
+    pub view: DetailView,
+    pub style: WidgetStyle,
+    /// How often the plugin window should refresh its content.
+    pub refresh_secs: u64,
+}
+
 /// Widget ready to paint in one placement.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RenderedWidget {
@@ -63,14 +161,21 @@ pub struct RenderedWidget {
     pub name: String,
     pub description: String,
     pub category: String,
+    /// Plugin directory (used by the host to load `assets/img/...`).
+    pub dir: PathBuf,
     pub view: WidgetView,
-    /// User style overrides (compact mode, accent, hidden sections).
+    /// Effective style (manifest/assets, overridden by user prefs).
     pub style: WidgetStyle,
 }
 
 struct CachedRender {
     at: Instant,
     view: WidgetView,
+}
+
+struct CachedDetail {
+    at: Instant,
+    view: DetailView,
 }
 
 fn locale_candidates(locale: &str) -> Vec<String> {
@@ -135,8 +240,9 @@ fn flatten_json_strings(
 
 fn read_locale_file(dir: &Path, code: &str) -> Option<BTreeMap<String, String>> {
     for candidate in [
-        dir.join(format!("{code}.json")),
+        dir.join("lang").join(format!("{code}.json")),
         dir.join("i18n").join(format!("{code}.json")),
+        dir.join(format!("{code}.json")),
     ] {
         let Ok(text) = std::fs::read_to_string(&candidate) else {
             continue;
@@ -173,6 +279,40 @@ pub fn load_plugin_locale(dir: &Path, locale: &str) -> BTreeMap<String, String> 
     merged
 }
 
+fn read_style_patch(dir: &Path, name: &str) -> Option<StylePatch> {
+    let path = dir.join("assets").join("style").join(name);
+    let text = std::fs::read_to_string(path).ok()?;
+    serde_json::from_str::<StylePatch>(&text).ok()
+}
+
+fn apply_style_files(dir: &Path, style: &mut WidgetStyle, names: &[&str]) {
+    for name in names {
+        if let Some(patch) = read_style_patch(dir, name) {
+            patch.apply(style);
+        }
+    }
+}
+
+/// Default plugin style: `plugin.json` `style` + `assets/style/widget.json`
+/// (or `default.json`).
+pub fn load_plugin_default_style(dir: &Path, manifest: &Manifest) -> WidgetStyle {
+    let mut style = manifest.style.clone();
+    apply_style_files(dir, &mut style, &["default.json", "widget.json"]);
+    style
+}
+
+/// Style for one placement: defaults + `assets/style/<placement>.json`.
+pub fn load_plugin_placement_style(
+    dir: &Path,
+    manifest: &Manifest,
+    placement: Placement,
+) -> WidgetStyle {
+    let mut style = load_plugin_default_style(dir, manifest);
+    let file = format!("{}.json", placement.as_str());
+    apply_style_files(dir, &mut style, &[file.as_str()]);
+    style
+}
+
 fn map_to_lua(lua: &Lua, values: &BTreeMap<String, String>) -> mlua::Result<Table> {
     let table = lua.create_table()?;
     for (key, value) in values {
@@ -186,7 +326,11 @@ pub struct Plugin {
     pub manifest: Manifest,
     pub dir: PathBuf,
     config: serde_json::Value,
-    cache: Option<CachedRender>,
+    cache: HashMap<(Placement, String), CachedRender>,
+    detail_cache: HashMap<String, CachedDetail>,
+    /// Legacy plugin-supplied default style (only used to migrate pre-2 prefs).
+    legacy_style: WidgetStyle,
+    styles: HashMap<Placement, WidgetStyle>,
 }
 
 impl Plugin {
@@ -207,48 +351,154 @@ impl Plugin {
             .ok()
             .and_then(|text| serde_json::from_str(&text).ok())
             .unwrap_or_else(|| serde_json::json!({}));
+        let styles = manifest
+            .placements
+            .iter()
+            .map(|placement| {
+                (
+                    *placement,
+                    load_plugin_placement_style(dir, &manifest, *placement),
+                )
+            })
+            .collect();
+        let legacy_style = load_plugin_default_style(dir, &manifest);
         Ok(Self {
             manifest,
             dir: dir.to_path_buf(),
             config,
-            cache: None,
+            cache: HashMap::new(),
+            detail_cache: HashMap::new(),
+            legacy_style,
+            styles,
         })
     }
 
-    /// Render cached view if still fresh, otherwise execute Lua again.
+    /// Legacy plugin-supplied style used by old prefs snapshots.
+    pub fn legacy_style(&self) -> &WidgetStyle {
+        &self.legacy_style
+    }
+
+    /// Default style for a placement (manifest + `assets/style/*.json`).
+    pub fn default_style(&self, placement: Placement) -> WidgetStyle {
+        self.styles
+            .get(&placement)
+            .cloned()
+            .unwrap_or_else(|| load_plugin_default_style(&self.dir, &self.manifest))
+    }
+
+    /// Render cached view for the desktop if still fresh, otherwise run Lua.
     pub fn render(&mut self, now: Instant, locale: &str) -> WidgetView {
+        self.render_for(now, locale, Placement::Desktop)
+    }
+
+    /// Render cached view for `placement`/`locale` or execute Lua again.
+    pub fn render_for(&mut self, now: Instant, locale: &str, placement: Placement) -> WidgetView {
         let ttl = Duration::from_secs(self.manifest.refresh_secs.max(1));
-        if let Some(cache) = &self.cache {
+        let key = (placement, locale.to_owned());
+        if let Some(cache) = self.cache.get(&key) {
             if now.saturating_duration_since(cache.at) < ttl {
                 return cache.view.clone();
             }
         }
-        let view = self.execute(locale);
-        self.cache = Some(CachedRender {
-            at: now,
-            view: view.clone(),
-        });
+        let view = self.execute(locale, placement);
+        self.cache.insert(
+            key,
+            CachedRender {
+                at: now,
+                view: view.clone(),
+            },
+        );
         view
     }
 
-    /// Force a fresh render (used by the plugin manager refresh).
+    /// Force a fresh render on the desktop (used by the plugin manager refresh).
     pub fn refresh(&mut self, now: Instant, locale: &str) -> WidgetView {
-        self.cache = None;
+        self.clear_cache();
         self.render(now, locale)
     }
 
-    pub fn clear_cache(&mut self) {
-        self.cache = None;
+    /// Force a fresh detail render (used when the plugin window opens).
+    pub fn refresh_detail(&mut self, now: Instant, locale: &str) -> DetailView {
+        self.detail_cache.remove(locale);
+        self.detail_for(now, locale)
     }
 
-    fn execute(&self, locale: &str) -> WidgetView {
-        match self.execute_inner(locale) {
+    /// Full detail content for the plugin window. Falls back to the compact
+    /// widget when the plugin does not define `detail(ctx)`/`details(ctx)`.
+    pub fn detail_for(&mut self, now: Instant, locale: &str) -> DetailView {
+        let ttl = Duration::from_secs(self.manifest.refresh_secs.max(1));
+        if let Some(cache) = self.detail_cache.get(locale) {
+            if now.saturating_duration_since(cache.at) < ttl {
+                return cache.view.clone();
+            }
+        }
+        let view = match self.execute_detail(locale) {
+            Some(Ok(view)) => view,
+            Some(Err(err)) => DetailView::error(err.0),
+            None => DetailView::from_widget(&self.execute(locale, Placement::Desktop)),
+        };
+        self.detail_cache.insert(
+            locale.to_owned(),
+            CachedDetail {
+                at: now,
+                view: view.clone(),
+            },
+        );
+        view
+    }
+
+    pub fn clear_cache(&mut self) {
+        self.cache.clear();
+        self.detail_cache.clear();
+    }
+
+    fn execute(&self, locale: &str, placement: Placement) -> WidgetView {
+        match self.execute_inner(locale, placement) {
             Ok(view) => view,
             Err(err) => WidgetView::error(err.0),
         }
     }
 
-    fn execute_inner(&self, locale: &str) -> Result<WidgetView, PluginError> {
+    fn execute_inner(&self, locale: &str, placement: Placement) -> Result<WidgetView, PluginError> {
+        let (lua, returned) = self.load_lua(locale, placement.as_str())?;
+        let render = find_function(&lua, &returned, &["render"])?.ok_or_else(|| {
+            PluginError(format!(
+                "plugin `{}` must define `function render(ctx)`",
+                self.manifest.id
+            ))
+        })?;
+        let ctx = self.build_ctx(&lua, locale, placement.as_str())?;
+        let value: Value = render
+            .call(ctx)
+            .map_err(|err| PluginError(format!("Lua render(): {err}")))?;
+        Ok(view_from_lua(value))
+    }
+
+    /// Runs Lua `detail(ctx)`/`details(ctx)`; `None` when the plugin has neither.
+    fn execute_detail(&self, locale: &str) -> Option<Result<DetailView, PluginError>> {
+        let (lua, returned) = match self.load_lua(locale, "detail") {
+            Ok(pair) => pair,
+            Err(err) => return Some(Err(err)),
+        };
+        let function = match find_function(&lua, &returned, &["detail", "details"]) {
+            Ok(Some(function)) => function,
+            Ok(None) => return None,
+            Err(err) => return Some(Err(PluginError(err.to_string()))),
+        };
+        let result = (|| {
+            let ctx = self.build_ctx(&lua, locale, "detail")?;
+            let value: Value = function
+                .call(ctx)
+                .map_err(|err| PluginError(format!("Lua detail(): {err}")))?;
+            Ok(detail_from_lua(value))
+        })();
+        Some(result)
+    }
+
+    /// Creates the sandboxed Lua state, registers the `luna` API and evaluates
+    /// the plugin entry file. `placement` is exposed to Lua (`detail` for the
+    /// full-size view).
+    fn load_lua(&self, locale: &str, placement: &str) -> Result<(Lua, Value), PluginError> {
         let script = std::fs::read_to_string(self.dir.join(&self.manifest.entry))
             .map_err(|err| PluginError(format!("cannot read {}: {err}", self.manifest.entry)))?;
         let lua = Lua::new();
@@ -283,10 +533,28 @@ impl Plugin {
                 .map_err(|err| PluginError(err.to_string()))?;
             luna.set("locale", locale.to_owned())
                 .map_err(|err| PluginError(err.to_string()))?;
+            luna.set("placement", placement.to_owned())
+                .map_err(|err| PluginError(err.to_string()))?;
             let translations = load_plugin_locale(&self.dir, locale);
             let i18n_table =
                 map_to_lua(&lua, &translations).map_err(|err| PluginError(err.to_string()))?;
             luna.set("i18n", i18n_table.clone())
+                .map_err(|err| PluginError(err.to_string()))?;
+            let asset_fn = lua
+                .create_function(|_, path: String| -> mlua::Result<String> {
+                    Ok(normalize_asset_arg(&path))
+                })
+                .map_err(|err| PluginError(err.to_string()))?;
+            luna.set("asset", asset_fn)
+                .map_err(|err| PluginError(err.to_string()))?;
+            let json_decode = lua
+                .create_function(|lua, text: String| -> mlua::Result<Value> {
+                    let value: serde_json::Value =
+                        serde_json::from_str(&text).map_err(mlua::Error::external)?;
+                    json_to_lua(lua, &value)
+                })
+                .map_err(|err| PluginError(err.to_string()))?;
+            luna.set("json_decode", json_decode)
                 .map_err(|err| PluginError(err.to_string()))?;
             if self.manifest.has_permission("network") {
                 let http_get = lua
@@ -306,32 +574,16 @@ impl Plugin {
         let returned: Value = chunk
             .eval()
             .map_err(|err| PluginError(format!("Lua: {err}")))?;
-        let mut render = match &returned {
-            Value::Table(table) => table
-                .get::<Option<mlua::Function>>("render")
-                .map_err(|err| PluginError(err.to_string()))?,
-            _ => None,
-        };
-        if render.is_none() {
-            let global: Value = lua
-                .globals()
-                .get("render")
-                .map_err(|err| PluginError(err.to_string()))?;
-            if let Value::Function(function) = global {
-                render = Some(function);
-            }
-        }
-        let render = render.ok_or_else(|| {
-            PluginError(format!(
-                "plugin `{}` must define `function render(ctx)`",
-                self.manifest.id
-            ))
-        })?;
+        Ok((lua, returned))
+    }
 
+    fn build_ctx(&self, lua: &Lua, locale: &str, placement: &str) -> Result<Table, PluginError> {
         let ctx = lua
             .create_table()
             .map_err(|err| PluginError(err.to_string()))?;
         ctx.set("locale", locale.to_owned())
+            .map_err(|err| PluginError(err.to_string()))?;
+        ctx.set("placement", placement.to_owned())
             .map_err(|err| PluginError(err.to_string()))?;
         ctx.set(
             "now",
@@ -341,22 +593,77 @@ impl Plugin {
                 .unwrap_or(0),
         )
         .map_err(|err| PluginError(err.to_string()))?;
-        let config = json_to_lua(&lua, &self.config).map_err(|err| PluginError(err.to_string()))?;
+        let config = json_to_lua(lua, &self.config).map_err(|err| PluginError(err.to_string()))?;
         ctx.set("config", config)
             .map_err(|err| PluginError(err.to_string()))?;
         let translations = load_plugin_locale(&self.dir, locale);
         let i18n_table =
-            map_to_lua(&lua, &translations).map_err(|err| PluginError(err.to_string()))?;
+            map_to_lua(lua, &translations).map_err(|err| PluginError(err.to_string()))?;
         ctx.set("i18n", i18n_table)
+            .map_err(|err| PluginError(err.to_string()))?;
+        let asset_fn = lua
+            .create_function(|_, path: String| -> mlua::Result<String> {
+                Ok(normalize_asset_arg(&path))
+            })
+            .map_err(|err| PluginError(err.to_string()))?;
+        ctx.set("asset", asset_fn)
             .map_err(|err| PluginError(err.to_string()))?;
         ctx.set("plugin_id", self.manifest.id.clone())
             .map_err(|err| PluginError(err.to_string()))?;
-
-        let value: Value = render
-            .call(ctx)
-            .map_err(|err| PluginError(format!("Lua render(): {err}")))?;
-        Ok(view_from_lua(value))
+        Ok(ctx)
     }
+}
+
+/// Looks up a Lua function in the module return table first, then in globals.
+fn find_function(
+    lua: &Lua,
+    returned: &Value,
+    names: &[&str],
+) -> Result<Option<mlua::Function>, PluginError> {
+    if let Value::Table(table) = returned {
+        for name in names {
+            let function: Option<mlua::Function> = table
+                .get(*name)
+                .map_err(|err| PluginError(err.to_string()))?;
+            if function.is_some() {
+                return Ok(function);
+            }
+        }
+    }
+    let globals = lua.globals();
+    for name in names {
+        let value: Value = globals
+            .get(*name)
+            .map_err(|err| PluginError(err.to_string()))?;
+        if let Value::Function(function) = value {
+            return Ok(Some(function));
+        }
+    }
+    Ok(None)
+}
+
+fn normalize_asset_arg(path: &str) -> String {
+    let mut trimmed = path.trim().replace('\\', "/");
+    while trimmed.starts_with("./") {
+        trimmed = trimmed[2..].to_owned();
+    }
+    if trimmed.starts_with("assets/") {
+        trimmed
+    } else if trimmed.contains('/') {
+        format!("assets/{trimmed}")
+    } else {
+        format!("assets/img/{trimmed}")
+    }
+}
+
+fn asset_path(table: &Table, key: &str) -> Option<String> {
+    let value = table_string(table, key);
+    let trimmed = value.trim().replace('\\', "/");
+    if trimmed.is_empty() || trimmed.len() > 256 || !valid_relative_path(&trimmed) {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    (lower.ends_with(".png") || lower.ends_with(".svg")).then_some(trimmed)
 }
 
 fn json_to_lua(lua: &Lua, value: &serde_json::Value) -> mlua::Result<Value> {
@@ -388,49 +695,115 @@ fn json_to_lua(lua: &Lua, value: &serde_json::Value) -> mlua::Result<Value> {
     })
 }
 
-fn view_from_lua(value: Value) -> WidgetView {
-    let Value::Table(table) = value else {
-        return WidgetView::error("render() must return a table");
-    };
-    let mut view = WidgetView {
-        title: table_string(&table, "title"),
-        subtitle: table_string(&table, "subtitle"),
-        body: table_string(&table, "body"),
-        icon: table_string(&table, "icon"),
-        accent: {
-            let value = table_string(&table, "accent");
-            (!value.is_empty() && valid_hex_color(&value)).then_some(value)
-        },
-        progress: table_number(&table, "progress").map(|value| value.clamp(0.0, 1.0) as f32),
-        items: Vec::new(),
-        error: {
-            let value = table_string(&table, "error");
-            (!value.is_empty()).then_some(value)
-        },
-    };
-    if let Ok(Value::Table(items)) = table.get::<mlua::Value>("items") {
+fn accent_from(table: &Table) -> Option<String> {
+    let value = table_string(table, "accent");
+    (!value.is_empty() && valid_hex_color(&value)).then_some(value)
+}
+
+fn items_from_lua(table: &Table) -> Vec<WidgetItem> {
+    let mut items = Vec::new();
+    if let Ok(Value::Table(list)) = table.get::<mlua::Value>("items") {
         let mut index = 1;
         while index <= 16 {
-            let Ok(Value::Table(item)) = items.get::<Value>(index) else {
+            let Ok(Value::Table(item)) = list.get::<Value>(index) else {
                 break;
             };
             let label = table_string(&item, "label");
             let value = table_string(&item, "value");
-            let accent = {
-                let value = table_string(&item, "accent");
-                (!value.is_empty() && valid_hex_color(&value)).then_some(value)
-            };
+            let accent = accent_from(&item);
+            let icon = asset_path(&item, "icon");
             if !label.is_empty() || !value.is_empty() {
-                view.items.push(WidgetItem {
+                items.push(WidgetItem {
                     label,
                     value,
                     accent,
+                    icon,
                 });
             }
             index += 1;
         }
     }
-    view
+    items
+}
+
+fn view_from_lua(value: Value) -> WidgetView {
+    let Value::Table(table) = value else {
+        return WidgetView::error("render() must return a table");
+    };
+    let error = table_string(&table, "error");
+    WidgetView {
+        title: table_string(&table, "title"),
+        subtitle: table_string(&table, "subtitle"),
+        body: table_string(&table, "body"),
+        icon: table_string(&table, "icon"),
+        image: asset_path(&table, "image"),
+        accent: accent_from(&table),
+        progress: table_number(&table, "progress").map(|value| value.clamp(0.0, 1.0) as f32),
+        items: items_from_lua(&table),
+        error: (!error.is_empty()).then_some(error),
+    }
+}
+
+fn detail_from_lua(value: Value) -> DetailView {
+    let Value::Table(table) = value else {
+        return DetailView::error("detail() must return a table");
+    };
+    let error = table_string(&table, "error");
+    let mut sections = Vec::new();
+    if let Ok(Value::Table(list)) = table.get::<mlua::Value>("sections") {
+        let mut section_index = 1;
+        while section_index <= 8 {
+            let Ok(Value::Table(section)) = list.get::<Value>(section_index) else {
+                break;
+            };
+            let mut rows = Vec::new();
+            if let Ok(Value::Table(list)) = section.get::<mlua::Value>("rows") {
+                let mut row_index = 1;
+                while row_index <= 64 {
+                    let Ok(Value::Table(row)) = list.get::<Value>(row_index) else {
+                        break;
+                    };
+                    let label = table_string(&row, "label");
+                    let row_value = table_string(&row, "value");
+                    let detail = table_string(&row, "detail");
+                    if label.is_empty() && row_value.is_empty() && detail.is_empty() {
+                        row_index += 1;
+                        continue;
+                    }
+                    rows.push(DetailRow {
+                        label,
+                        value: row_value,
+                        detail,
+                        icon: asset_path(&row, "icon"),
+                        accent: accent_from(&row),
+                    });
+                    row_index += 1;
+                }
+            }
+            let title = table_string(&section, "title");
+            let subtitle = table_string(&section, "subtitle");
+            if !title.is_empty() || !subtitle.is_empty() || !rows.is_empty() {
+                sections.push(DetailSection {
+                    title,
+                    subtitle,
+                    rows,
+                });
+            }
+            section_index += 1;
+        }
+    }
+    DetailView {
+        title: table_string(&table, "title"),
+        subtitle: table_string(&table, "subtitle"),
+        body: table_string(&table, "body"),
+        icon: table_string(&table, "icon"),
+        image: asset_path(&table, "image"),
+        accent: accent_from(&table),
+        progress: table_number(&table, "progress").map(|value| value.clamp(0.0, 1.0) as f32),
+        items: items_from_lua(&table),
+        sections,
+        error: (!error.is_empty()).then_some(error),
+    }
 }
 
 fn table_string(table: &Table, key: &str) -> String {
@@ -572,18 +945,65 @@ impl PluginManager {
             if !pref.allows_placement(placement, &plugin.manifest.placements) {
                 continue;
             }
-            let mut view = plugin.render(now, locale);
-            apply_style(&mut view, &pref.style);
+            let placement_default = WidgetStyle::system_default(placement);
+            let style = pref.style_for(&placement_default, plugin.legacy_style());
+            let mut view = plugin.render_for(now, locale, placement);
+            apply_style(&mut view, &style);
             out.push(RenderedWidget {
                 plugin_id: plugin.manifest.id.clone(),
                 name: plugin.manifest.display_name(locale),
                 description: plugin.manifest.display_description(locale),
                 category: plugin.manifest.category_label(locale),
+                dir: plugin.dir.clone(),
                 view,
-                style: pref.style,
+                style,
             });
         }
         out
+    }
+
+    /// Full detail content for plugin `id` (used by `luna-plugin-view`).
+    pub fn render_detail(&mut self, id: &str, locale: &str) -> Option<RenderedDetail> {
+        self.render_detail_at(id, locale, Instant::now(), false)
+    }
+
+    /// Full detail content, optionally forcing a fresh Lua call (skip cache).
+    pub fn render_detail_at(
+        &mut self,
+        id: &str,
+        locale: &str,
+        now: Instant,
+        fresh: bool,
+    ) -> Option<RenderedDetail> {
+        let index = self
+            .plugins
+            .iter()
+            .position(|plugin| plugin.manifest.id == id)?;
+        let pref = self.prefs.preference(id);
+        let placement_default = WidgetStyle::system_default(Placement::Desktop);
+        let plugin = &mut self.plugins[index];
+        let style = pref.style_for(&placement_default, plugin.legacy_style());
+        let mut view = if fresh {
+            plugin.refresh_detail(now, locale)
+        } else {
+            plugin.detail_for(now, locale)
+        };
+        crate::prefs::apply_detail_style(&mut view, &style);
+        Some(RenderedDetail {
+            plugin_id: plugin.manifest.id.clone(),
+            name: plugin.manifest.display_name(locale),
+            description: plugin.manifest.display_description(locale),
+            category: plugin.manifest.category_label(locale),
+            dir: plugin.dir.clone(),
+            view,
+            style,
+            refresh_secs: plugin.manifest.refresh_secs,
+        })
+    }
+
+    /// Force a fresh detail render for plugin `id`.
+    pub fn refresh_detail(&mut self, id: &str, locale: &str) -> Option<RenderedDetail> {
+        self.render_detail_at(id, locale, Instant::now(), true)
     }
 
     /// Current user display/style preferences.
@@ -870,6 +1290,266 @@ mod tests {
         assert!(manager
             .render_at(Placement::PopupSettings, "en", Instant::now())
             .is_empty());
+        let _ = std::fs::remove_dir_all(root);
+        let _ = std::fs::remove_dir_all(config);
+    }
+
+    #[test]
+    fn loads_lang_dir_style_assets_and_image_icons() {
+        let root = temp_dir("assets");
+        let config = temp_dir("assets-cfg");
+        let dir = root.join("assetsplug");
+        std::fs::create_dir_all(dir.join("lang")).unwrap();
+        std::fs::create_dir_all(dir.join("assets/img")).unwrap();
+        std::fs::create_dir_all(dir.join("assets/style")).unwrap();
+        std::fs::write(
+            dir.join("plugin.json"),
+            format!(
+                r##"{{"id":"assetsplug","name":"Assets","version":"1.0.0","placements":["desktop","popup-settings"],"api":{PLUGIN_API}}}"##
+            ),
+        )
+        .unwrap();
+        std::fs::write(dir.join("lang/en.json"), r#"{"title":"Hello"}"#).unwrap();
+        std::fs::write(
+            dir.join("assets/style/widget.json"),
+            r##"{"accent":"#123456","compact":true}"##,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("assets/style/popup-settings.json"),
+            r##"{"compact":false,"show_subtitle":false}"##,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("main.lua"),
+            r##"function render(ctx)
+                return {
+                    title = (ctx.i18n or {}).title or "?",
+                    subtitle = "Sub",
+                    image = luna.asset("img/sun.svg"),
+                    items = { { label = "A", value = "1", icon = ctx.asset("img/drop.svg") } },
+                }
+            end"##,
+        )
+        .unwrap();
+        let mut manager = PluginManager::load(root.clone(), config);
+        let desktop = manager.render_at(Placement::Desktop, "en", Instant::now());
+        assert_eq!(desktop.len(), 1);
+        assert_eq!(desktop[0].view.title, "Hello");
+        assert_eq!(desktop[0].view.image.as_deref(), Some("assets/img/sun.svg"));
+        assert_eq!(
+            desktop[0].view.items[0].icon.as_deref(),
+            Some("assets/img/drop.svg")
+        );
+        // libLuna owns the visual style: desktop is a full card, popups compact.
+        assert_eq!(desktop[0].style.accent, "");
+        assert!(!desktop[0].style.compact);
+        assert_eq!(
+            manager.plugin("assetsplug").unwrap().legacy_style().accent,
+            "#123456"
+        );
+        manager.prefs_mut().set_placement(
+            "assetsplug",
+            Placement::PopupSettings,
+            &[Placement::Desktop, Placement::PopupSettings],
+            true,
+        );
+        let popup = manager.render_at(Placement::PopupSettings, "en", Instant::now());
+        assert_eq!(popup[0].view.title, "Hello");
+        assert_eq!(popup[0].view.subtitle, "Sub");
+        assert!(popup[0].style.compact);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn placement_is_exposed_to_lua_and_style_follows_placement() {
+        let root = temp_dir("placement");
+        let config = temp_dir("placement-cfg");
+        let dir = root.join("placed");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("plugin.json"),
+            format!(
+                r##"{{"id":"placed","name":"Placed","version":"1.0.0","description":"test","category":"Widgets","placements":["desktop","popup-settings"],"refresh_secs":60,"api":{PLUGIN_API},"style":{{"accent":"#abcdef","compact":true}}}}"##
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("main.lua"),
+            r##"function render(ctx) return { title = ctx.placement or "?", subtitle = luna.placement or "?" } end"##,
+        )
+        .unwrap();
+        let mut manager = PluginManager::load(root.clone(), config);
+        manager.prefs_mut().set_placement(
+            "placed",
+            Placement::PopupSettings,
+            &[Placement::Desktop, Placement::PopupSettings],
+            true,
+        );
+        let now = Instant::now();
+        let desktop = manager.render_at(Placement::Desktop, "en", now);
+        let popup = manager.render_at(Placement::PopupSettings, "en", now);
+        assert_eq!(desktop[0].view.title, "desktop");
+        assert_eq!(desktop[0].view.subtitle, "desktop");
+        assert_eq!(popup[0].view.title, "popup-settings");
+        assert_eq!(popup[0].view.subtitle, "popup-settings");
+        // Old plugin `style` blocks no longer decide the widget look.
+        assert_eq!(desktop[0].view.accent, None);
+        assert!(!desktop[0].style.compact);
+        assert!(popup[0].style.compact);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn detail_uses_lua_sections_json_decode_and_placement() {
+        let root = temp_dir("detail");
+        let config = temp_dir("detail-cfg");
+        write_plugin(
+            &root,
+            "detailplug",
+            &["desktop"],
+            r##"
+            local data = luna.json_decode('{"daily":{"time":["2026-12-27"],"max":[5.5]}}')
+            function render(ctx) return { title = "Weather" } end
+            function detail(ctx)
+                local rows = {}
+                for index, date in ipairs(data.daily.time) do
+                    rows[index] = {
+                        label = date,
+                        value = tostring(data.daily.max[index]),
+                        detail = ctx.placement,
+                        icon = ctx.asset("img/sun.svg"),
+                    }
+                end
+                return {
+                    title = "Weather",
+                    subtitle = "Warszawa",
+                    body = "6°C · Clear",
+                    icon = "weather",
+                    image = luna.asset("img/sun.svg"),
+                    items = { { label = "Wind", value = "10 km/h", icon = ctx.asset("img/wind.svg") } },
+                    sections = { { title = "7-day forecast", subtitle = "Warszawa", rows = rows } },
+                }
+            end
+            "##,
+            None,
+        );
+        let mut manager = PluginManager::load(root.clone(), config);
+        let now = Instant::now();
+        let detail = manager
+            .render_detail_at("detailplug", "pl", now, true)
+            .expect("detail rendered");
+        assert_eq!(detail.plugin_id, "detailplug");
+        assert_eq!(detail.view.title, "Weather");
+        assert_eq!(detail.view.image.as_deref(), Some("assets/img/sun.svg"));
+        assert_eq!(detail.view.items.len(), 1);
+        assert_eq!(detail.view.sections.len(), 1);
+        let row = &detail.view.sections[0].rows[0];
+        assert_eq!(row.label, "2026-12-27");
+        assert_eq!(row.value, "5.5");
+        assert_eq!(row.detail, "detail");
+        assert_eq!(row.icon.as_deref(), Some("assets/img/sun.svg"));
+        assert_eq!(detail.refresh_secs, 60);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn detail_falls_back_to_widget_content() {
+        let root = temp_dir("detail-fallback");
+        let config = temp_dir("detail-fallback-cfg");
+        write_plugin(
+            &root,
+            "node",
+            &["desktop"],
+            r##"
+            function render(ctx)
+                return {
+                    title = "Note",
+                    subtitle = "Plain",
+                    body = "Body",
+                    items = { { label = "A", value = "1" } },
+                }
+            end
+            "##,
+            None,
+        );
+        let mut manager = PluginManager::load(root.clone(), config);
+        let detail = manager
+            .render_detail_at("node", "en", Instant::now(), true)
+            .expect("fallback detail");
+        assert_eq!(detail.view.title, "Note");
+        assert_eq!(detail.view.body, "Body");
+        assert_eq!(detail.view.items[0].value, "1");
+        assert!(detail.view.sections.is_empty());
+        assert!(manager
+            .render_detail_at("missing", "en", Instant::now(), true)
+            .is_none());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn reloading_prefs_applies_style_overrides_live() {
+        let root = temp_dir("live-style");
+        let config = temp_dir("live-style-cfg");
+        write_plugin(
+            &root,
+            "live",
+            &["desktop"],
+            r##"
+            function render(ctx)
+                return {
+                    title = "Title",
+                    subtitle = "Sub",
+                    body = "Body",
+                    items = { { label = "A", value = "1" } },
+                }
+            end
+            "##,
+            None,
+        );
+        let mut manager = PluginManager::load(root.clone(), config.clone());
+        let now = Instant::now();
+        let before = manager.render_at(Placement::Desktop, "en", now);
+        assert_eq!(before[0].view.title, "Title");
+        assert!(!before[0].style.compact);
+
+        std::fs::write(
+            config.join("prefs.json"),
+            r##"{
+                "version": 1,
+                "plugins": {
+                    "live": {
+                        "enabled": true,
+                        "placements": ["desktop"],
+                        "style": {"version": 2, "compact": true, "show_title": false}
+                    }
+                }
+            }"##,
+        )
+        .unwrap();
+        manager.reload_prefs();
+        let after = manager.render_at(Placement::Desktop, "en", now);
+        assert!(after[0].style.compact);
+        assert_eq!(after[0].view.title, "");
+        assert_eq!(after[0].view.subtitle, "Sub");
+
+        std::fs::write(
+            config.join("prefs.json"),
+            r##"{
+                "version": 1,
+                "plugins": {
+                    "live": {
+                        "style": {"version": 2, "show_items": false}
+                    }
+                }
+            }"##,
+        )
+        .unwrap();
+        manager.reload_prefs();
+        let restored = manager.render_at(Placement::Desktop, "en", now);
+        assert_eq!(restored[0].view.title, "Title");
+        assert!(!restored[0].style.compact);
+        assert!(restored[0].view.items.is_empty());
         let _ = std::fs::remove_dir_all(root);
         let _ = std::fs::remove_dir_all(config);
     }

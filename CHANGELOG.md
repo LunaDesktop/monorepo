@@ -5,6 +5,22 @@ Wszystkie istotne zmiany w libLuna. Format oparty na
 wersjonowanie zgodnie z `docs/api-stability.md` (do 1.0: `0.y` = zmiany API,
 `0.y.z` = poprawki/dodatki).
 
+## [0.5.1] — 2026-12-30
+
+- Przebudowana stylistyka wtyczek w libLunie (`libluna-plugins::ui`): karty
+  widgetów, spójne kolory/typografia, adaptacyjne kolumny kafelków oraz okno
+  szczegółów `luna-plugin-view` (kliknięcie widgetu otwiera np. pełną prognozę
+  pogody na 7 dni). Nowe API `DetailView`/`DetailSection`/`DetailRow` i
+  `PluginManager::render_detail`; wtyczka `weather` 1.5.0.
+- Okna dopasowują się do małego ekranu: `libluna-platform` respektuje
+  `xdg_toplevel.bounds`, Selene przycina rozmiar do obszaru roboczego
+  (1024×768 i mniejsze), a widgety pulpitu zawijają kolumny.
+- Instalator: automatyczny wybór rozmiaru swapfile (`--swap auto`, 2/4/8 GiB
+  wg RAM z limitem wolnego miejsca).
+- Luna Mail: demo z jedną wiadomością (Lorem Ipsum).
+- Wszystkie pakiety środowiska mają wspólną wersję **0.5.1** (Cargo.toml,
+  zależności `path`, `Cargo.lock`, receptury).
+
 ## [0.5.0] — 2026-12-21
 
 - Wszystkie aplikacje Luny, powłoka Luna, kompozytor Selene i libLuna

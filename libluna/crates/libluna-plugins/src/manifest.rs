@@ -5,6 +5,8 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+use crate::prefs::WidgetStyle;
+
 pub const PLUGIN_API: u32 = 1;
 pub const DEFAULT_ENTRY: &str = "main.lua";
 pub const DEFAULT_REFRESH_SECS: u64 = 300;
@@ -178,6 +180,9 @@ pub struct Manifest {
     /// Editable settings schema rendered by Luna Settings.
     #[serde(default)]
     pub settings: Vec<SettingSpec>,
+    /// Default widget style (user overrides live in `prefs.json`).
+    #[serde(default)]
+    pub style: WidgetStyle,
     #[serde(default = "default_api")]
     pub api: u32,
 }
@@ -294,6 +299,12 @@ impl Manifest {
                     return Err(format!("setting `{}`: min > max", setting.key));
                 }
             }
+        }
+        if !self.style.accent.trim().is_empty() && self.style.accent_override().is_none() {
+            return Err(format!(
+                "style.accent must be #rrggbb (got `{}`)",
+                self.style.accent
+            ));
         }
         Ok(())
     }
@@ -444,6 +455,7 @@ mod tests {
             license: None,
             images: Vec::new(),
             settings: Vec::new(),
+            style: WidgetStyle::default(),
             api: PLUGIN_API,
         }
     }
@@ -514,6 +526,21 @@ mod tests {
         );
         assert_eq!(manifest.settings[2].options[0].value(), "metric");
         assert_eq!(manifest.settings[2].options[1].value(), "imperial");
+    }
+
+    #[test]
+    fn parses_manifest_style_and_rejects_bad_accent() {
+        let manifest = Manifest::from_json(
+            r##"{"id":"weather","name":"Weather","placements":["desktop"],"style":{"accent":"#4aa3ff","compact":true}}"##,
+        )
+        .unwrap();
+        assert_eq!(manifest.style.accent_override(), Some("#4aa3ff"));
+        assert!(manifest.style.compact);
+        assert!(manifest.style.show_title);
+        let bad = Manifest::from_json(
+            r##"{"id":"weather","name":"Weather","placements":["desktop"],"style":{"accent":"blue"}}"##,
+        );
+        assert!(bad.is_err());
     }
 
     #[test]

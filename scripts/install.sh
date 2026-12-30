@@ -299,6 +299,8 @@ files() {
     emit "luna"     "$lib/luna-lock"       "$dest/bin/luna-lock"       "755"
     emit "luna"     "$lib/luna-eq"         "$dest/bin/luna-eq"         "755"
     emit "luna"     "$lib/luna-accounts"   "$dest/bin/luna-accounts"   "755"
+    emit "luna"     "$lib/luna-plugin"     "$dest/bin/luna-plugin"     "755"
+    emit "luna"     "$lib/luna-plugin-view" "$dest/bin/luna-plugin-view" "755"
     emit "luna"     "$lib/luna-security"   "$dest/bin/luna-security"   "755"
     emit "luna"     "$lib/luna-usb-pam"    "$dest/lib/luna/luna-usb-pam" "755"
     emit "luna"     "$lib/luna-usb-key"    "$dest/lib/luna/luna-usb-key" "755"
@@ -704,7 +706,7 @@ sources_for() {
     luna-package) printf '%s\n' "$root/apps/luna-package" ;;
     luna-package-gui) printf '%s\n' "$root/apps/luna-package-gui" "$root/libluna" ;;
     luna-store | luna-store-update) printf '%s\n' "$root/apps/luna-store" "$root/libluna" ;;
-    luna-shell | luna-desktop | luna-panel | luna-apps | luna-lock | luna-keyring | luna-polkit | luna-eq | luna-accounts | luna-usb-pam | luna-usb-key | luna-usb-mount | luna-security)
+    luna-shell | luna-desktop | luna-panel | luna-apps | luna-lock | luna-keyring | luna-polkit | luna-eq | luna-accounts | luna-usb-pam | luna-usb-key | luna-usb-mount | luna-security | luna-plugin | luna-plugin-view)
         printf '%s\n' "$root/luna" "$root/libluna"
         ;;
     luna-*) printf '%s\n' "$root/apps/$1" "$root/libluna" ;;
@@ -1003,7 +1005,7 @@ if [ "$destdir" = "" ] && [ "$(id -u)" -eq 0 ] && [ "$user_install" = 0 ] \
     fi
 fi
 
-managed_bins="selene luna-shell luna-desktop luna-lock luna-keyring luna-polkit luna-eq luna-accounts luna-usb-pam luna-usb-key luna-usb-mount luna-security luna-greeter luna-greeter-config luna-demo luna-settings luna-files luna-media luna-clock luna-calculator luna-tasks luna-clipboard luna-store luna-store-update luna-welcome luna-installer luna-iso luna-editor luna-email luna-terminal luna-session"
+managed_bins="selene luna-shell luna-desktop luna-lock luna-keyring luna-polkit luna-eq luna-accounts luna-usb-pam luna-usb-key luna-usb-mount luna-security luna-plugin luna-plugin-view luna-greeter luna-greeter-config luna-demo luna-settings luna-files luna-media luna-clock luna-calculator luna-tasks luna-clipboard luna-store luna-store-update luna-welcome luna-installer luna-iso luna-editor luna-email luna-terminal luna-session"
 
 # ── Inne kopie naszych binarek w PATH ────────────────────────────────────────
 # Typowa pułapka: w /usr/bin leży stary `selene` z poprzedniej instalacji,

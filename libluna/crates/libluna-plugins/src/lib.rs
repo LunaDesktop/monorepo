@@ -15,18 +15,24 @@ pub mod manifest;
 pub mod net;
 pub mod prefs;
 pub mod runtime;
+pub mod ui;
 
 pub use install::{
     default_config_dir, default_plugins_dir, fetch_catalog, install_archive, install_catalog_entry,
     remove_catalog_plugin, remove_plugin, Catalog, CatalogEntry, DEFAULT_CATALOG_URL,
 };
 pub use manifest::{
-    has_image_extension, valid_setting_key, Localized, Manifest, Placement, SettingOption,
-    SettingSpec, SettingValue, PLUGIN_API,
+    has_image_extension, valid_relative_path, valid_setting_key, Localized, Manifest, Placement,
+    SettingOption, SettingSpec, SettingValue, PLUGIN_API,
 };
-pub use prefs::{apply_style, PluginPreference, PluginPrefs, WidgetStyle, PREFS_FILE};
+pub use prefs::{
+    apply_detail_style, apply_style, PluginPreference, PluginPrefs, StylePatch, WidgetPosition,
+    WidgetStyle, PREFS_FILE,
+};
 pub use runtime::{
-    load_plugin_locale, Plugin, PluginManager, RenderedWidget, WidgetItem, WidgetView,
+    load_plugin_default_style, load_plugin_locale, load_plugin_placement_style, DetailRow,
+    DetailSection, DetailView, Plugin, PluginManager, RenderedDetail, RenderedWidget, WidgetItem,
+    WidgetView,
 };
 
 /// Error with a human-readable description (shown to the user in the widget).

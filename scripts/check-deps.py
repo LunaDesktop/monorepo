@@ -30,6 +30,7 @@ ALLOWED: dict[str, set[str]] = {
     "libluna-platform": {"libluna-core", "libluna-render"},
     "libluna-services": {"libluna-core"},
     "libluna-widgets": {"libluna-core", "libluna-render"},
+    "libluna-plugins": {"libluna-core", "libluna-render", "libluna-widgets"},
     "libluna": {"libluna-core", "libluna-render", "libluna-platform", "libluna-widgets"},
     "luna-i18n": {"libluna-i18n"},
     "luna-region": {"libluna-core", "luna-i18n"},

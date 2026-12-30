@@ -146,14 +146,14 @@ jeśli nie zmieniasz API toolkitu.
 
 - Wersje w `Cargo.toml` są jawne (nie dziedziczone z meta-repo), więc każdy
   pakiet można wydać niezależnie.
-- Zależności `path` mają też `version = "0.5.0"` — Cargo pilnuje zgodności.
+- Zależności `path` mają też `version = "0.5.1"` — Cargo pilnuje zgodności.
 - **Commituj `Cargo.lock`** w każdym workspace'ie (są binarkami/aplikacjami;
   powtarzalne buildy są ważniejsze niż „biblioteczna” konwencja).
 - Po podniesieniu `version` w dowolnym pakiecie uruchom `./scripts/workspaces.sh lock`.
   Cargo wymaga też, aby zależności `path` miały **zgodny wymóg wersji** (np. po
-  `libluna` 0.5.0 wszystkie `libluna-*` powinny mieć `version = "0.5.0"`).
+  `libluna` 0.5.1 wszystkie `libluna-*` powinny mieć `version = "0.5.1"`).
 - Jeśli wersje pakietów zaczną się rozjeżdżać, zaktualizuj `version` w
-  zależnościach `path` (np. `libluna-core = { path = "...", version = "0.5.0" }`).
+  zależnościach `path` (np. `libluna-core = { path = "...", version = "0.5.1" }`).
 
 ## Pakiety OS (PaganOS)
 

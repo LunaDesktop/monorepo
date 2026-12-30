@@ -978,6 +978,35 @@ class Registry:
                 }
             )
 
+        raw_style = manifest.get("style", {})
+        if raw_style is None:
+            raw_style = {}
+        if not isinstance(raw_style, dict):
+            raise SiteError("plugin.json: style must be an object.", 400)
+        style: dict[str, Any] = {}
+        if raw_style.get("accent") is not None:
+            accent = raw_style["accent"]
+            if not isinstance(accent, str):
+                raise SiteError("plugin.json: style.accent must be a string.", 400)
+            accent = accent.strip()
+            if accent and not re.match(r"^#[0-9A-Fa-f]{6}$", accent):
+                raise SiteError("plugin.json: style.accent must be #rrggbb.", 400)
+            style["accent"] = accent
+        for style_key in (
+            "compact",
+            "show_title",
+            "show_subtitle",
+            "show_body",
+            "show_items",
+            "show_progress",
+        ):
+            if style_key in raw_style:
+                if not isinstance(raw_style[style_key], bool):
+                    raise SiteError(
+                        f"plugin.json: style.{style_key} must be a bool.", 400
+                    )
+                style[style_key] = raw_style[style_key]
+
         result = {
             "id": plugin_id,
             "name": clean_text(name, 128),
@@ -1001,6 +1030,7 @@ class Registry:
             "license": clean_text(manifest["license"], 64) if manifest.get("license") else None,
             "images": images,
             "settings": settings,
+            "style": style,
             "api": PLUGIN_API,
         }
         return result

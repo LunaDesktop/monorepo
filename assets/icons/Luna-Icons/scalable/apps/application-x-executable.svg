@@ -1,7 +1,12 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">
-  <rect x="3.5" y="4.5" width="17" height="15" rx="2.8" fill="#c5b5e8"/>
-  <rect x="5.1" y="8.6" width="13.8" height="9.2" rx="1.8" fill="#fffdf8"/>
-  <circle cx="6.6" cy="6.6" r="0.75" fill="#fffdf8"/>
-  <circle cx="9.3" cy="6.6" r="0.75" fill="#fffdf8"/>
-  <circle cx="12" cy="6.6" r="0.75" fill="#fffdf8"/>
+  <rect x="3.2" y="4.4" width="12.8" height="11.2" rx="2.4" fill="#6fbbf2"/>
+  <rect x="4.6" y="7.6" width="10" height="6.6" rx="1.4" fill="#fcfaf4"/>
+  <circle cx="5.8" cy="6" r="0.55" fill="#fcfaf4"/>
+  <circle cx="7" cy="6" r="0.55" fill="#fcfaf4"/>
+  <circle cx="8.2" cy="6" r="0.55" fill="#fcfaf4"/>
+  <rect x="8.8" y="8.2" width="12" height="11.2" rx="2.4" fill="#ad8bf0"/>
+  <rect x="10.2" y="11.4" width="9.2" height="6.6" rx="1.4" fill="#fcfaf4"/>
+  <circle cx="11.4" cy="9.8" r="0.55" fill="#fcfaf4"/>
+  <circle cx="12.6" cy="9.8" r="0.55" fill="#fcfaf4"/>
+  <circle cx="13.8" cy="9.8" r="0.55" fill="#fcfaf4"/>
 </svg>

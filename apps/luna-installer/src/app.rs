@@ -1406,7 +1406,11 @@ impl App {
                 }
             }
             PickerKind::Filesystem => self.set_filesystem(FileSystem::ALL[value.min(2)]),
-            PickerKind::SwapSize => self.set_swap(SwapChoice::ALL[value.min(3)]),
+            PickerKind::SwapSize => {
+                if let Some(swap) = SwapChoice::ALL.get(value.min(SwapChoice::ALL.len() - 1)) {
+                    self.set_swap(*swap);
+                }
+            }
             PickerKind::Bootloader => {
                 self.set_bootloader([Bootloader::Grub, Bootloader::None][value.min(1)])
             }

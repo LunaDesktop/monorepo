@@ -121,6 +121,133 @@ fi
 # Kompozytor w tle, a po nim powłoka Luna (panel/OSD).
 rt="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 ts() { printf '%s luna-session: %s\n' "$(date +%H:%M:%S)" "$*"; }
+
+# ── Nadzorca procesów sesji ────────────────────────────────────────────────
+# Panel (luna-shell), pulpit (luna-desktop) i usługi tła (luna-polkit,
+# luna-security) chodzą pod lekkim nadzorcą: gdy proces zginie (segfault, OOM,
+# `kill`), wraca automatycznie z wykładniczym opóźnieniem (1 → 2 → 4 → 8 s,
+# reset po 20 s stabilnej pracy). Pojedynczy crash panelu nie zostawia już
+# użytkownika z pustym ekranem bez paska.
+#
+# Stan trzymamy w plikach `$sup_dir`: `*.sup` (PID nadzorcy) i `*.pid` (PID
+# aktualnego procesu). Dzięki nim hotplug monitorów i trap EXIT zamykają całe
+# drzewo procesów bez sierot.
+sup_dir="$rt/luna-session-supervisors.$$"
+if ! mkdir -p "$sup_dir/surfaces" "$sup_dir/daemons" 2>/dev/null; then
+    sup_dir="${TMPDIR:-/tmp}/luna-session-supervisors.$$"
+    mkdir -p "$sup_dir/surfaces" "$sup_dir/daemons" 2>/dev/null || true
+fi
+sup_surface_dir="$sup_dir/surfaces"
+sup_daemon_dir="$sup_dir/daemons"
+
+# Uruchamia proces w pętli nadzorcy. $1 = katalog PID-ów, $2 = id,
+# $3 = etykieta w logu, dalej = polecenie.
+supervise_process() {
+    sup_dir="$1"
+    sup_id="$2"
+    sup_label="$3"
+    shift 3
+    sup_child=""
+    # INT/QUIT celowo zostawiamy ignorowane (dziedziczone z początku skryptu) —
+    # Ctrl+C na konsoli nie może ubijać panelu. TERM/HUP kończą nadzorcę i dziecko.
+    trap 'if [ -n "$sup_child" ]; then kill "$sup_child" 2>/dev/null || true; fi; exit 0' TERM HUP
+    sup_delay=1
+    while kill -0 "$selene_pid" 2>/dev/null; do
+        sup_started="$(date +%s 2>/dev/null || echo 0)"
+        ts "nadzorca: start $sup_label"
+        "$@" &
+        sup_child=$!
+        if [ -d "$sup_dir" ]; then
+            printf '%s\n' "$sup_child" >"$sup_dir/$sup_id.pid" 2>/dev/null || true
+        fi
+        sup_status=0
+        wait "$sup_child" || sup_status=$?
+        sup_child=""
+        if ! kill -0 "$selene_pid" 2>/dev/null; then
+            break
+        fi
+        rm -f "$sup_dir/$sup_id.pid" 2>/dev/null || true
+        sup_now="$(date +%s 2>/dev/null || echo 0)"
+        if [ "$sup_started" -gt 0 ] && [ "$sup_now" -gt 0 ] \
+            && [ $((sup_now - sup_started)) -ge 20 ]; then
+            sup_delay=1
+        fi
+        if [ "$sup_status" -eq 75 ]; then
+            # luna-shell prosi o restart (zmiana krawędzi panelu) — bez kary.
+            ts "nadzorca: $sup_label prosi o restart — uruchamiam ponownie"
+            sup_delay=1
+        else
+            ts "nadzorca: $sup_label zakończył się (status $sup_status) — restart za ${sup_delay}s"
+            sleep "$sup_delay"
+            if [ "$sup_delay" -lt 8 ]; then
+                sup_delay=$((sup_delay * 2))
+            fi
+        fi
+    done
+    rm -f "$sup_dir/$sup_id.pid" "$sup_dir/$sup_id.sup" 2>/dev/null || true
+    ts "nadzorca: $sup_label kończy pracę"
+}
+
+# Uruchamia nadzorcę w tle i zapisuje jego PID obok PID-u procesu.
+start_supervised() {
+    sup_start_dir="$1"
+    sup_start_id="$2"
+    sup_start_label="$3"
+    shift 3
+    supervise_process "$sup_start_dir" "$sup_start_id" "$sup_start_label" "$@" &
+    printf '%s\n' "$!" >"$sup_start_dir/$sup_start_id.sup" 2>/dev/null || true
+}
+
+# Zatrzymuje grupę nadzorców (najpierw nadzorcy, potem dzieci) i czeka chwilę.
+stop_supervised_group() {
+    sup_stop_dir="$1"
+    [ -d "$sup_stop_dir" ] || return 0
+    for sup_f in "$sup_stop_dir"/*.sup; do
+        [ -f "$sup_f" ] || continue
+        sup_pid="$(cat "$sup_f" 2>/dev/null || true)"
+        [ -n "$sup_pid" ] && kill "$sup_pid" 2>/dev/null || true
+    done
+    for sup_f in "$sup_stop_dir"/*.pid; do
+        [ -f "$sup_f" ] || continue
+        sup_pid="$(cat "$sup_f" 2>/dev/null || true)"
+        [ -n "$sup_pid" ] && kill "$sup_pid" 2>/dev/null || true
+    done
+    sup_wait=0
+    while [ "$sup_wait" -lt 40 ]; do
+        sup_alive=0
+        for sup_f in "$sup_stop_dir"/*.sup "$sup_stop_dir"/*.pid; do
+            [ -f "$sup_f" ] || continue
+            sup_pid="$(cat "$sup_f" 2>/dev/null || true)"
+            if [ -n "$sup_pid" ] && kill -0 "$sup_pid" 2>/dev/null; then
+                sup_alive=1
+                break
+            fi
+        done
+        [ "$sup_alive" = 0 ] && break
+        sleep 0.05
+        sup_wait=$((sup_wait + 1))
+    done
+    for sup_f in "$sup_stop_dir"/*.sup "$sup_stop_dir"/*.pid; do
+        [ -f "$sup_f" ] || continue
+        sup_pid="$(cat "$sup_f" 2>/dev/null || true)"
+        if [ -n "$sup_pid" ] && kill -0 "$sup_pid" 2>/dev/null; then
+            kill -9 "$sup_pid" 2>/dev/null || true
+        fi
+        rm -f "$sup_f" 2>/dev/null || true
+    done
+}
+
+cleanup_session() {
+    ts "sprzątam procesy sesji"
+    if [ -n "${monitor_supervisor_pid:-}" ]; then
+        kill "$monitor_supervisor_pid" 2>/dev/null || true
+    fi
+    stop_supervised_group "$sup_surface_dir"
+    stop_supervised_group "$sup_daemon_dir"
+    rm -rf "$sup_dir" 2>/dev/null || true
+}
+trap cleanup_session EXIT
+
 # `locale -a` wypisuje `pl_PL.utf8`, a my używamy tagów typu `pl_PL.UTF-8`.
 # Porównujemy po usunięciu myślników i wielkości liter.
 has_locale() {
@@ -542,10 +669,10 @@ if command -v luna-keyring >/dev/null 2>&1; then
     fi
 fi
 
-# Agent uwierzytelniania Polkit (okienka autoryzacji uprawnień)
+# Agent uwierzytelniania Polkit (okienka autoryzacji uprawnień), pod nadzorcą
 if command -v luna-polkit >/dev/null 2>&1; then
-    ts "uruchamiam luna-polkit"
-    luna-polkit &
+    ts "uruchamiam luna-polkit (nadzorowany)"
+    start_supervised "$sup_daemon_dir" "polkit" "luna-polkit" luna-polkit
 else
     for agent in \
         /usr/lib/polkit-gnome/polkit-gnome-authentication-agent-1 \
@@ -554,7 +681,8 @@ else
         lxpolkit
     do
         if command -v "$agent" >/dev/null 2>&1 || [ -x "$agent" ]; then
-            "$agent" &
+            ts "uruchamiam agenta polkit: $agent (nadzorowany)"
+            start_supervised "$sup_daemon_dir" "polkit" "polkit ($agent)" "$agent"
             break
         fi
     done
@@ -563,8 +691,8 @@ fi
 # Monitor prywatności (mikrofon/kamera/sieć i zgody aplikacji).
 # Startuje przed powłoką, żeby panel od razu miał stan; błędy nie blokują sesji.
 if command -v luna-security >/dev/null 2>&1; then
-    ts "uruchamiam luna-security"
-    luna-security daemon >/dev/null 2>&1 &
+    ts "uruchamiam luna-security (nadzorowany)"
+    start_supervised "$sup_daemon_dir" "security" "luna-security" luna-security daemon
 fi
 
 # Powiadomienia o nowej poczcie także przy zamkniętym kliencie.
@@ -575,8 +703,9 @@ fi
 
 # Powłoka i pulpit są powierzchniami przypiętymi do konkretnego wyjścia. Po
 # hotplug Wayland nie przenosi automatycznie istniejącej powierzchni na nowe
-# wyjście, dlatego trzymamy ich PID-y i odtwarzamy je po zmianie topologii.
-surface_pids=""
+# wyjście, dlatego trzymamy ich nadzorców i odtwarzamy je po zmianie topologii.
+# Każda powierzchnia ma własny proces nadzorcy — po crashu panel/pulpit wraca
+# sam, bez potrzeby wylogowania.
 # Indeks głównego monitora w kolejności `luna-monitors` (9. pole = 1).
 primary_monitor_index() {
     if [ -r "$rt/luna-monitors" ]; then
@@ -611,32 +740,33 @@ start_luna_surfaces() {
 
     if command -v luna-shell >/dev/null 2>&1; then
         if [ "${LUNA_PANELS:-primary}" = "all" ]; then
-            ts "uruchamiam luna-shell x$output_count (panel na każdym monitorze)"
+            ts "uruchamiam luna-shell x$output_count (panel na każdym monitorze, nadzorowany)"
             i=0
             while [ "$i" -lt "$output_count" ]; do
                 if [ "$i" -eq "$primary_index" ]; then
-                    LUNA_OUTPUT="$i" LUNA_PRIMARY=1 luna-shell &
+                    start_supervised "$sup_surface_dir" "panel-$i" "luna-shell[$i]" \
+                        env LUNA_SESSION_SUPERVISED=1 LUNA_OUTPUT="$i" LUNA_PRIMARY=1 luna-shell
                 else
-                    LUNA_OUTPUT="$i" LUNA_PRIMARY=0 luna-shell &
+                    start_supervised "$sup_surface_dir" "panel-$i" "luna-shell[$i]" \
+                        env LUNA_SESSION_SUPERVISED=1 LUNA_OUTPUT="$i" LUNA_PRIMARY=0 luna-shell
                 fi
-                surface_pids="$surface_pids $!"
                 i=$((i + 1))
             done
         else
-            ts "uruchamiam luna-shell (panel na monitorze głównym: $primary_index)"
-            LUNA_OUTPUT="$primary_index" LUNA_PRIMARY=1 luna-shell &
-            surface_pids="$surface_pids $!"
+            ts "uruchamiam luna-shell (panel na monitorze głównym: $primary_index, nadzorowany)"
+            start_supervised "$sup_surface_dir" "panel-$primary_index" "luna-shell[$primary_index]" \
+                env LUNA_SESSION_SUPERVISED=1 LUNA_OUTPUT="$primary_index" LUNA_PRIMARY=1 luna-shell
         fi
     else
         ts "brak luna-shell w PATH"
     fi
 
     if command -v luna-desktop >/dev/null 2>&1; then
-        ts "uruchamiam luna-desktop x$output_count (pulpit na każdym monitorze)"
+        ts "uruchamiam luna-desktop x$output_count (pulpit na każdym monitorze, nadzorowany)"
         i=0
         while [ "$i" -lt "$output_count" ]; do
-            LUNA_OUTPUT="$i" luna-desktop >/dev/null 2>&1 &
-            surface_pids="$surface_pids $!"
+            start_supervised "$sup_surface_dir" "desktop-$i" "luna-desktop[$i]" \
+                env LUNA_OUTPUT="$i" luna-desktop
             i=$((i + 1))
         done
     else
@@ -645,10 +775,7 @@ start_luna_surfaces() {
 }
 
 stop_luna_surfaces() {
-    for pid in $surface_pids; do
-        kill "$pid" 2>/dev/null || true
-    done
-    surface_pids=""
+    stop_supervised_group "$sup_surface_dir"
 }
 
 monitor_signature() {

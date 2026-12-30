@@ -392,6 +392,7 @@ class SiteTests(unittest.TestCase):
             author="Alice",
             license="GPL-3.0-or-later",
             images=["screenshots/preview.png"],
+            style={"accent": "#4aa3ff", "compact": True, "show_items": False},
             settings=[
                 {
                     "key": "city",
@@ -456,6 +457,10 @@ class SiteTests(unittest.TestCase):
         self.assertEqual(entry["images"], ["screenshots/preview.png"])
         self.assertEqual(entry["settings"][0]["label_key"], "settings.city")
         self.assertEqual(entry["settings"][2]["options"][1]["value"], "imperial")
+        self.assertEqual(
+            entry["style"],
+            {"accent": "#4aa3ff", "compact": True, "show_items": False},
+        )
         self.assertEqual(len(entry["image_urls"]), 1)
         image_url = entry["image_urls"][0]
         self.assertTrue(
@@ -508,6 +513,17 @@ class SiteTests(unittest.TestCase):
             "POST",
             "/api/plugins",
             raw_body=bad_settings,
+            headers={"Authorization": f"Bearer {token}", "Content-Type": "application/gzip"},
+        )
+        self.assertEqual(status, 400, raw)
+
+        bad_style = plugin_archive(
+            base_manifest(id="badstyle", style={"accent": "blue"})
+        )
+        status, raw, _ = self.request(
+            "POST",
+            "/api/plugins",
+            raw_body=bad_style,
             headers={"Authorization": f"Bearer {token}", "Content-Type": "application/gzip"},
         )
         self.assertEqual(status, 400, raw)

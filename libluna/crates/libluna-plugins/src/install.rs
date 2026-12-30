@@ -52,6 +52,9 @@ pub struct CatalogEntry {
     pub size: u64,
     #[serde(default)]
     pub approved_at: Option<String>,
+    /// Public URLs of declared `images` (first one is the preview).
+    #[serde(default)]
+    pub image_urls: Vec<String>,
 }
 
 /// Public plugin catalog served by the verified registry.

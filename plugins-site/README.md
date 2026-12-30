@@ -122,7 +122,10 @@ Ready-to-copy production files (systemd unit + nginx snippet for `/plugins` on
   `/api/v1/plugins/<id>/<version>/<image>` and exposed as `image_urls`),
 - optional `settings`: schema `[{key, type: text|number|bool|select, label,
   label_key?, description?, description_key?, default?, options?, min?, max?,
-  step?, unit?}]` validated server-side and rendered by Luna Settings.
+  step?, unit?}]` validated server-side and rendered by Luna Settings,
+- optional `style`: default widget style (`accent` `#rrggbb`, `compact`,
+  `show_title`, `show_subtitle`, `show_body`, `show_items`, `show_progress`),
+  preserved in the catalog and overridable by users.
 
 Submissions start as `pending`. An administrator approves or rejects them
 (and can ban/unban users, remove published plugins, change registration

@@ -296,7 +296,13 @@ sudo ./scripts/install.sh --prefix /usr                        # system installa
 ```
 
 Session files: `de/session/luna-session` (launcher) and `de/session/selene.desktop`
-(`share/wayland-sessions`). In the login menu there is one session **"Luna"**: by default
+(`share/wayland-sessions`). The launcher runs `luna-shell`, `luna-desktop`,
+`luna-polkit` and `luna-security` under a lightweight supervisor: a crashed process
+is restarted automatically with exponential backoff (1 → 2 → 4 → 8 s, reset after
+20 s of stable work). `luna-shell` asking for a surface restart (panel edge change)
+exits with code 75 and is relaunched immediately without duplicating the process.
+When the session ends, the `EXIT` trap stops all supervised processes and the
+monitor watcher. In the login menu there is one session **"Luna"**: by default
 `LUNA_GPU=1`, so Selene advertises `zwp_linux_dmabuf_v1` and composes client buffers
 in hardware. When EGL/dmabuf is unavailable or the driver rejects the buffer, the compositor
 automatically falls back to the CPU path. For diagnostics you can disable the GPU: `LUNA_GPU=0 luna-session`.

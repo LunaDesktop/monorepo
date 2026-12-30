@@ -128,6 +128,7 @@ Confirm root password = Confirm root password
 Encryption passphrase = Encryption passphrase
 Confirm passphrase = Confirm passphrase
 No swap file = No swap file
+Automatic swap file (based on RAM) = Automatic swap file (based on RAM)
 2 GiB swap file = 2 GiB swap file
 4 GiB swap file = 4 GiB swap file
 8 GiB swap file = 8 GiB swap file

@@ -2540,6 +2540,18 @@ impl CompositorHandler for App {
     }
 }
 
+/// Clamps a window size to the compositor-provided `xdg_toplevel.bounds`.
+///
+/// Compositors (Selene included) send usable work-area bounds so a client
+/// does not create a window larger than a small display (e.g. 1200×820 on
+/// 1024×768). A missing/zero bound leaves the client's own size untouched.
+fn fit_to_bounds(width: u32, height: u32, bounds: Option<(u32, u32)>) -> (u32, u32) {
+    match bounds {
+        Some((max_w, max_h)) if max_w > 0 && max_h > 0 => (width.min(max_w), height.min(max_h)),
+        _ => (width, height),
+    }
+}
+
 impl OutputHandler for App {
     fn output_state(&mut self) -> &mut OutputState {
         &mut self.output_state
@@ -2563,15 +2575,25 @@ impl WindowHandler for App {
         configure: WindowConfigure,
         _serial: u32,
     ) {
+        // Compositor wysyła `xdg_toplevel.bounds` (np. strefę roboczą ekranu bez
+        // panelu). Uwzględniamy ją, żeby okno zbyt duże dla 1024×768 nie otwierało
+        // się poza ekranem — klient nie może liczyć tylko na `initial_size`.
+        let (mut width, mut height) = fit_to_bounds(
+            configure.new_size.0.map(|v| v.get()).unwrap_or(self.width),
+            configure.new_size.1.map(|v| v.get()).unwrap_or(self.height),
+            configure.suggested_bounds,
+        );
+        width = width.max(1);
+        height = height.max(1);
         if std::env::var("LUNA_DEBUG_INPUT").is_ok() {
             eprintln!(
-                "platform: configure size={:?} state={:?}",
-                configure.new_size, configure.state
+                "platform: configure size={:?} -> {width}x{height} bounds={:?} state={:?}",
+                configure.new_size, configure.suggested_bounds, configure.state
             );
         }
         self.buffer = None;
-        self.width = configure.new_size.0.map(|v| v.get()).unwrap_or(self.width);
-        self.height = configure.new_size.1.map(|v| v.get()).unwrap_or(self.height);
+        self.width = width;
+        self.height = height;
         // Synchronizuj stan z kompozytorem — okno może zostać zmaksymalizowane
         // także z panelu/przełącznika, nie tylko przyciskiem w HeaderBarze.
         self.maximized = configure.state.contains(WindowState::MAXIMIZED)
@@ -3618,6 +3640,14 @@ mod tests {
         assert_eq!(pending.len(), 3);
         assert_eq!(pending[1], Event::PointerLeave);
         assert_eq!(pending[2], motion(4.0));
+    }
+
+    #[test]
+    fn window_size_is_clamped_to_compositor_bounds() {
+        assert_eq!(fit_to_bounds(1200, 820, Some((1024, 728))), (1024, 728));
+        assert_eq!(fit_to_bounds(980, 720, Some((1024, 728))), (980, 720));
+        assert_eq!(fit_to_bounds(1200, 820, None), (1200, 820));
+        assert_eq!(fit_to_bounds(1200, 820, Some((0, 0))), (1200, 820));
     }
 
     #[test]

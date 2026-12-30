@@ -128,6 +128,7 @@ Confirm root password = Potwierdź hasło roota
 Encryption passphrase = Hasło szyfrowania
 Confirm passphrase = Potwierdź hasło szyfrowania
 No swap file = Bez pliku wymiany
+Automatic swap file (based on RAM) = Automatyczny plik wymiany (na podstawie RAM)
 2 GiB swap file = Plik wymiany 2 GiB
 4 GiB swap file = Plik wymiany 4 GiB
 8 GiB swap file = Plik wymiany 8 GiB

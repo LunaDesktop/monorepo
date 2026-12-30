@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">
+  <rect x="2.4" y="2.4" width="19.2" height="19.2" rx="5.6" fill="#49ba6b"/>
+  <rect x="4.8" y="3.2" width="14.4" height="5.6" rx="2.8" fill="#ffffff" fill-opacity="0.161"/>
+  <rect x="4" y="19.2" width="16" height="1.2" rx="0.6" fill="#1d763a" fill-opacity="0.102"/>
+  <polyline points="6.352,10.315 6.915,9.752 7.533,9.251 8.2,8.818 8.909,8.457 9.651,8.172 10.42,7.966 11.206,7.842 12,7.8 12.794,7.842 13.58,7.966 14.349,8.172 15.091,8.457 15.8,8.818 16.467,9.251 17.085,9.752 17.648,10.315" fill="none" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" stroke="#fffdf8"/>
+  <polyline points="7.69,11.119 8.184,10.632 8.733,10.208 9.328,9.852 9.962,9.57 10.625,9.365 11.308,9.241 12,9.2 12.692,9.241 13.375,9.365 14.038,9.57 14.672,9.852 15.267,10.208 15.816,10.632 16.31,11.119" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" stroke="#fffdf8"/>
+  <polyline points="9.027,11.923 9.429,11.536 9.88,11.208 10.373,10.946 10.897,10.755 11.443,10.639 12,10.6 12.557,10.639 13.103,10.755 13.627,10.946 14.12,11.208 14.571,11.536 14.973,11.923" fill="none" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" stroke="#fffdf8"/>
+</svg>

@@ -25,7 +25,8 @@ cargo run --bin installer-render -- --step disk --dark /tmp/installer.png
    - **automatic** (new partition table, whole disk),
    - **install alongside** (largest unallocated area, min. 20 GiB),
    - **manual** (select root/EFI/swap, no resizing).
-   Plus **ext4/Btrfs/XFS**, swap (0/2/4/8 GiB or a partition), **LUKS2**,
+   Plus **ext4/Btrfs/XFS**, swap (automatic — 2/4/8 GiB based on RAM and free
+   space, or fixed 0/2/4/8 GiB or a partition), **LUKS2**,
    GRUB or no bootloader, and **system update during installation**.
 7. **Desktop & packages** — desktop environment (**keep live image**, **minimal**
    without a desktop, **Luna Desktop**, **Xfce** or **PaganDE**, each with its

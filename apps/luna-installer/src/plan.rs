@@ -284,9 +284,10 @@ pub const NVIDIA_PACKAGES: &[&str] = &[
     "vulkan-tools",
 ];
 
-/// Swap: brak albo plik wymiany.
+/// Swap: automatyczny, brak albo plik wymiany o wybranym rozmiarze.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SwapChoice {
+    Auto,
     None,
     Gb2,
     Gb4,
@@ -294,10 +295,11 @@ pub enum SwapChoice {
 }
 
 impl SwapChoice {
-    pub const ALL: [SwapChoice; 4] = [Self::None, Self::Gb2, Self::Gb4, Self::Gb8];
+    pub const ALL: [SwapChoice; 5] = [Self::Auto, Self::None, Self::Gb2, Self::Gb4, Self::Gb8];
 
     pub fn as_arg(self) -> &'static str {
         match self {
+            Self::Auto => "auto",
             Self::None => "0",
             Self::Gb2 => "2",
             Self::Gb4 => "4",
@@ -307,6 +309,7 @@ impl SwapChoice {
 
     pub fn label(self, i18n: &LunaI18n) -> String {
         match self {
+            Self::Auto => i18n.tr("Automatic swap file (based on RAM)").to_owned(),
             Self::None => i18n.tr("No swap file").to_owned(),
             Self::Gb2 => i18n.tr("2 GiB swap file").to_owned(),
             Self::Gb4 => i18n.tr("4 GiB swap file").to_owned(),
@@ -424,7 +427,7 @@ impl Default for InstallOptions {
         Self {
             mode: PartitionMode::EraseDisk,
             filesystem: FileSystem::Ext4,
-            swap: SwapChoice::Gb2,
+            swap: SwapChoice::Auto,
             encrypt: false,
             luks_passphrase: String::new(),
             bootloader: Bootloader::Grub,
@@ -1167,6 +1170,15 @@ mod tests {
         assert!(args.contains("--disk /dev/sda"));
         assert!(!args.contains("tajne-haslo"));
         assert_eq!(plan.secrets()[0], "tajne-haslo");
+    }
+
+    #[test]
+    fn automatic_swap_is_the_default() {
+        let options = InstallOptions::default();
+        assert_eq!(options.swap, SwapChoice::Auto);
+        assert_eq!(options.swap.as_arg(), "auto");
+        assert!(SwapChoice::ALL.contains(&SwapChoice::Auto));
+        assert!(SwapChoice::ALL.contains(&SwapChoice::Gb8));
     }
 
     #[test]

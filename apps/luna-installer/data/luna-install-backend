@@ -3,7 +3,7 @@
 #
 # Kontrakt wywołania ustala luna-installer:
 #   --mode erase|free|manual --disk /dev/sdX --filesystem ext4|btrfs|xfs
-#   --swap 0|2|4|8 --encrypt yes|no --bootloader grub|none
+#   --swap auto|0|2|4|8 --encrypt yes|no --bootloader grub|none
 #   --update yes|no --firmware uefi|bios --hostname HOST --username LOGIN
 #   --full-name "IMIĘ NAZWISKO" --locale pl_PL.UTF-8 --timezone Europe/Warsaw
 #   --keyboard-layout pl --keyboard-variant "" --keyboard-model pc105
@@ -182,7 +182,7 @@ fi
 
 case "$MODE" in erase|free|manual) ;; *) die "unsupported mode: $MODE" ;; esac
 case "$FILESYSTEM" in ext4|btrfs|xfs) ;; *) die "unsupported filesystem: $FILESYSTEM" ;; esac
-case "$SWAP_SIZE" in 0|2|4|8) ;; *) die "unsupported swap size: $SWAP_SIZE" ;; esac
+case "$SWAP_SIZE" in auto|0|2|4|8) ;; *) die "unsupported swap size: $SWAP_SIZE" ;; esac
 case "$ENCRYPT" in yes|no) ;; *) die "unsupported encryption flag: $ENCRYPT" ;; esac
 case "$BOOTLOADER" in grub|none) ;; *) die "unsupported boot loader: $BOOTLOADER" ;; esac
 case "$UPDATE" in yes|no) ;; *) die "unsupported update flag: $UPDATE" ;; esac
@@ -672,7 +672,36 @@ if [ "$ENCRYPT" = "yes" ]; then
 fi
 
 if [ "$USE_SWAPFILE" = "1" ]; then
-    step "Creating ${SWAP_SIZE} GiB swap file"
+    if [ "$SWAP_SIZE" = "auto" ]; then
+        # Automatyczny rozmiar: na podstawie RAM (2/4/8 GiB), ale nie więcej niż
+        # wolne miejsce na partycji docelowej z zapasem 2 GiB.
+        mem_mb=$(awk '/^MemTotal:/ {print int($2 / 1024)}' /proc/meminfo 2>/dev/null || true)
+        case "$mem_mb" in ''|*[!0-9]*) mem_mb=0 ;; esac
+        if [ "$mem_mb" -gt 0 ] && [ "$mem_mb" -le 2048 ]; then
+            SWAP_SIZE=2
+        elif [ "$mem_mb" -gt 8192 ]; then
+            SWAP_SIZE=8
+        else
+            SWAP_SIZE=4
+        fi
+        swap_dir="$TARGET"
+        [ "$FILESYSTEM" = btrfs ] && swap_dir="$TARGET/swap"
+        avail_mb=$(df -Pm "$swap_dir" 2>/dev/null | awk 'NR==2 {print $4}' || true)
+        case "$avail_mb" in ''|*[!0-9]*) avail_mb=0 ;; esac
+        if [ "$avail_mb" -gt 0 ]; then
+            while [ "$SWAP_SIZE" != "0" ] && [ "$avail_mb" -lt $(( SWAP_SIZE * 1024 + 2048 )) ]; do
+                case "$SWAP_SIZE" in
+                    8) SWAP_SIZE=4 ;;
+                    4) SWAP_SIZE=2 ;;
+                    *) SWAP_SIZE=0 ;;
+                esac
+            done
+        fi
+    fi
+    if [ "$SWAP_SIZE" = "0" ]; then
+        say "Not enough free space for a swap file — skipping."
+    else
+        step "Creating ${SWAP_SIZE} GiB swap file"
     SWAPFILE_PATH="$TARGET/swapfile"
     if [ "$FILESYSTEM" = btrfs ]; then
         # Swapfile MUSI być w @swap, nigdy w @ (root). Weryfikujemy montowanie,
@@ -701,6 +730,7 @@ if [ "$USE_SWAPFILE" = "1" ]; then
             || die "swapfile ended up in the root btrfs subvolume (@)"
     fi
     printf '%s none swap sw 0 0\n' "${SWAPFILE_PATH#"$TARGET"}" >> "$TARGET/etc/fstab"
+    fi
 fi
 
 mkdir -p "$TARGET/usr/share/zoneinfo"

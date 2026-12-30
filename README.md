@@ -349,8 +349,8 @@ all workspaces in release mode, stages the default desktop set with
 Release asset (or as a workflow artifact on manual runs).
 
 ```bash
-tar -xzf luna-desktop-0.5.0-linux-x86_64.tar.gz   # paths starting with usr/
-sudo tar -xzf luna-desktop-0.5.0-linux-x86_64.tar.gz -C /
+tar -xzf luna-desktop-0.5.1-linux-x86_64.tar.gz   # paths starting with usr/
+sudo tar -xzf luna-desktop-0.5.1-linux-x86_64.tar.gz -C /
 ```
 
 ## Building your own app on libLuna

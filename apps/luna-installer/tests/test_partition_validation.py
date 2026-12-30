@@ -90,6 +90,16 @@ class PartitionValidationTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("too long", result.stderr)
 
+    def test_accepts_automatic_swap_size(self):
+        result = self._run(**{"--swap": "auto"})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("PLAN-OK", result.stdout)
+
+    def test_rejects_unknown_swap_size(self):
+        result = self._run(**{"--swap": "3"})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("unsupported swap size", result.stderr)
+
     def test_accepts_desktop_and_packages(self):
         result = self._run(**{
             "--desktop": "xfce",
