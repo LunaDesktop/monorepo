@@ -1,0 +1,9 @@
+[submodule "apps/clipboard"]
+	path = apps/clipboard
+	url = https://github.com/LunaDesktop/clipboard.git
+[submodule "apps/email"]
+	path = apps/email
+	url = https://github.com/LunaDesktop/email.git
+[submodule "apps/luna-tasks"]
+	path = apps/luna-tasks
+	url = https://github.com/LunaDesktop/tasks.git
