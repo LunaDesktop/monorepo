@@ -109,9 +109,10 @@ class PartitionValidationTests(unittest.TestCase):
         self.assertIn("PLAN-OK", result.stdout)
 
     def test_rejects_unknown_desktop(self):
-        result = self._run(**{"--desktop": "kde"})
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("unsupported desktop environment", result.stderr)
+        for desktop in ["kde", "pagande"]:
+            result = self._run(**{"--desktop": desktop})
+            self.assertNotEqual(result.returncode, 0, desktop)
+            self.assertIn("unsupported desktop environment", result.stderr)
 
     def test_rejects_invalid_package_list(self):
         for value in ["libreoffice;rm", "office,,git", "-evil", "a..b"]:

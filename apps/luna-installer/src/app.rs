@@ -1414,7 +1414,8 @@ impl App {
             PickerKind::Bootloader => {
                 self.set_bootloader([Bootloader::Grub, Bootloader::None][value.min(1)])
             }
-            PickerKind::Desktop => self.set_desktop(DesktopEnvironment::ALL[value.min(4)]),
+            PickerKind::Desktop => self
+                .set_desktop(DesktopEnvironment::ALL[value.min(DesktopEnvironment::ALL.len() - 1)]),
             PickerKind::RootMode => {
                 self.set_root_mode(
                     [RootMode::Locked, RootMode::SamePassword, RootMode::Custom][value.min(2)],

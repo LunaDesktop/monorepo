@@ -29,7 +29,7 @@ cargo run --bin installer-render -- --step disk --dark /tmp/installer.png
    space, or fixed 0/2/4/8 GiB or a partition), **LUKS2**,
    GRUB or no bootloader, and **system update during installation**.
 7. **Desktop & packages** — desktop environment (**keep live image**, **minimal**
-   without a desktop, **Luna Desktop**, **Xfce** or **PaganDE**, each with its
+   without a desktop, **Luna Desktop** or **Xfce**, each with its
    extra DE packages) and optional package groups (**Office**, **Internet**,
    **Multimedia**, **Utilities**, **Development**; gaming is not offered yet).
    The NVIDIA GPU is detected automatically from PCI/sysfs; when a card is
@@ -65,7 +65,7 @@ luna-install-backend --mode erase|free|manual --disk /dev/nvme0n1 \
     --full-name "Luna Tester" --locale pl_PL.UTF-8 --timezone Europe/Warsaw \
     --keyboard-layout pl --keyboard-variant "" --keyboard-model pc105 \
     --autologin no --root-mode locked \
-    --desktop keep|luna|xfce|pagande|none --packages pkg1,pkg2,... \
+    --desktop keep|luna|xfce|none --packages pkg1,pkg2,... \
     [--root-partition /dev/... --efi-partition /dev/... --swap-partition /dev/...]
 # stdin: user password, root password (custom), LUKS password
 ```

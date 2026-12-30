@@ -137,7 +137,6 @@ pub enum DesktopEnvironment {
     None,
     Luna,
     Xfce,
-    PaganDe,
 }
 
 /// Pakiety środowiska Luna: metapakiet oraz usługi systemowe, których
@@ -181,43 +180,8 @@ const XFCE_DESKTOP_PACKAGES: &[&str] = &[
     "xdg-desktop-portal-gtk",
 ];
 
-/// Pakiety PaganDE: meta-pakiet Wayland oraz elementy pulpitu i usługi.
-const PAGANDE_DESKTOP_PACKAGES: &[&str] = &[
-    "pagande",
-    "labwc-pagan",
-    "waybar",
-    "wofi",
-    "foot",
-    "mako",
-    "swaybg",
-    "swaylock",
-    "thunar",
-    "lightdm",
-    "lightdm-gtk-greeter",
-    "networkmanager",
-    "network-manager-applet",
-    "pipewire",
-    "wireplumber",
-    "pavucontrol",
-    "polkit-gnome",
-    "upower",
-    "bluez",
-    "cups",
-    "colord",
-    "xdg-utils",
-    "xdg-desktop-portal",
-    "xdg-desktop-portal-gtk",
-    "xdg-desktop-portal-wlr",
-];
-
 impl DesktopEnvironment {
-    pub const ALL: [DesktopEnvironment; 5] = [
-        Self::Keep,
-        Self::Luna,
-        Self::Xfce,
-        Self::PaganDe,
-        Self::None,
-    ];
+    pub const ALL: [DesktopEnvironment; 4] = [Self::Keep, Self::Luna, Self::Xfce, Self::None];
 
     pub fn as_arg(self) -> &'static str {
         match self {
@@ -225,7 +189,6 @@ impl DesktopEnvironment {
             Self::None => "none",
             Self::Luna => "luna",
             Self::Xfce => "xfce",
-            Self::PaganDe => "pagande",
         }
     }
 
@@ -237,7 +200,6 @@ impl DesktopEnvironment {
             Self::None => i18n.tr("Minimal — no desktop environment").to_owned(),
             Self::Luna => i18n.tr("Luna Desktop").to_owned(),
             Self::Xfce => i18n.tr("Xfce").to_owned(),
-            Self::PaganDe => i18n.tr("PaganDE").to_owned(),
         }
     }
 
@@ -255,9 +217,6 @@ impl DesktopEnvironment {
             Self::Xfce => i18n
                 .tr("Lightweight Xfce with the PaganOS look, LightDM and common tools.")
                 .to_owned(),
-            Self::PaganDe => i18n
-                .tr("Lightweight Wayland desktop (labwc, waybar, rofi, foot) with common tools.")
-                .to_owned(),
         }
     }
 
@@ -266,7 +225,6 @@ impl DesktopEnvironment {
             Self::Keep | Self::None => &[],
             Self::Luna => LUNA_DESKTOP_PACKAGES,
             Self::Xfce => XFCE_DESKTOP_PACKAGES,
-            Self::PaganDe => PAGANDE_DESKTOP_PACKAGES,
         }
     }
 
