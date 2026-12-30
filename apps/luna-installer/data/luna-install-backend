@@ -300,7 +300,7 @@ if [ "$SWAP_SIZE" != "0" ] && [ -z "$SWAP_PART" ]; then USE_SWAPFILE=1; fi
 
 LIVE_ROOT=${LUNA_LIVE_ROOT:-}
 if [ -z "$LIVE_ROOT" ]; then
-    for candidate in /run/live/rootfs /lib/live/mount/rootfs /run/initramfs/live/rootfs /live/rootfs; do
+    for candidate in /live/root /run/live/root /run/live/rootfs /lib/live/mount/rootfs /run/initramfs/live/rootfs /live/rootfs; do
         if [ -d "$candidate" ]; then LIVE_ROOT=$candidate; break; fi
     done
 fi
@@ -624,6 +624,10 @@ rsync -aHAX --one-file-system \
 # Obraz live nie może zostawić markera live w zainstalowanym systemie — inaczej
 # luna-welcome i instalator dalej uważają go za sesję live.
 rm -f "$TARGET/etc/luna/live" "$TARGET/etc/luna/iso-info.json"
+# Live'owy autostart sesji na tty1 nie może zostać w zainstalowanym systemie:
+# na tty1 startowałby sesję zamiast powłoki i uruchamiał live'owy audio-setup
+# obok usług `systemd --user` (wyścig PipeWire → zawieszone `wpctl`/Ustawienia).
+rm -f "$TARGET/etc/profile.d/pagan-live.sh"
 # Stary swapfile z rootu (@) nigdy nie może zostać w kopii — na Btrfs musi być
 # w osobnym subwolumenie @swap, inaczej pag pomija snapshoty.
 if [ "$USE_SWAPFILE" = "1" ]; then
@@ -891,6 +895,53 @@ esac
 
 USER_HOME="$TARGET/home/$USERNAME"
 mkdir -p "$USER_HOME/.config/luna" "$USER_HOME/.config/environment.d"
+# Ustawienia wyglądu i pulpitu z sesji live (live loguje roota) trafiają do
+# nowego konta — bez tego zainstalowany system wyglądał inaczej niż live
+# (motyw, tapeta, panel, układ monitorów/rozdzielczość, skróty, ikony, kursor).
+# Pomijamy sekrety (tokeny, hasła, schowek) i historię; język/strefę i tak
+# zapisujemy niżej z wyboru instalatora.
+LIVE_LUNA_SRC="${LUNA_LIVE_HOME:-/root}/.config/luna"
+if [ -d "$LIVE_LUNA_SRC" ]; then
+    step "Copying Luna appearance settings from the live session"
+    for _f in theme.conf wallpaper.conf panel.conf launcher.conf desktop.conf \
+              icons.conf cursor.conf font.conf window.conf compositor.conf \
+              displays.conf workspaces.conf shortcuts.conf input.conf \
+              accessibility.conf notifications.conf system-dark idle.conf; do
+        if [ -f "$LIVE_LUNA_SRC/$_f" ]; then
+            cp -f "$LIVE_LUNA_SRC/$_f" "$USER_HOME/.config/luna/$_f" 2>/dev/null || true
+        fi
+    done
+    for _f in "$LIVE_LUNA_SRC"/desktop-positions-*.conf; do
+        [ -f "$_f" ] || continue
+        cp -f "$_f" "$USER_HOME/.config/luna/" 2>/dev/null || true
+    done
+    if [ -d "$LIVE_LUNA_SRC/themes" ]; then
+        cp -a "$LIVE_LUNA_SRC/themes" "$USER_HOME/.config/luna/" 2>/dev/null || true
+    fi
+    # Tapeta spoza systemu (np. /root/Pictures/...): skopiuj do Pictures nowego
+    # użytkownika i popraw ścieżkę, żeby nie wskazywała na /root.
+    if [ -f "$USER_HOME/.config/luna/wallpaper.conf" ]; then
+        _wp="$(sed -n 's/^[[:space:]]*path[[:space:]]*=[[:space:]]*//p' \
+            "$USER_HOME/.config/luna/wallpaper.conf" | head -n 1)"
+        case "$_wp" in
+            /root/*)
+                if [ -f "$_wp" ]; then
+                    mkdir -p "$USER_HOME/Pictures"
+                    _wp_base="${_wp##*/}"
+                    if cp -f "$_wp" "$USER_HOME/Pictures/$_wp_base" 2>/dev/null; then
+                        sed -i "s|^[[:space:]]*path[[:space:]]*=.*|path=/home/$USERNAME/Pictures/$_wp_base|" \
+                            "$USER_HOME/.config/luna/wallpaper.conf" 2>/dev/null || true
+                    fi
+                fi
+                ;;
+        esac
+    fi
+    # Odwołania do /root (np. folder=/root/Desktop) → katalog nowego konta.
+    for _f in "$USER_HOME/.config/luna"/*.conf; do
+        [ -f "$_f" ] || continue
+        sed -i "s|/root/|/home/$USERNAME/|g" "$_f" 2>/dev/null || true
+    done
+fi
 language=${LOCALE%%_*}
 cat > "$USER_HOME/.config/luna/locale.conf" <<EOF
 language = $language

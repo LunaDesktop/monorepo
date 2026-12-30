@@ -314,6 +314,29 @@ if command -v systemctl >/dev/null 2>&1; then
 
 fi
 
+# Klawiatura systemowa: instalator zapisuje wybór do `/etc/default/keyboard`.
+# Selene czyta `SELENE_KEYBOARD_*` (i jako zapas `XKB_DEFAULT_*`), więc bez tego
+# wybór układu z instalatora był ignorowany (zostawał domyślny `pl`).
+if [ -z "${SELENE_KEYBOARD_LAYOUT:-}" ]; then
+    kb_layout=""
+    kb_variant=""
+    kb_options=""
+    if [ -r /etc/default/keyboard ]; then
+        kb_layout="$(sed -n 's/^[[:space:]]*XKBLAYOUT[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' /etc/default/keyboard | head -n 1)"
+        kb_variant="$(sed -n 's/^[[:space:]]*XKBVARIANT[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' /etc/default/keyboard | head -n 1)"
+        kb_options="$(sed -n 's/^[[:space:]]*XKBOPTIONS[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' /etc/default/keyboard | head -n 1)"
+    fi
+    [ -n "$kb_layout" ] || kb_layout="${XKB_DEFAULT_LAYOUT:-}"
+    [ -n "$kb_variant" ] || kb_variant="${XKB_DEFAULT_VARIANT:-}"
+    [ -n "$kb_options" ] || kb_options="${XKB_DEFAULT_OPTIONS:-}"
+    [ -n "$kb_layout" ] && export SELENE_KEYBOARD_LAYOUT="$kb_layout"
+    [ -n "$kb_variant" ] && export SELENE_KEYBOARD_VARIANT="$kb_variant"
+    [ -n "$kb_options" ] && export SELENE_KEYBOARD_OPTIONS="$kb_options"
+    if [ -n "$kb_layout" ]; then
+        ts "klawiatura: $kb_layout${kb_variant:+ ($kb_variant)}"
+    fi
+fi
+
 ts "uruchamiam selene"
 # Sprzątanie po poprzedniej sesji: zamki gniazd zostają po nagłym zabiciu kompozytora.
 # Katalog jest per-użytkownik, więc nie ruszamy niczego cudzego.

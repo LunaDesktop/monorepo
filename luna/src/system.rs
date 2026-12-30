@@ -377,13 +377,14 @@ fn apply_volume(percent: u8) {
     let p = (percent as f64) / 100.0;
     // Wołane wyłącznie z wątku `luna-volume`. Czekamy na zakończenie `wpctl`,
     // żeby kolejne wartości nie biegły równolegle i nie nadpisywały się poza
-    // kolejnością (co objawia się przeskakiwaniem głośności).
-    let _ = Command::new("wpctl")
-        .env("LC_ALL", "C")
-        .args(["set-volume", "@DEFAULT_AUDIO_SINK@", &format!("{p:.2}")])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
+    // kolejnością (co objawia się przeskakiwaniem głośności). Limit czasu chroni
+    // wątek przed wiecznym czekaniem na zawieszony PipeWire.
+    let value = format!("{p:.2}");
+    let _ = run_timeout(
+        "wpctl",
+        &["set-volume", "@DEFAULT_AUDIO_SINK@", &value],
+        Duration::from_millis(1500),
+    );
 }
 
 /// Zmienia głośność o `delta` procent (np. +5 lub -5).
@@ -395,15 +396,12 @@ pub fn adjust_volume(current: u8, delta: i8) -> u8 {
 
 /// Czy synchronizacja czasu (NTP) jest włączona w systemie.
 pub fn ntp_enabled() -> Option<bool> {
-    let output = Command::new("timedatectl")
-        .env("LC_ALL", "C")
-        .args(["show", "-p", "NTP", "--value"])
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    match String::from_utf8_lossy(&output.stdout).trim() {
+    let out = run_timeout(
+        "timedatectl",
+        &["show", "-p", "NTP", "--value"],
+        Duration::from_millis(1500),
+    )?;
+    match out.trim() {
         "yes" | "true" | "1" => Some(true),
         "no" | "false" | "0" => Some(false),
         _ => None,
@@ -415,7 +413,7 @@ fn spawn_cmd(program: &str, args: &[&str]) {
 }
 
 /// Uruchamia polecenie z limitem czasu (dla usług, które potrafią nie odpowiedzieć).
-fn run_timeout(program: &str, args: &[&str], timeout: Duration) -> Option<String> {
+pub(crate) fn run_timeout(program: &str, args: &[&str], timeout: Duration) -> Option<String> {
     let mut child = Command::new(program)
         .env("LC_ALL", "C")
         .args(args)
@@ -451,16 +449,10 @@ fn user_name() -> String {
 
 /// Uruchamia polecenie (bez locale, by pola `nmcli` były angielskie) i zwraca stdout.
 fn run(program: &str, args: &[&str]) -> Option<String> {
-    let out = Command::new(program)
-        .env("LC_ALL", "C")
-        .args(args)
-        .output()
-        .ok()?;
-    if out.status.success() {
-        Some(String::from_utf8_lossy(&out.stdout).into_owned())
-    } else {
-        None
-    }
+    // Zawsze z limitem czasu: `wpctl` potrafi zawiesić się bez końca, gdy
+    // PipeWire nie odpowiada (np. po nieudanym starcie usługi) — wtedy
+    // zawieszałaby się cała aplikacja (Ustawienia startowały w tle) i panel.
+    run_timeout(program, args, Duration::from_millis(1500))
 }
 
 fn volume() -> Option<(u8, bool)> {

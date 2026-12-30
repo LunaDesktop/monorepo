@@ -175,22 +175,75 @@ impl Default for SeleneConfig {
     }
 }
 
+/// First non-empty environment variable from the list.
+fn env_nonempty(name: &str) -> Option<String> {
+    env::var(name)
+        .ok()
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+}
+
+/// Keyboard layout from `/etc/default/keyboard` (written by the installer).
+///
+/// Układ klawiatury z `/etc/default/keyboard` (zapisuje instalator).
+fn system_keyboard() -> (Option<String>, Option<String>, Option<String>) {
+    let mut layout = None;
+    let mut variant = None;
+    let mut options = None;
+    let Ok(text) = std::fs::read_to_string("/etc/default/keyboard") else {
+        return (layout, variant, options);
+    };
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        let value = value
+            .trim()
+            .trim_matches('"')
+            .trim_matches('\'')
+            .trim()
+            .to_owned();
+        if value.is_empty() {
+            continue;
+        }
+        match key.trim() {
+            "XKBLAYOUT" => layout = Some(value),
+            "XKBVARIANT" => variant = Some(value),
+            "XKBOPTIONS" => options = Some(value),
+            _ => {}
+        }
+    }
+    (layout, variant, options)
+}
+
 impl SeleneConfig {
     pub fn from_env() -> Self {
         let mut config = Self::default();
+        let (sys_layout, sys_variant, sys_options) = system_keyboard();
 
-        if let Ok(layout) = env::var("SELENE_KEYBOARD_LAYOUT") {
-            if !layout.trim().is_empty() {
-                config.keyboard.layout = layout;
-            }
+        // Kolejność: SELENE_KEYBOARD_* → XKB_DEFAULT_* (środowisko) →
+        // /etc/default/keyboard (instalator) → domyślny „pl”.
+        if let Some(layout) = env_nonempty("SELENE_KEYBOARD_LAYOUT")
+            .or_else(|| env_nonempty("XKB_DEFAULT_LAYOUT"))
+            .or(sys_layout)
+        {
+            config.keyboard.layout = layout;
         }
-        if let Ok(variant) = env::var("SELENE_KEYBOARD_VARIANT") {
+        if let Some(variant) = env_nonempty("SELENE_KEYBOARD_VARIANT")
+            .or_else(|| env_nonempty("XKB_DEFAULT_VARIANT"))
+            .or(sys_variant)
+        {
             config.keyboard.variant = variant;
         }
-        if let Ok(options) = env::var("SELENE_KEYBOARD_OPTIONS") {
-            if !options.trim().is_empty() {
-                config.keyboard.options = Some(options);
-            }
+        if let Some(options) = env_nonempty("SELENE_KEYBOARD_OPTIONS")
+            .or_else(|| env_nonempty("XKB_DEFAULT_OPTIONS"))
+            .or(sys_options)
+        {
+            config.keyboard.options = Some(options);
         }
         if let Ok(terminal) = env::var("SELENE_TERMINAL") {
             if !terminal.trim().is_empty() {
