@@ -8,7 +8,7 @@
 #   --full-name "IMIĘ NAZWISKO" --locale pl_PL.UTF-8 --timezone Europe/Warsaw
 #   --keyboard-layout pl --keyboard-variant "" --keyboard-model pc105
 #   --autologin yes|no --root-mode locked|same|custom
-#   --desktop keep|luna|xfce|pagande|none --packages pkg1,pkg2,...
+#   --desktop keep|luna|xfce|none --packages pkg1,pkg2,...
 #   [--root-partition /dev/... --efi-partition /dev/... --swap-partition /dev/...
 #    --boot-partition /dev/...]
 
@@ -189,7 +189,7 @@ case "$UPDATE" in yes|no) ;; *) die "unsupported update flag: $UPDATE" ;; esac
 case "$FIRMWARE" in uefi|bios) ;; *) die "unsupported firmware: $FIRMWARE" ;; esac
 case "$AUTOLOGIN" in yes|no) ;; *) die "unsupported autologin flag: $AUTOLOGIN" ;; esac
 case "$ROOT_MODE" in locked|same|custom) ;; *) die "unsupported root mode: $ROOT_MODE" ;; esac
-case "$DESKTOP" in keep|luna|xfce|pagande|none) ;; *) die "unsupported desktop environment: $DESKTOP" ;; esac
+case "$DESKTOP" in keep|luna|xfce|none) ;; *) die "unsupported desktop environment: $DESKTOP" ;; esac
 if [ -n "$PACKAGES" ]; then
     [ "${#PACKAGES}" -le 4096 ] || die "package list is too long"
     case "$PACKAGES" in
@@ -822,6 +822,19 @@ if [ -n "$PACKAGES" ]; then
     fi
 fi
 
+# Narzędzia instalacyjne są tylko na nośniku live — w zainstalowanym systemie
+# nie zostają. `luna-installer` (instalator) i `luna-iso` (kreator live ISO)
+# nie są częścią środowiska pulpitu (luna-desktop); usuwamy je razem z ich
+# live'owym autostartem. `--force` obejmuje stare metapakiety, które jeszcze
+# deklarowały zależność od luna-iso.
+rm -f "$TARGET/etc/xdg/autostart/pagan-luna-installer.desktop" \
+      "$TARGET/usr/bin/pagan-live-luna-installer"
+if chroot "$TARGET" sh -c 'command -v pag' >/dev/null 2>&1; then
+    step "Removing live-only installer packages"
+    chroot "$TARGET" env LC_ALL=C LANG=C PAG_YES=1 pag remove --force \
+        luna-installer luna-iso >/dev/null 2>&1 || true
+fi
+
 # Przed wejściem w chroot upewnij się, że system docelowy jest kompletny:
 # @, @home (btrfs) oraz partycja EFI muszą być podmontowane.
 mountpoint -q "$TARGET" || die "$TARGET is not mounted"
@@ -962,7 +975,6 @@ LIGHTDM_SESSION=
 case "$DESKTOP" in
     keep|luna) SESSION_COMMAND=luna-session; LIGHTDM_SESSION=selene ;;
     xfce) SESSION_COMMAND=startxfce4; LIGHTDM_SESSION=xfce ;;
-    pagande) SESSION_COMMAND=pagande-session; LIGHTDM_SESSION=pagande ;;
     none) SESSION_COMMAND=; LIGHTDM_SESSION= ;;
 esac
 
