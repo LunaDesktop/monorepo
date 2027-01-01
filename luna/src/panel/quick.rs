@@ -419,7 +419,9 @@ fn paint_thin_slider(ctx: &mut PaintCtx, track: Rect, pct: u8, enabled: bool, ho
         return;
     }
     let r = 7.0;
-    let thumb_x = (track.x() + fill_w).clamp(track.x() + r, track.right() - r);
+    let lo = track.x() + r;
+    let hi = (track.right() - r).max(lo);
+    let thumb_x = (track.x() + fill_w).clamp(lo, hi);
     let thumb = Rect::from_xywh(thumb_x - r, track.center().y - r, 2.0 * r, 2.0 * r);
     ctx.scene.fill_rounded_rect(thumb, r, Color::WHITE);
     ctx.scene

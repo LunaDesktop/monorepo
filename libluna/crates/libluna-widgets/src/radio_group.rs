@@ -96,15 +96,26 @@ impl RadioGroup {
             let row = self.row_rect(rect, i, &theme);
             let dot = Rect::from_xywh(rect.x(), row.center().y - d / 2.0, d, d);
             let selected = i == self.selected;
+            let hovered = self.hovered == Some(i);
 
-            if self.hovered == Some(i) && !selected {
-                let halo = dot.inflate(libluna_core::Insets::splat(4.0));
-                ctx.scene
-                    .fill_rounded_rect(halo, halo.width() / 2.0, colors.shade);
+            if hovered {
+                let row_hl = Rect::from_xywh(
+                    row.x() - 6.0,
+                    row.y() + 2.0,
+                    row.width() + 12.0,
+                    (row.height() - 4.0).max(0.0),
+                );
+                ctx.scene.fill_rounded_rect(
+                    row_hl,
+                    theme.radius.small,
+                    crate::hover::hover_fill(&theme),
+                );
             }
 
             let ring = if selected {
                 colors.accent
+            } else if hovered {
+                colors.accent.scale_alpha(0.65)
             } else {
                 colors.border
             };

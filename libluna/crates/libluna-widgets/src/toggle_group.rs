@@ -6,7 +6,7 @@
 //! simultaneously (e.g. `Pogrubienie | Kursywa`).
 
 use libluna_core::style::weight;
-use libluna_core::{Insets, Point, Rect};
+use libluna_core::{Color, Insets, Point, Rect};
 
 use crate::ctx::PaintCtx;
 
@@ -100,12 +100,20 @@ impl ToggleGroup {
 
         for (i, seg) in self.segments(rect).iter().enumerate() {
             let selected = self.is_active(i);
+            let hovered = self.hovered == Some(i);
             if selected {
-                ctx.scene
-                    .fill_rounded_rect(*seg, radius.small, colors.accent);
-            } else if self.hovered == Some(i) {
-                ctx.scene
-                    .fill_rounded_rect(*seg, radius.small, colors.shade);
+                let fill = if hovered {
+                    colors.accent.lerp(Color::BLACK, 0.08)
+                } else {
+                    colors.accent
+                };
+                ctx.scene.fill_rounded_rect(*seg, radius.small, fill);
+            } else if hovered {
+                ctx.scene.fill_rounded_rect(
+                    *seg,
+                    radius.small,
+                    crate::hover::hover_fill(&theme),
+                );
             }
             let fg = if selected {
                 colors.accent_fg

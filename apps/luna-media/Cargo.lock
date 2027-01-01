@@ -332,15 +332,15 @@ dependencies = [
 
 [[package]]
 name = "libluna-core"
-version = "0.5.1"
+version = "0.5.2"
 
 [[package]]
 name = "libluna-i18n"
-version = "0.5.1"
+version = "0.5.2"
 
 [[package]]
 name = "libluna-platform"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "calloop",
  "libc",
@@ -352,7 +352,7 @@ dependencies = [
 
 [[package]]
 name = "libluna-render"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "fontdue",
  "libluna-core",
@@ -363,7 +363,7 @@ dependencies = [
 
 [[package]]
 name = "libluna-widgets"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "libluna-core",
  "libluna-render",
@@ -404,7 +404,7 @@ dependencies = [
 
 [[package]]
 name = "luna-media"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "jpeg-decoder",
  "libc",
@@ -418,7 +418,7 @@ dependencies = [
 
 [[package]]
 name = "luna-text"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "harfrust",
  "read-fonts",

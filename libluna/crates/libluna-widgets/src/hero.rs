@@ -5,14 +5,14 @@
 //! The layout is computed once ([`hero_layout`]) so painting and hit-testing share geometry.
 
 use libluna_core::style::weight;
-use libluna_core::{Point, Rect, Theme};
+use libluna_core::{IconTheme, Point, Rect, Theme};
 use libluna_render::TextLayout;
 
 use crate::button::{Button, ButtonVariant};
 use crate::ctx::PaintCtx;
 use crate::effects::paint_soft_glow;
 use crate::glass::paint_frosted_panel;
-use crate::icon::{paint_icon, IconName};
+use crate::icon::{paint_icon_themed, IconName};
 
 /// Inner padding of a hero card (logical pixels).
 pub const HERO_PAD: f64 = 16.0;
@@ -171,7 +171,7 @@ pub fn paint_hero_disc(
         },
     );
     let size = inner * 1.16;
-    paint_icon(
+    paint_icon_themed(
         ctx,
         icon,
         Rect::from_xywh(center.x - size / 2.0, center.y - size / 2.0, size, size),
@@ -180,6 +180,7 @@ pub fn paint_hero_disc(
         } else {
             theme.colors.dim_text
         },
+        IconTheme::Monochrome,
     );
 }
 

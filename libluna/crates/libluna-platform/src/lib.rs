@@ -10,6 +10,7 @@
 //! drawing closure on every refresh. When [`AppConfig::layer`] is set, instead of a
 //! window, a **layer surface** (`wlr-layer-shell`) is created — that is how Luna's panel works.
 
+pub(crate) mod global_menu;
 pub mod window;
 
 pub use window::{run, AppConfig, Frame, InputRegion, LayerConfig, WakeHandle};

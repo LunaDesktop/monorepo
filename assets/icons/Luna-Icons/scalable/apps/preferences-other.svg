@@ -1,11 +1,14 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">
-  <line x1="4" y1="7" x2="20" y2="7" stroke-width="2" stroke-linecap="round" stroke="#96afec"/>
-  <circle cx="14.8" cy="7" r="2.4" fill="#f47fa1"/>
-  <circle cx="14.8" cy="7" r="0.95" fill="#fcfaf4"/>
-  <line x1="4" y1="12" x2="20" y2="12" stroke-width="2" stroke-linecap="round" stroke="#96afec"/>
-  <circle cx="8.8" cy="12" r="2.4" fill="#6fbbf2"/>
-  <circle cx="8.8" cy="12" r="0.95" fill="#fcfaf4"/>
-  <line x1="4" y1="17" x2="20" y2="17" stroke-width="2" stroke-linecap="round" stroke="#96afec"/>
-  <circle cx="13.4" cy="17" r="2.4" fill="#4fceb9"/>
-  <circle cx="13.4" cy="17" r="0.95" fill="#fcfaf4"/>
+  <rect x="2.4" y="2.4" width="19.2" height="19.2" rx="5.6" fill="#96afec"/>
+  <rect x="4.8" y="3.2" width="14.4" height="5.6" rx="2.8" fill="#ffffff" fill-opacity="0.161"/>
+  <rect x="4" y="19.2" width="16" height="1.2" rx="0.6" fill="#415899" fill-opacity="0.102"/>
+  <line x1="6.2" y1="8.2" x2="17.8" y2="8.2" stroke-width="1.7" stroke-linecap="round" stroke="#fffdf8"/>
+  <circle cx="14.6" cy="8.2" r="1.9" fill="#fffdf8"/>
+  <circle cx="14.6" cy="8.2" r="0.85" fill="#415899"/>
+  <line x1="6.2" y1="12" x2="17.8" y2="12" stroke-width="1.7" stroke-linecap="round" stroke="#fffdf8"/>
+  <circle cx="9.2" cy="12" r="1.9" fill="#fffdf8"/>
+  <circle cx="9.2" cy="12" r="0.85" fill="#415899"/>
+  <line x1="6.2" y1="15.8" x2="17.8" y2="15.8" stroke-width="1.7" stroke-linecap="round" stroke="#fffdf8"/>
+  <circle cx="13.6" cy="15.8" r="1.9" fill="#fffdf8"/>
+  <circle cx="13.6" cy="15.8" r="0.85" fill="#415899"/>
 </svg>

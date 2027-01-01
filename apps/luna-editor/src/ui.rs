@@ -9,7 +9,7 @@ use libluna_i18n::LunaI18n;
 use libluna_render::{Scene, TextLayout};
 use libluna_widgets::{
     centered_modal, clipboard_command, hover_fill, paint_close_button, paint_glass_card,
-    paint_icon, paint_icon_themed, paint_inner_surface, paint_modal_card, sidebar_icon, Button,
+    paint_icon_themed, paint_inner_surface, paint_modal_card, sidebar_icon, Button,
     ButtonVariant, ControlsSide, Entry, HeaderBar, IconButton, IconName, IconTile, PaintCtx,
     SearchEntry, Switch, TextClipboardCommand, TextInput, ViewSwitcher, WindowControl,
 };
@@ -335,11 +335,12 @@ pub fn paint(app: &mut App, scene: &mut Scene, size: Size, theme: &Theme, text: 
     app.tabs.paint(&mut ctx, lay.tabs);
 
     paint_header_button(&mut ctx, lay.menu, app.hover_menu, app.menu_open);
-    paint_icon(
+    paint_icon_themed(
         &mut ctx,
         IconName::Menu,
         lay.menu.deflate(Insets::splat(6.0)),
         colors.text,
+        IconTheme::Monochrome,
     );
 
     if lay.chat_ai.width() > 0.0 {
@@ -349,7 +350,7 @@ pub fn paint(app: &mut App, scene: &mut Scene, size: Size, theme: &Theme, text: 
             app.hover_chat_toggle,
             app.chat.visible,
         );
-        paint_icon(
+        paint_icon_themed(
             &mut ctx,
             IconName::Chat,
             lay.chat_ai.deflate(Insets::splat(7.0)),
@@ -358,6 +359,7 @@ pub fn paint(app: &mut App, scene: &mut Scene, size: Size, theme: &Theme, text: 
             } else {
                 colors.text
             },
+            IconTheme::Monochrome,
         );
     }
 

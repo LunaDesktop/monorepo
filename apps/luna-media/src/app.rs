@@ -55,6 +55,8 @@ pub struct MenuState {
 pub struct LoadMsg {
     generation: u64,
     image: Option<Arc<ImageData>>,
+    /// Animacja GIF (pierwsza klatka jest też w `image`).
+    animation: Option<Arc<crate::gif::Animation>>,
     text: Option<Arc<decode::PdfText>>,
 }
 
@@ -77,6 +79,14 @@ pub struct Viewer {
     pub load_error_key: &'static str,
     pub error: Option<String>,
     pub pdf: Option<PdfState>,
+    /// Animowany GIF w podglądzie (natywnie, bez `ffmpeg`).
+    pub animation: Option<Arc<crate::gif::Animation>>,
+    /// Indeks bieżącej klatki animacji.
+    pub anim_frame: usize,
+    /// Liczba zakończonych pętli animacji (dla skończonego `repeats`).
+    pub anim_cycles: u32,
+    /// Kiedy pokazać następną klatkę animacji.
+    pub anim_next: Option<Instant>,
     /// Warstwa tekstowa bieżącej strony PDF.
     pub pdf_text: Option<Arc<decode::PdfText>>,
     /// Zaznaczenie tekstu PDF jako zakres indeksów słów (`anchor`, `focus`).
@@ -105,6 +115,10 @@ impl Default for Viewer {
             load_error_key: "Cannot load this image",
             error: None,
             pdf: None,
+            animation: None,
+            anim_frame: 0,
+            anim_cycles: 0,
+            anim_next: None,
             pdf_text: None,
             text_sel: None,
             text_selecting: false,
@@ -130,6 +144,10 @@ impl Viewer {
         self.load_rx = None;
         self.load_error_key = "Cannot load this image";
         self.pdf = None;
+        self.animation = None;
+        self.anim_frame = 0;
+        self.anim_cycles = 0;
+        self.anim_next = None;
         self.pdf_text = None;
         self.text_sel = None;
         self.text_selecting = false;
@@ -153,10 +171,21 @@ impl Viewer {
                 thread::Builder::new()
                     .name("luna-media-image".into())
                     .spawn(move || {
-                        let image = decode::load(&path, 4096);
+                        let (image, animation) = match decode::load_animation(&path, 4096) {
+                            Some(animation) => {
+                                let animation = Arc::new(animation);
+                                let first = animation
+                                    .frames
+                                    .first()
+                                    .map(|frame| Arc::clone(&frame.image));
+                                (first, Some(animation))
+                            }
+                            None => (decode::load(&path, 4096), None),
+                        };
                         let _ = tx.send(LoadMsg {
                             generation,
                             image,
+                            animation,
                             text: None,
                         });
                     })
@@ -214,6 +243,7 @@ impl Viewer {
                 let _ = tx.send(LoadMsg {
                     generation,
                     image,
+                    animation: None,
                     text,
                 });
             })
@@ -234,6 +264,8 @@ impl Viewer {
                                 .is_none()
                                 .then(|| i18n.tr(self.load_error_key).to_owned());
                             self.image = image;
+                            self.animation = message.animation;
+                            self.restart_animation();
                             self.pdf_text = message.text;
                             self.loading = false;
                             keep = false;
@@ -269,7 +301,57 @@ impl Viewer {
             self.controls
                 .set_times(format_duration(position), format_duration(duration));
         }
+        busy |= self.tick_animation();
         busy
+    }
+
+    /// Zaczyna animację od pierwszej klatki (po wczytaniu pliku).
+    fn restart_animation(&mut self) {
+        self.anim_frame = 0;
+        self.anim_cycles = 0;
+        self.anim_next = match &self.animation {
+            Some(animation) if animation.frames.len() > 1 => animation
+                .frames
+                .first()
+                .map(|frame| Instant::now() + frame.delay),
+            _ => None,
+        };
+    }
+
+    /// Pokazuje kolejną klatkę GIF-a, jeśli minął jej czas.
+    fn tick_animation(&mut self) -> bool {
+        let Some(animation) = self.animation.clone() else {
+            return false;
+        };
+        if animation.frames.len() <= 1 {
+            self.anim_next = None;
+            return false;
+        }
+        let Some(next) = self.anim_next else {
+            return false;
+        };
+        if Instant::now() < next {
+            return false;
+        }
+        let mut frame = self.anim_frame + 1;
+        let mut cycles = self.anim_cycles;
+        if frame >= animation.frames.len() {
+            let finished = match animation.repeats {
+                Some(repeats) => cycles >= repeats,
+                None => false,
+            };
+            if finished {
+                self.anim_next = None;
+                return false;
+            }
+            frame = 0;
+            cycles += 1;
+        }
+        self.anim_frame = frame;
+        self.anim_cycles = cycles;
+        self.image = Some(Arc::clone(&animation.frames[frame].image));
+        self.anim_next = Some(Instant::now() + animation.frames[frame].delay);
+        true
     }
 
     /// Czy bieżący plik to obraz (a nie film/błąd).
@@ -426,6 +508,10 @@ impl App {
         self.viewer.loading = false;
         self.viewer.slideshow = false;
         self.viewer.next_slide = None;
+        self.viewer.animation = None;
+        self.viewer.anim_frame = 0;
+        self.viewer.anim_cycles = 0;
+        self.viewer.anim_next = None;
         self.viewer.drag = None;
         self.last_canvas_click = None;
         self.mode = Mode::Gallery;
@@ -758,7 +844,7 @@ impl App {
             "Luna Media {}\n{}\n\n{}\n\n© 2026 Luna Project · GPL-3.0-or-later",
             env!("CARGO_PKG_VERSION"),
             self.tr("Media viewer for the Luna desktop."),
-            self.tr("Images (including RAW), videos and PDFs. PNG, JPEG and SVG are decoded natively; ffmpeg, poppler and libraw handle the rest."),
+            self.tr("Images (including RAW), videos and PDFs. PNG, JPEG, SVG and GIF are decoded natively; ffmpeg, poppler and libraw handle the rest."),
         );
         self.about = Some(
             AlertDialog::new(self.tr("About Media"), body)
@@ -817,6 +903,7 @@ impl App {
                 let _ = tx.send(LoadMsg {
                     generation,
                     image,
+                    animation: None,
                     text: None,
                 });
             })
@@ -980,6 +1067,16 @@ impl App {
                 delay = Some(delay.map_or(remaining, |d: Duration| d.min(remaining)));
             }
         }
+        if self.mode == Mode::Viewer {
+            // Następna klatka animacji GIF — bez tego okno obudziłoby się dopiero
+            // na zdarzenie wejścia i animacja by stanęła.
+            if let Some(next) = self.viewer.anim_next {
+                let remaining = next
+                    .saturating_duration_since(Instant::now())
+                    .max(Duration::from_millis(5));
+                delay = Some(delay.map_or(remaining, |d: Duration| d.min(remaining)));
+            }
+        }
         if let Some(until) = self.toast_until {
             // Bez terminu kolejnej klatki toast nie zniknąłby po 4 s — okno
             // odświeża się tylko na zdarzenia, gdy nic nie animujemy.
@@ -1052,6 +1149,7 @@ pub fn run(title: &str, app_id: &str) -> Result<(), Box<dyn Error>> {
 
         crate::ui::handle_events(&mut app, frame.events, frame.size, &theme, frame.text);
         let update = app.update(frame.delta_time());
+        let scroll_anim = app.scroll.tick(frame.delta_time());
 
         let title = app.window_title();
         if title != last_title {
@@ -1080,7 +1178,7 @@ pub fn run(title: &str, app_id: &str) -> Result<(), Box<dyn Error>> {
             app.pending_move = false;
             frame.begin_move();
         }
-        if update.animating {
+        if update.animating || scroll_anim {
             frame.request_frame();
         } else if let Some(delay) = update.delay {
             frame.request_frame_after(delay);
@@ -1222,5 +1320,62 @@ mod tests {
         let home = crate::places::home();
         assert_eq!(display_dir(&home), "~");
         assert!(display_dir(&home.join("Obrazy")).starts_with("~/"));
+    }
+
+    #[test]
+    fn gif_animation_advances_frames_and_stops_after_repeats() {
+        use crate::gif::{Animation, Frame};
+        let frame = |value: u8| Arc::new(ImageData::new(2, 2, vec![value; 2 * 2 * 4]));
+        let animation = Animation {
+            width: 2,
+            height: 2,
+            frames: vec![
+                Frame {
+                    image: frame(0),
+                    delay: Duration::from_millis(40),
+                },
+                Frame {
+                    image: frame(200),
+                    delay: Duration::from_millis(40),
+                },
+            ],
+            repeats: Some(1),
+        };
+        let dir = temp_dir("gif");
+        let mut app = app_with(&dir, &["a.gif"]);
+        app.mode = Mode::Viewer;
+        app.viewer.animation = Some(Arc::new(animation));
+        app.viewer.image = app.viewer.animation.as_ref().and_then(|animation| {
+            animation
+                .frames
+                .first()
+                .map(|frame| Arc::clone(&frame.image))
+        });
+        app.viewer.restart_animation();
+        assert_eq!(app.viewer.anim_frame, 0);
+        assert!(app.viewer.anim_next.is_some());
+
+        let expire = |viewer: &mut Viewer| {
+            viewer.anim_next = Some(Instant::now() - Duration::from_millis(1));
+        };
+        expire(&mut app.viewer);
+        assert!(app.update(0.016).animating);
+        assert_eq!(app.viewer.anim_frame, 1);
+        // koniec pierwszej pętli → zawija do klatki 0 (jedno powtórzenie)
+        expire(&mut app.viewer);
+        app.update(0.016);
+        assert_eq!(app.viewer.anim_frame, 0);
+        assert_eq!(app.viewer.anim_cycles, 1);
+        // druga klatka drugiej pętli
+        expire(&mut app.viewer);
+        app.update(0.016);
+        assert_eq!(app.viewer.anim_frame, 1);
+        // koniec drugiego odtworzenia → animacja zatrzymuje się na ostatniej klatce
+        expire(&mut app.viewer);
+        let update = app.update(0.016);
+        assert!(!update.animating);
+        assert_eq!(app.viewer.anim_frame, 1);
+        assert!(app.viewer.anim_next.is_none());
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

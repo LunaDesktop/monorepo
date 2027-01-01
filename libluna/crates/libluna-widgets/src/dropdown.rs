@@ -127,11 +127,16 @@ impl DropDown {
             crate::glass::frosted_bg(&theme, colors.card_bg),
         );
         if self.enabled && self.hovered {
-            ctx.scene
-                .fill_rounded_rect(rect, theme.radius.small, colors.shade);
+            ctx.scene.fill_rounded_rect(
+                rect,
+                theme.radius.small,
+                crate::hover::hover_fill(&theme),
+            );
         }
         let (border, width) = if self.focused {
             (colors.accent, 2.0)
+        } else if self.enabled && self.hovered {
+            (colors.accent.scale_alpha(0.55), 1.25)
         } else if self.enabled {
             (colors.border, 1.0)
         } else {

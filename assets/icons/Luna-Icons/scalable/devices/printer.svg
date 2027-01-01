@@ -1,9 +1,11 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">
-  <rect x="7" y="3.2" width="10" height="5" rx="0.9" fill="#fcfaf4"/>
-  <rect x="3" y="8.4" width="18" height="8.4" rx="2.2" fill="#6fbbf2"/>
-  <rect x="4.4" y="9.6" width="5" height="1" rx="0.5" fill="#ffffff" fill-opacity="0.4"/>
-  <rect x="7" y="13.8" width="10" height="6.4" rx="0.9" fill="#fcfaf4"/>
-  <line x1="8.4" y1="16" x2="15.6" y2="16" stroke-width="1" stroke-linecap="round" stroke="#797584"/>
-  <line x1="8.4" y1="17.6" x2="15.6" y2="17.6" stroke-width="1" stroke-linecap="round" stroke="#797584"/>
-  <circle cx="6" cy="11.2" r="0.9" fill="#fcfaf4"/>
+  <rect x="2.4" y="2.4" width="19.2" height="19.2" rx="5.6" fill="#6fbbf2"/>
+  <rect x="4.8" y="3.2" width="14.4" height="5.6" rx="2.8" fill="#ffffff" fill-opacity="0.161"/>
+  <rect x="4" y="19.2" width="16" height="1.2" rx="0.6" fill="#2765a0" fill-opacity="0.102"/>
+  <rect x="8.4" y="5.6" width="7.2" height="3.6" rx="0.9" fill="#d6edff"/>
+  <rect x="5.6" y="8.8" width="12.8" height="6.2" rx="1.8" fill="#fffdf8"/>
+  <rect x="8.2" y="13.4" width="7.6" height="4.8" rx="0.9" fill="#d6edff"/>
+  <line x1="9.6" y1="15.2" x2="14.4" y2="15.2" stroke-width="0.95" stroke-linecap="round" stroke="#2765a0"/>
+  <line x1="9.6" y1="16.6" x2="14.4" y2="16.6" stroke-width="0.95" stroke-linecap="round" stroke="#2765a0"/>
+  <circle cx="7.6" cy="11" r="0.8" fill="#2765a0"/>
 </svg>

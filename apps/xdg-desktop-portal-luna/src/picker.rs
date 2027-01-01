@@ -21,8 +21,8 @@ use image::io::Reader as ImageReader;
 use async_channel::Sender;
 use libluna_core::style::weight;
 use libluna_core::{
-    ButtonState, Event, Insets, KeyEvent, Modifiers, Point, PointerButton, Rect, Size, Theme,
-    ThemeSettings, WindowEvent,
+    ButtonState, Event, IconTheme, Insets, KeyEvent, Modifiers, Point, PointerButton, Rect, Size,
+    Theme, ThemeSettings, WindowEvent,
 };
 use libluna_i18n::LunaI18n;
 use libluna_platform::{run as run_app, AppConfig, Frame, WakeHandle};
@@ -1521,7 +1521,13 @@ fn paint_header_icon(
     } else {
         colors.text
     };
-    icon::paint_icon(ctx, name, rect.deflate(Insets::splat(6.0)), color);
+    icon::paint_icon_themed(
+        ctx,
+        name,
+        rect.deflate(Insets::splat(6.0)),
+        color,
+        IconTheme::Monochrome,
+    );
 }
 
 fn paint_places(

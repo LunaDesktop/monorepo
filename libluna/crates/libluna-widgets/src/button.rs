@@ -154,19 +154,20 @@ impl Button {
                     colors.shade.scale_alpha(0.5)
                 };
                 ctx.scene.fill_rounded_rect(rect, radius, fill);
-                ctx.scene.stroke_rounded_rect(
-                    rect,
-                    radius,
-                    1.0,
-                    colors
-                        .border
-                        .scale_alpha(if self.enabled { 0.6 } else { 0.3 }),
-                );
+                let border = if !self.enabled {
+                    colors.border.scale_alpha(0.3)
+                } else if strong {
+                    colors.accent.scale_alpha(0.5)
+                } else {
+                    colors.border.scale_alpha(0.6)
+                };
+                ctx.scene
+                    .stroke_rounded_rect(rect, radius, if strong { 1.25 } else { 1.0 }, border);
             }
             ButtonVariant::Flat => {
                 if strong {
                     ctx.scene
-                        .fill_rounded_rect(rect, radius, shade(&colors, false));
+                        .fill_rounded_rect(rect, radius, shade(&colors, true));
                 }
             }
         }

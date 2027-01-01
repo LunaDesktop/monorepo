@@ -75,10 +75,19 @@ pub fn run_installer() -> Result<(), Box<dyn Error>> {
         app.poll_job();
         crate::ui::handle_events(&mut app, frame.events, frame.size, &frame.theme, frame.text);
         app.tick(frame.delta_time());
+        let dt = frame.delta_time();
+        let scroll_anim = app.scroll.tick(dt)
+            | app
+                .picker
+                .as_mut()
+                .map(|picker| picker.scroll.tick(dt))
+                .unwrap_or(false);
         crate::ui::paint(&app, frame.scene, frame.size, &frame.theme, frame.text);
         app.apply_pending(frame);
 
-        if app.needs_frames() {
+        if scroll_anim {
+            frame.request_frame();
+        } else if app.needs_frames() {
             frame.request_frame_after(Duration::from_millis(80));
         } else {
             frame.request_frame_after(Duration::from_secs(1));

@@ -1,8 +1,9 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">
-  <circle cx="12" cy="12" r="8.7" fill="#ad8bf0"/>
-  <circle cx="12" cy="12" r="6.7" fill="#e6daff"/>
-  <polyline points="4.677,9.621 4.979,8.837 5.365,8.092 5.83,7.393 6.369,6.749 6.974,6.167 7.639,5.654 8.355,5.217 9.116,4.861" fill="none" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" stroke="#ffffff" stroke-opacity="0.502"/>
-  <line x1="12" y1="12" x2="12" y2="7.6" stroke-width="1.7" stroke-linecap="round" stroke="#5c37ae"/>
-  <line x1="12" y1="12" x2="15.5" y2="13.6" stroke-width="1.7" stroke-linecap="round" stroke="#5c37ae"/>
+  <rect x="2.4" y="2.4" width="19.2" height="19.2" rx="5.6" fill="#ad8bf0"/>
+  <rect x="4.8" y="3.2" width="14.4" height="5.6" rx="2.8" fill="#ffffff" fill-opacity="0.161"/>
+  <rect x="4" y="19.2" width="16" height="1.2" rx="0.6" fill="#5c37ae" fill-opacity="0.102"/>
+  <circle cx="12" cy="12" r="6.4" fill="#fffdf8"/>
+  <line x1="12" y1="12" x2="12" y2="8.2" stroke-width="1.6" stroke-linecap="round" stroke="#5c37ae"/>
+  <line x1="12" y1="12" x2="15.1" y2="13.6" stroke-width="1.6" stroke-linecap="round" stroke="#5c37ae"/>
   <circle cx="12" cy="12" r="1" fill="#5c37ae"/>
 </svg>

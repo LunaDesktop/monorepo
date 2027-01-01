@@ -11,7 +11,7 @@ description = "Region i kalendarz Luny: format daty, nazwy miesięcy i dni tygod
 resolver = "2"
 
 [dependencies]
-libluna-core = { path = "../libluna/crates/libluna-core", version = "0.5.1" }
+libluna-core = { path = "../libluna/crates/libluna-core", version = "0.5.2" }
 luna-i18n = { path = "../luna-i18n", version = "0.5.1" }
 
 [profile.dev.package."*"]

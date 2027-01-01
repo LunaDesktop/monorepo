@@ -773,11 +773,12 @@ fn paint_tile(ctx: &mut PaintCtx, app: &App, index: usize, tile: Rect, g: &GridM
         } else {
             IconName::Play
         };
-        paint_icon(
+        paint_icon_themed(
             ctx,
             icon,
             Rect::from_xywh(center.x - 7.0, center.y - 7.0, 14.0, 14.0),
             Color::from_rgba8(0xff, 0xff, 0xff, 0xff),
+            IconTheme::Monochrome,
         );
     }
 
@@ -1189,11 +1190,12 @@ fn paint_viewer(ctx: &mut PaintCtx, app: &App, lay: &Layout) {
 
 fn paint_audio_placeholder(ctx: &mut PaintCtx, app: &App, area: Rect, item: &MediaItem) {
     let center = area.center();
-    paint_icon(
+    paint_icon_themed(
         ctx,
         IconName::Music,
         Rect::from_xywh(center.x - 36.0, center.y - 92.0, 72.0, 72.0),
         Color::rgba(1.0, 1.0, 1.0, 0.72),
+        IconTheme::Monochrome,
     );
     ctx.label_center(
         center.x,
@@ -1226,11 +1228,12 @@ fn draw_contain(ctx: &mut PaintCtx, area: Rect, image: &Arc<libluna_render::Imag
 
 fn paint_viewer_error(ctx: &mut PaintCtx, app: &App, area: Rect, error: &str, icon: IconName) {
     let center = area.center();
-    paint_icon(
+    paint_icon_themed(
         ctx,
         icon,
         Rect::from_xywh(center.x - 26.0, center.y - 74.0, 52.0, 52.0),
         Color::rgba(1.0, 1.0, 1.0, 0.5),
+        IconTheme::Monochrome,
     );
     let title = app.tr("Cannot show this file");
     ctx.label_center(
@@ -1308,7 +1311,18 @@ fn paint_viewer_overlay(
         } else {
             1.0
         };
-        format!("{w} × {h} · {:.0}%", base * app.viewer.zoom * 100.0)
+        let mut info = format!("{w} × {h} · {:.0}%", base * app.viewer.zoom * 100.0);
+        if let Some(animation) = &app.viewer.animation {
+            if animation.frames.len() > 1 {
+                info.push_str(&format!(
+                    " · {} {}/{}",
+                    app.tr("frame"),
+                    app.viewer.anim_frame + 1,
+                    animation.frames.len()
+                ));
+            }
+        }
+        info
     } else {
         String::new()
     };
@@ -1435,11 +1449,12 @@ fn paint_viewer_controls(ctx: &mut PaintCtx, app: &App, canvas: Rect) {
             19.0,
             Color::rgba(0.0, 0.0, 0.0, if hovered { 0.55 } else { 0.32 }),
         );
-        paint_icon(
+        paint_icon_themed(
             ctx,
             icon,
             Rect::from_xywh(rect.center().x - 9.0, rect.center().y - 9.0, 18.0, 18.0),
             Color::from_rgba8(0xff, 0xff, 0xff, 0xff),
+            IconTheme::Monochrome,
         );
     }
 
@@ -1472,11 +1487,12 @@ fn paint_viewer_controls(ctx: &mut PaintCtx, app: &App, canvas: Rect) {
                 Color::rgba(1.0, 1.0, 1.0, 0.35)
             };
             if let Some(icon) = icon {
-                paint_icon(
+                paint_icon_themed(
                     ctx,
                     icon,
                     Rect::from_xywh(rect.center().x - 8.0, rect.center().y - 8.0, 16.0, 16.0),
                     color,
+                    IconTheme::Monochrome,
                 );
             } else if let Some(label) = label {
                 ctx.label_center(
@@ -1510,7 +1526,7 @@ fn paint_viewer_controls(ctx: &mut PaintCtx, app: &App, canvas: Rect) {
             } else {
                 Color::from_rgba8(0xff, 0xff, 0xff, 0xff)
             };
-            paint_icon(ctx, IconName::Volume, icon, color);
+            paint_icon_themed(ctx, IconName::Volume, icon, color, IconTheme::Monochrome);
             if app.prefs.muted {
                 ctx.scene.stroke_line(
                     Point::new(icon.x() + 2.0, icon.bottom() - 2.0),
@@ -1532,11 +1548,12 @@ fn paint_viewer_controls(ctx: &mut PaintCtx, app: &App, canvas: Rect) {
                     Color::rgba(1.0, 1.0, 1.0, 0.12)
                 },
             );
-            paint_icon(
+            paint_icon_themed(
                 ctx,
                 IconName::Globe,
                 Rect::from_xywh(button.center().x - 9.0, button.center().y - 9.0, 18.0, 18.0),
                 Color::from_rgba8(0xff, 0xff, 0xff, 0xff),
+                IconTheme::Monochrome,
             );
         }
     }
@@ -1608,8 +1625,15 @@ pub fn handle_events(
                     }
                 }
                 Event::PointerMotion { position, .. } => {
+                    app.pointer = Some(*position);
                     if let Some(state) = &mut app.menu {
                         state.menu.hover_at(state.panel, Some(*position), theme);
+                    }
+                }
+                Event::PointerLeave => {
+                    app.pointer = None;
+                    if let Some(state) = &mut app.menu {
+                        state.menu.hover_at(state.panel, None, theme);
                     }
                 }
                 Event::Key(ke) if ke.state == ButtonState::Pressed && ke.keysym == KEY_ESCAPE => {
@@ -1690,7 +1714,7 @@ pub fn handle_events(
                     let g = grid_metrics(app.items.len(), lay.grid);
                     let bar = edge_scrollbar_viewport(g.area, lay.grid, theme);
                     if g.area.contains(se.position) || bar.contains(se.position) {
-                        app.scroll.handle_wheel(event);
+                        app.scroll.handle_wheel_smooth(event, theme.reduce_motion);
                     }
                 } else if app.viewer.image.is_some() && lay.content.contains(se.position) {
                     let factor = (-se.notches_y() * 0.15).exp();
@@ -1698,6 +1722,15 @@ pub fn handle_events(
                     if app.viewer.zoom <= 1.0 {
                         app.viewer.zoom = 1.0;
                         app.viewer.pan = Point::ZERO;
+                    }
+                }
+            }
+            Event::ScrollStop { position, .. } => {
+                if app.mode == Mode::Gallery {
+                    let g = grid_metrics(app.items.len(), lay.grid);
+                    let bar = edge_scrollbar_viewport(g.area, lay.grid, theme);
+                    if g.area.contains(*position) || bar.contains(*position) {
+                        app.scroll.handle_wheel_smooth(event, theme.reduce_motion);
                     }
                 }
             }

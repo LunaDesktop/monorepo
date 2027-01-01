@@ -14,7 +14,7 @@ use libluna_core::{
 use libluna_render::{Scene, TextLayout};
 use libluna_widgets::{
     edge_scrollbar_viewport, glass, hover_fill, is_activate_key, paint_focus_ring,
-    paint_glass_card, paint_icon, paint_icon_themed, paint_panel_edge, scrollbar_hover_at, Button,
+    paint_glass_card, paint_icon_themed, paint_panel_edge, scrollbar_hover_at, Button,
     ButtonVariant, CheckButton, ControlsSide, HeaderBar, IconName, IconTile, PaintCtx, ScrollDrag,
     Toolbar, ToolbarState, WindowControl,
 };
@@ -666,11 +666,12 @@ fn paint_tiles(app: &App, ctx: &mut PaintCtx, lay: &Layout) {
             weight::NORMAL,
             colors.dim_text,
         );
-        paint_icon(
+        paint_icon_themed(
             ctx,
             IconName::ChevronRight,
             Rect::from_xywh(rect.right() - 26.0, rect.center().y - 8.0, 16.0, 16.0),
             colors.dim_text,
+            IconTheme::Monochrome,
         );
         if focused {
             paint_focus_ring(ctx, rect, radius);
@@ -968,8 +969,8 @@ pub fn handle_events(
                 app.hover = None;
                 app.dont_show_again_hovered = false;
             }
-            Event::Scroll(_) => {
-                app.scroll.handle_wheel(event);
+            Event::Scroll(_) | Event::ScrollStop { .. } => {
+                app.scroll.handle_wheel_smooth(event, theme.reduce_motion);
             }
             Event::PointerButton(button)
                 if button.button == PointerButton::Left && button.state == ButtonState::Pressed =>
@@ -985,7 +986,7 @@ pub fn handle_events(
                 app.scroll.handle_pointer(event, theme);
             }
             Event::Key(key) if key.state == ButtonState::Pressed => {
-                handle_key(app, &lay, key);
+                handle_key(app, &lay, key, theme);
             }
             Event::Window(libluna_core::WindowEvent::CloseRequested) => {
                 app.pending.close = true;
@@ -1030,7 +1031,7 @@ fn hit_action(lay: &Layout, point: Point) -> Option<usize> {
         .position(|(_, rect)| rect.contains(point))
 }
 
-fn handle_key(app: &mut App, lay: &Layout, key: &KeyEvent) {
+fn handle_key(app: &mut App, lay: &Layout, key: &KeyEvent, theme: &Theme) {
     if key.modifiers.ctrl && key.keysym == 0x77 {
         app.pending.close = true;
         return;
@@ -1039,7 +1040,7 @@ fn handle_key(app: &mut App, lay: &Layout, key: &KeyEvent) {
         reveal_focus(app, lay);
         return;
     }
-    if app.scroll.handle_key(key.keysym) {
+    if app.scroll.handle_key_smooth(key.keysym, theme.reduce_motion) {
         return;
     }
     if app.focus.current().is_some() && is_activate_key(key) {
@@ -1059,10 +1060,12 @@ fn handle_key(app: &mut App, lay: &Layout, key: &KeyEvent) {
         }
         0x3f => app.launch(Action::Docs),
         0xff52 => {
-            app.scroll.on_scroll(-SCROLL_STEP, lay.viewport);
+            app.scroll
+                .on_scroll_smooth(-SCROLL_STEP, lay.viewport, theme.reduce_motion);
         }
         0xff54 => {
-            app.scroll.on_scroll(SCROLL_STEP, lay.viewport);
+            app.scroll
+                .on_scroll_smooth(SCROLL_STEP, lay.viewport, theme.reduce_motion);
         }
         _ => {}
     }

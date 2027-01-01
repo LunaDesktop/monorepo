@@ -117,6 +117,24 @@ impl Hoverable for crate::menu_button::MenuButton {
     }
 }
 
+impl Hoverable for crate::dropdown::DropDown {
+    fn set_hovered(&mut self, hovered: bool) {
+        crate::dropdown::DropDown::set_hovered(self, hovered);
+    }
+}
+
+impl Hoverable for crate::check_button::CheckButton {
+    fn set_hovered(&mut self, hovered: bool) {
+        crate::check_button::CheckButton::set_hovered(self, hovered);
+    }
+}
+
+impl Hoverable for crate::switch::Switch {
+    fn set_hovered(&mut self, hovered: bool) {
+        crate::switch::Switch::set_hovered(self, hovered);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

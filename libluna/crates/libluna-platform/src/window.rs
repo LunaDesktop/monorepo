@@ -491,6 +491,8 @@ pub struct WindowActions {
     pub primary_paste: bool,
     /// New window title (for `xdg_toplevel`); used when changing language.
     pub title: Option<String>,
+    /// Global Menu update (`Some(Some(wire))` = publish, `Some(None)` = clear).
+    pub global_menu: Option<Option<String>>,
 }
 
 /// Drawing and event-handling context passed to the application closure.
@@ -520,6 +522,7 @@ pub struct Frame<'a> {
     input_region: &'a RefCell<InputRegion>,
     layer_size: &'a RefCell<Option<(u32, u32)>>,
     system_dark: bool,
+    global_menu_active: bool,
     /// Handle for waking the loop from another thread (e.g. after a D-Bus notification).
     waker: WakeHandle,
 }
@@ -534,6 +537,26 @@ impl Frame<'_> {
     /// (`xdg_toplevel`); layer surfaces have no title in the taskbar.
     pub fn set_title(&mut self, title: impl Into<String>) {
         self.actions.title = Some(title.into());
+    }
+
+    /// Publishes this application's Global Menu to Selene / `luna-shell`.
+    ///
+    /// Safe to call every frame: the platform deduplicates identical wire payloads
+    /// and opens the `$XDG_RUNTIME_DIR/luna-menu` socket lazily. When the user clicks
+    /// an item in the top bar, an [`Event::MenuAction`] with the item's `id` arrives.
+    pub fn set_global_menu(&mut self, menu: &libluna_core::GlobalMenu) {
+        self.actions.global_menu = Some(Some(menu.encode_wire()));
+    }
+
+    /// Unpublishes this application's Global Menu from the desktop bar.
+    pub fn clear_global_menu(&mut self) {
+        self.actions.global_menu = Some(None);
+    }
+
+    /// Whether the desktop shell is currently showing the Global Menu bar
+    /// (loaded from `panel.conf` and refreshed live on config changes).
+    pub fn global_menu_active(&self) -> bool {
+        self.global_menu_active
     }
 
     /// Requests closing the window.
@@ -1080,6 +1103,11 @@ where
         font_stamp: libluna_core::fonts::FontSettings::config_path()
             .and_then(|p| std::fs::metadata(p).ok())
             .and_then(|m| m.modified().ok()),
+        panel_stamp: libluna_core::PanelSettings::config_path()
+            .and_then(|p| std::fs::metadata(p).ok())
+            .and_then(|m| m.modified().ok()),
+        global_menu_active: libluna_core::PanelSettings::load().shows_global_menu(),
+        global_menu_client: crate::global_menu::GlobalMenuClient::new(),
         transparent: config.transparent,
         compact_when_empty,
         buffers: [None, None],
@@ -1101,6 +1129,7 @@ where
         last_pointer_pos: None,
         last_title_click: None,
         axis_source: None,
+        scroll_velocity: ScrollVelocityTracker::new(),
         data_device_manager,
         data_device,
         clipboard_source: None,
@@ -1272,6 +1301,12 @@ struct App {
     icons_stamp: Option<std::time::SystemTime>,
     /// `font.conf` timestamp — font from Settings takes effect without restart.
     font_stamp: Option<std::time::SystemTime>,
+    /// `panel.conf` timestamp — toggling Global Menu / Split mode updates apps live.
+    panel_stamp: Option<std::time::SystemTime>,
+    /// Cached `PanelSettings::shows_global_menu()` value for `Frame::global_menu_active`.
+    global_menu_active: bool,
+    /// Lazy Unix-socket client publishing Global Menu trees to Selene.
+    global_menu_client: crate::global_menu::GlobalMenuClient,
     /// When configuration files were last polled (fallback when `inotify` is unavailable).
     last_appearance_check: Instant,
     /// Whether `$XDG_CONFIG_HOME/luna` is watched via `inotify` (zero idle wakeups).
@@ -1318,6 +1353,8 @@ struct App {
     /// with zero value, and subsequent `axis` events do not repeat the source. Without remembering it,
     /// it is impossible to distinguish a wheel from a touchpad when scaling the step.
     axis_source: Option<wl_pointer::AxisSource>,
+    /// Sliding velocity estimator for continuous touchpad scrolling (`wl_pointer.axis_stop`).
+    scroll_velocity: ScrollVelocityTracker,
     /// Clipboard manager (may be unavailable in an old compositor).
     data_device_manager: Option<DataDeviceManagerState>,
     /// Clipboard device for the active seat.
@@ -1564,6 +1601,17 @@ impl App {
         if window_stamp != self.window_stamp {
             self.window_stamp = window_stamp;
             self.needs_redraw = true;
+        }
+        let panel_stamp = libluna_core::PanelSettings::config_path()
+            .and_then(|p| std::fs::metadata(p).ok())
+            .and_then(|m| m.modified().ok());
+        if panel_stamp != self.panel_stamp {
+            self.panel_stamp = panel_stamp;
+            let active = libluna_core::PanelSettings::load().shows_global_menu();
+            if active != self.global_menu_active {
+                self.global_menu_active = active;
+                self.needs_redraw = true;
+            }
         }
         let effective = libluna_core::appearance::system_dark();
         if effective != self.system_dark {
@@ -1828,6 +1876,21 @@ impl App {
             );
         }
         if let Target::Window(window) = &self.target {
+            if let Some(menu_update) = self.actions.global_menu.take() {
+                match menu_update {
+                    Some(wire) => self.global_menu_client.publish(
+                        &wire,
+                        &self.loop_handle,
+                        |app, action_id| {
+                            app.queue(Event::MenuAction(action_id));
+                        },
+                        |app| {
+                            app.global_menu_client.mark_disconnected();
+                        },
+                    ),
+                    None => self.global_menu_client.clear(&self.loop_handle),
+                }
+            }
             if let Some(title) = self.actions.title.take() {
                 self.window_title = title.clone();
                 window.set_title(&title);
@@ -2057,6 +2120,7 @@ impl App {
                 motion_redraw,
                 input_region,
                 layer_size,
+                global_menu_active,
                 wake,
                 ..
             } = self;
@@ -2076,6 +2140,7 @@ impl App {
                 input_region: &*input_region,
                 layer_size: &*layer_size,
                 system_dark,
+                global_menu_active: *global_menu_active,
                 waker: wake.clone(),
             };
             render(&mut frame);
@@ -2781,6 +2846,81 @@ fn read_selection_pipe(pipe: &ReadPipe) -> Option<Vec<u8>> {
 ///   `notches × `[`SCROLL_NOTCH_PX`](libluna_core::SCROLL_NOTCH_PX),
 /// - touchpad (`Finger`/`Continuous`) → `axis` unchanged (already pixels).
 ///
+/// Sliding-window velocity tracker for continuous touchpad scroll gestures.
+///
+/// Collects recent `(timestamp, dx, dy)` samples and computes the release
+/// velocity (in logical pixels per second) when `wl_pointer.axis_stop` fires.
+#[derive(Debug, Default)]
+struct ScrollVelocityTracker {
+    samples: Vec<(Instant, f64, f64)>,
+}
+
+impl ScrollVelocityTracker {
+    const WINDOW: Duration = Duration::from_millis(120);
+    const MAX_IDLE: Duration = Duration::from_millis(80);
+    const MIN_DT: f64 = 0.008;
+    const MIN_SPEED: f64 = 60.0;
+    const MAX_SPEED: f64 = 4800.0;
+
+    fn new() -> Self {
+        Self {
+            samples: Vec::with_capacity(12),
+        }
+    }
+
+    fn clear(&mut self) {
+        self.samples.clear();
+    }
+
+    fn push(&mut self, now: Instant, dx: f64, dy: f64) {
+        // Reversing direction starts a fresh fling estimate.
+        if let Some(&(_, _, last_dy)) = self.samples.last() {
+            if (dy > 0.0 && last_dy < 0.0) || (dy < 0.0 && last_dy > 0.0) {
+                self.samples.clear();
+            }
+        }
+        self.samples.push((now, dx, dy));
+        self.prune(now);
+    }
+
+    fn prune(&mut self, now: Instant) {
+        self.samples
+            .retain(|(t, _, _)| now.saturating_duration_since(*t) <= Self::WINDOW);
+        if self.samples.len() > 16 {
+            let drop_n = self.samples.len() - 16;
+            self.samples.drain(..drop_n);
+        }
+    }
+
+    fn velocity(&mut self, now: Instant) -> (f64, f64) {
+        self.prune(now);
+        let Some(&(last_t, _, _)) = self.samples.last() else {
+            return (0.0, 0.0);
+        };
+        if now.saturating_duration_since(last_t) > Self::MAX_IDLE {
+            return (0.0, 0.0);
+        }
+        let first_t = self.samples[0].0;
+        let span = now
+            .saturating_duration_since(first_t)
+            .as_secs_f64()
+            .max(Self::MIN_DT);
+        let (sum_x, sum_y) = self
+            .samples
+            .iter()
+            .fold((0.0, 0.0), |(ax, ay), &(_, dx, dy)| (ax + dx, ay + dy));
+        let clean = |v: f64| {
+            let speed = (v / span).clamp(-Self::MAX_SPEED, Self::MAX_SPEED);
+            if speed.abs() < Self::MIN_SPEED {
+                0.0
+            } else {
+                speed
+            }
+        };
+        (clean(sum_x), clean(sum_y))
+    }
+}
+
 /// Compositors send `axis` in standard pixels (15 per notch).
 /// A wheel without `discrete` (protocol v8+: `axis_value120`, which sctk 0.19 does not
 /// map) is therefore scaled from 15 px to [`SCROLL_NOTCH_PX`] — thanks to this,
@@ -3262,6 +3402,7 @@ impl PointerHandler for App {
                     self.force_present = true;
                 }
                 PointerEventKind::Leave { .. } => {
+                    self.scroll_velocity.clear();
                     self.queue(Event::PointerLeave);
                     // Hover must be cleared on screen (e.g. close a task preview).
                     //
@@ -3276,6 +3417,7 @@ impl PointerHandler for App {
                     });
                 }
                 PointerEventKind::Press { button, serial, .. } => {
+                    self.scroll_velocity.clear();
                     // Serial jest wymagany przez `xdg_toplevel.move`/`resize`.
                     self.last_serial = serial;
                     self.last_pointer_serial = serial;
@@ -3329,18 +3471,42 @@ impl PointerHandler for App {
                         self.axis_source = Some(src);
                     }
                     let effective = source.or(self.axis_source);
-                    let (dx, dy) = axis_scroll_pixels(horizontal, vertical, effective);
-                    // `axis_stop` i puste ramki nie są przewijaniem — nie budzimy
-                    // aplikacji zdarzeniem o zerowym przesunięciu.
-                    if dx == 0.0 && dy == 0.0 {
-                        continue;
+                    let continuous = matches!(
+                        effective,
+                        Some(wl_pointer::AxisSource::Finger | wl_pointer::AxisSource::Continuous)
+                    );
+                    if !continuous && effective.is_some() {
+                        self.scroll_velocity.clear();
                     }
-                    self.queue(Event::Scroll(ScrollEvent {
-                        position,
-                        dx,
-                        dy,
-                        modifiers: self.modifiers,
-                    }));
+                    let (dx, dy) = axis_scroll_pixels(horizontal, vertical, effective);
+                    let now = Instant::now();
+                    if dx != 0.0 || dy != 0.0 {
+                        if continuous {
+                            self.scroll_velocity.push(now, dx, dy);
+                        }
+                        self.queue(Event::Scroll(ScrollEvent {
+                            position,
+                            dx,
+                            dy,
+                            modifiers: self.modifiers,
+                        }));
+                    }
+                    if horizontal.stop || vertical.stop {
+                        if continuous {
+                            let (mut vx, mut vy) = self.scroll_velocity.velocity(now);
+                            if !horizontal.stop {
+                                vx = 0.0;
+                            }
+                            if !vertical.stop {
+                                vy = 0.0;
+                            }
+                            if vx != 0.0 || vy != 0.0 {
+                                self.queue(Event::ScrollStop { position, vx, vy });
+                            }
+                        }
+                        self.scroll_velocity.clear();
+                        self.axis_source = None;
+                    }
                 }
             }
         }
@@ -3872,6 +4038,26 @@ mod tests {
             Some(wl_pointer::AxisSource::Wheel),
         );
         assert_eq!(dy, libluna_core::SCROLL_NOTCH_PX);
+    }
+
+    #[test]
+    fn scroll_velocity_tracker_computes_fling_and_resets_on_idle_or_reversal() {
+        let t0 = Instant::now();
+        let mut tracker = ScrollVelocityTracker::new();
+        tracker.push(t0, 0.0, 20.0);
+        tracker.push(t0 + Duration::from_millis(20), 0.0, 20.0);
+        tracker.push(t0 + Duration::from_millis(40), 0.0, 20.0);
+        let (vx, vy) = tracker.velocity(t0 + Duration::from_millis(50));
+        assert_eq!(vx, 0.0);
+        assert!((vy - 1200.0).abs() < 1.0, "expected ~1200 px/s, got {vy}");
+        // Idle past MAX_IDLE yields zero velocity (no phantom fling).
+        let (_, idle_vy) = tracker.velocity(t0 + Duration::from_millis(200));
+        assert_eq!(idle_vy, 0.0);
+        // Reversing direction clears old positive samples.
+        tracker.push(t0 + Duration::from_millis(210), 0.0, 25.0);
+        tracker.push(t0 + Duration::from_millis(230), 0.0, -30.0);
+        let (_, rev_vy) = tracker.velocity(t0 + Duration::from_millis(240));
+        assert!(rev_vy < 0.0, "expected negative velocity after reversal, got {rev_vy}");
     }
 
     #[test]

@@ -28,8 +28,8 @@ pub mod theme;
 pub use primitives::{civil, color, event, geometry, motion, scale};
 pub use system::{
     accounts, clock_state, compositor, config, cursor, desktop, display, egg, equalizer, fonts,
-    greeter, holidays, icons, idle, input, lock, printers, region, runtime, shortcuts, sound,
-    workspaces,
+    global_menu, greeter, holidays, icons, idle, input, lock, printers, region, runtime, shortcuts,
+    sound, workspaces,
 };
 pub use theme::{accessibility, appearance, panel_settings, style, theme_file, window_settings};
 
@@ -45,6 +45,7 @@ pub use event::{
     ScrollEvent, WindowEvent, SCROLL_NOTCH_PX, SCROLL_WHEEL_AXIS_PX,
 };
 pub use geometry::{Insets, Point, Rect, Size};
+pub use global_menu::{GlobalMenu, GlobalMenuItem, GlobalMenuTop, GLOBAL_MENU_SOCKET_NAME};
 pub use greeter::GreeterSettings;
 pub use icons::{IconSet, IconSettings, IconTheme, DEFAULT_ICON_SET};
 pub use input::{

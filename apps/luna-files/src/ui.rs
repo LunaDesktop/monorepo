@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 
 use libluna_core::style::weight;
 use libluna_core::{
-    ButtonState, Color, Event, Insets, KeyEvent, Modifiers, Point, PointerButton, Rect, Size,
-    Theme, ThemePreference,
+    ButtonState, Color, Event, IconTheme, Insets, KeyEvent, Modifiers, Point, PointerButton, Rect,
+    Size, Theme, ThemePreference,
 };
 use libluna_i18n::LunaI18n;
 use libluna_render::{Scene, TextLayout};
@@ -354,19 +354,19 @@ pub fn paint(app: &App, scene: &mut Scene, size: Size, theme: &Theme, text: &dyn
     }
     app.toast.paint(&mut ctx, size);
     if let Some(conflict) = &app.conflict {
-        conflict.dialog.paint(&mut ctx, size);
+        conflict.dialog.paint_with_pointer(&mut ctx, size, app.pointer);
     }
     if let Some(confirm) = &app.confirm_empty {
-        confirm.paint(&mut ctx, size);
+        confirm.paint_with_pointer(&mut ctx, size, app.pointer);
     }
     if let Some(prompt) = &app.confirm_format {
-        prompt.dialog.paint(&mut ctx, size);
+        prompt.dialog.paint_with_pointer(&mut ctx, size, app.pointer);
     }
     if app.settings_open {
         paint_settings(&mut ctx, app, size);
     }
     if let Some(about) = &app.about {
-        about.paint(&mut ctx, size);
+        about.paint_with_pointer(&mut ctx, size, app.pointer);
     }
     if let Some(open_with) = &app.open_with {
         let i18n = app.i18n().borrow();
@@ -569,7 +569,7 @@ fn paint_panes(ctx: &mut PaintCtx, app: &App, lay: &Layout) {
             }
             if let Some(path) = pr.path {
                 let icon_rect = Rect::from_xywh(path.x() + 14.0, path.center().y - 8.0, 16.0, 16.0);
-                icon::paint_icon(
+                icon::paint_icon_themed(
                     ctx,
                     IconName::Folder,
                     icon_rect,
@@ -578,6 +578,7 @@ fn paint_panes(ctx: &mut PaintCtx, app: &App, lay: &Layout) {
                     } else {
                         theme.colors.dim_text
                     },
+                    IconTheme::Monochrome,
                 );
                 let title = path_text(&pane.dir.path);
                 let max_w = (path.width() - 14.0 - 28.0 - 12.0).max(20.0);
@@ -705,11 +706,12 @@ fn paint_empty_state(ctx: &mut PaintCtx, app: &App, pane: &Pane, area: Rect, the
         .fill_rounded_rect(tile, 26.0, theme.colors.accent.scale_alpha(0.14));
     ctx.scene
         .stroke_rounded_rect(tile, 26.0, 1.0, theme.colors.accent.scale_alpha(0.25));
-    icon::paint_icon(
+    icon::paint_icon_themed(
         ctx,
         icon_name,
         tile.deflate(Insets::splat(14.0)),
         theme.colors.accent,
+        IconTheme::Monochrome,
     );
     ctx.label_center(
         cx,
@@ -1139,11 +1141,12 @@ fn paint_status(ctx: &mut PaintCtx, app: &App, lay: &Layout) {
             weight::NORMAL,
             colors.accent,
         );
-        icon::paint_icon(
+        icon::paint_icon_themed(
             ctx,
             IconName::Close,
             cancel.deflate(Insets::splat(4.0)),
             colors.text,
+            IconTheme::Monochrome,
         );
     }
 }
@@ -1948,6 +1951,16 @@ pub fn handle_events(
     let lay = layout(app, size, theme, text);
     let ch = chrome(app, &lay, theme);
 
+    // Zawsze aktualizuj pozycję kursora przed obsługą modali (Ustawienia,
+    // „Otwórz za pomocą…”, dialogi), żeby wszystkie pola wyboru podświetlały się na żywo.
+    for event in events {
+        match event {
+            Event::PointerMotion { position, .. } => app.pointer = Some(*position),
+            Event::PointerLeave => app.pointer = None,
+            _ => {}
+        }
+    }
+
     // Modal „Otwórz za pomocą…” jest najwyżej — pochłania całe wejście.
     if app.open_with.is_some() {
         on_open_with_events(app, events, size, theme, text);
@@ -2305,23 +2318,47 @@ pub fn handle_events(
                     pane.scroll.set_hovered(false);
                 }
             }
-            Event::Scroll(se) => {
-                app.tooltip = None;
+            Event::Scroll(_) | Event::ScrollStop { .. } => {
+                let pos = match event {
+                    Event::Scroll(se) => se.position,
+                    Event::ScrollStop { position, .. } => *position,
+                    _ => Point::ZERO,
+                };
+                if matches!(event, Event::Scroll(_)) {
+                    app.tooltip = None;
+                }
                 let count = if app.split { 2 } else { 1 };
                 for i in 0..count {
                     let pr = pane_rects(app, &lay, i, theme);
                     let rows = file_rows(&app.panes[i], pr.items);
                     let bar = pane_scrollbar_viewport(rows, &pr, lay.panes[i], theme);
-                    if !rows.contains(se.position) && !bar.contains(se.position) {
+                    if !rows.contains(pos) && !bar.contains(pos) {
                         continue;
                     }
                     app.active = i;
                     let step = theme.metrics.itemview.row_h;
                     let pane = &mut app.panes[i];
-                    let max = pane.view.max_scroll(rows, theme);
-                    let next = (pane.view.scroll() + se.notches_y() * step).clamp(0.0, max);
-                    pane.view.set_scroll(next);
-                    pane.scroll.set_offset(next, rows);
+                    let content_h = pane.view.content_height(rows, theme);
+                    pane.scroll.set_content_height(content_h);
+                    if !pane.scroll.is_animating()
+                        && (pane.scroll.offset() - pane.view.scroll()).abs() > 0.5
+                    {
+                        pane.scroll.set_offset(pane.view.scroll(), rows);
+                    }
+                    match event {
+                        Event::Scroll(se) => {
+                            pane.scroll.on_scroll_smooth(
+                                se.notches_y() * step,
+                                rows,
+                                theme.reduce_motion,
+                            );
+                        }
+                        Event::ScrollStop { vy, .. } => {
+                            pane.scroll.fling(*vy, rows, theme.reduce_motion);
+                        }
+                        _ => {}
+                    }
+                    pane.view.set_scroll(pane.scroll.offset());
                     break;
                 }
             }
@@ -2336,6 +2373,35 @@ pub fn handle_events(
             _ => {}
         }
     }
+}
+
+/// Advances smooth scrolling & touchpad inertia across all panes.
+/// Returns `true` while another animation frame is needed.
+pub fn tick_scroll(
+    app: &mut App,
+    dt: f64,
+    size: Size,
+    theme: &Theme,
+    text: &dyn TextLayout,
+) -> bool {
+    let lay = layout(app, size, theme, text);
+    let count = if app.split { 2 } else { 1 };
+    let mut animating = false;
+    for i in 0..count {
+        if !app.panes[i].scroll.is_animating() {
+            continue;
+        }
+        let pr = pane_rects(app, &lay, i, theme);
+        let rows = file_rows(&app.panes[i], pr.items);
+        let pane = &mut app.panes[i];
+        pane.scroll
+            .configure(rows, pane.view.content_height(rows, theme));
+        if pane.scroll.tick(dt) {
+            animating = true;
+        }
+        pane.view.set_scroll(pane.scroll.offset());
+    }
+    animating
 }
 
 fn on_left_press(
@@ -3946,12 +4012,16 @@ mod tests {
             &text,
         );
 
-        // Jeden ząbek = jeden wiersz. Wcześniej `dy * row_h` dawało ~20 wierszy
-        // na obrót kółka, przez co lista „przeskakiwała” i pomijała pliki.
+        // Jeden ząbek = jeden wiersz (z płynnym poślizgiem po `tick_scroll`).
+        for _ in 0..60 {
+            if !tick_scroll(&mut app, 0.016, size, &theme, &text) {
+                break;
+            }
+        }
         let moved = app.panes[0].view.scroll() - before;
         let row = theme.metrics.itemview.row_h;
         assert!(
-            (moved - row).abs() < 1e-6,
+            (moved - row).abs() < 0.5,
             "przewinięto {moved} px zamiast {row} px"
         );
 

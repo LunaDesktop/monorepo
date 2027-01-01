@@ -132,21 +132,24 @@ impl ScrollArea {
             .on_scroll(scroll.notches_y() * SCROLL_STEP, self.viewport)
     }
 
-    /// Smooth wheel scroll over the area; returns `true` when the scroll target moved.
+    /// Smooth wheel scroll + touchpad kinetic inertia over the area.
     ///
+    /// Handles both [`Event::Scroll`] and [`Event::ScrollStop`].
     /// Call [`Self::tick`] each frame while it returns `true` to advance the glide.
     pub fn handle_wheel_smooth(&mut self, event: &Event, reduced_motion: bool) -> bool {
-        let Event::Scroll(scroll) = event else {
-            return false;
-        };
-        if !self.viewport.contains(scroll.position) {
-            return false;
+        match event {
+            Event::Scroll(scroll) if self.viewport.contains(scroll.position) => {
+                self.view.on_scroll_smooth(
+                    scroll.notches_y() * SCROLL_STEP,
+                    self.viewport,
+                    reduced_motion,
+                )
+            }
+            Event::ScrollStop { position, vy, .. } if self.viewport.contains(*position) => {
+                self.view.fling(*vy, self.viewport, reduced_motion)
+            }
+            _ => false,
         }
-        self.view.on_scroll_smooth(
-            scroll.notches_y() * SCROLL_STEP,
-            self.viewport,
-            reduced_motion,
-        )
     }
 
     /// Advances smooth scrolling and inertia by `dt` seconds.

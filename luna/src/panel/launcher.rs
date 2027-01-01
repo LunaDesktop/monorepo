@@ -12,13 +12,12 @@ use libluna_core::{IconTheme, PanelPosition, Point, Rect, Theme};
 use libluna_i18n::LunaI18n;
 use libluna_render::TextLayout;
 use libluna_widgets::{
-    frosted_bg, glass, paint_icon, paint_named_icon, paint_panel_edge, Hover, IconName, PaintCtx,
-    Surface,
+    frosted_bg, glass, paint_icon_themed, paint_panel_edge, Hover, IconName, PaintCtx, Surface,
 };
 
 use super::{
-    default_i18n, ellipsize, ellipsize_left, icon_colors, paint_soft_glow, panel_icon, App,
-    CARD_H, CARD_W, GRID_CELL_H, LIST_ROW_H,
+    default_i18n, ellipsize, ellipsize_left, icon_colors, paint_app_icon, paint_soft_glow,
+    panel_icon, App, CARD_H, CARD_W, GRID_CELL_H, LIST_ROW_H,
 };
 
 /// Domyślna szerokość karty launchera.
@@ -238,7 +237,7 @@ struct ChipsCacheKey {
 }
 
 #[derive(Debug, Clone)]
-struct ChipsCache {
+pub(super) struct ChipsCache {
     key: ChipsCacheKey,
     chips: Rc<Vec<LauncherCategory>>,
 }
@@ -254,7 +253,7 @@ struct EntriesCacheKey {
 }
 
 #[derive(Debug, Clone)]
-struct EntriesCache {
+pub(super) struct EntriesCache {
     key: EntriesCacheKey,
     at: Instant,
     entries: Rc<Vec<LauncherEntry>>,
@@ -302,9 +301,9 @@ pub struct Launcher {
     /// Klucze ostatnio uruchomionych aplikacji (najnowsza pierwsza).
     pub recent: Vec<String>,
     /// Cache chipów kategorii (eliminuje skanowanie `apps` kilka razy na klatkę).
-    chips_cache: RefCell<Option<ChipsCache>>,
+    pub(super) chips_cache: RefCell<Option<ChipsCache>>,
     /// Cache listy wyników (eliminuje powtórne filtrowanie i odczyt XBEL w jednej klatce).
-    entries_cache: RefCell<Option<EntriesCache>>,
+    pub(super) entries_cache: RefCell<Option<EntriesCache>>,
 }
 
 impl Default for Launcher {
@@ -1248,6 +1247,9 @@ pub fn paint_launcher(
     ctx: &mut PaintCtx,
     area: Rect,
 ) {
+    if area.width() < 40.0 || area.height() < 60.0 {
+        return;
+    }
     let t = *ctx.theme;
     let searching = !launcher.search.trim().is_empty();
     let chips = if searching {
@@ -1687,18 +1689,58 @@ fn paint_launcher_entry(
     };
 
     let icon_box = Rect::from_xywh(rect.x() + 8.0, rect.center().y - 18.0, 36.0, 36.0);
-    ctx.scene.fill_rounded_rect(icon_box, 9.0, icon_bg);
-    ctx.scene.stroke_rounded_rect(
-        icon_box,
-        9.0,
-        1.0,
-        t.colors
-            .border
-            .scale_alpha(if selected { 0.55 } else { 0.30 }),
-    );
-    let icon_rect = Rect::from_xywh(icon_box.x() + 7.0, icon_box.y() + 7.0, 22.0, 22.0);
-    if !paint_named_icon(ctx, theme_icon, icon_rect) {
-        paint_icon(ctx, icon_name, icon_rect, icon_fg);
+    match entry {
+        LauncherEntry::App { .. } => {
+            if icon_theme.is_monochrome() {
+                ctx.scene.fill_rounded_rect(icon_box, 9.0, icon_bg);
+                ctx.scene.stroke_rounded_rect(
+                    icon_box,
+                    9.0,
+                    1.0,
+                    t.colors
+                        .border
+                        .scale_alpha(if selected { 0.55 } else { 0.30 }),
+                );
+                let icon_rect =
+                    Rect::from_xywh(icon_box.x() + 8.0, icon_box.y() + 8.0, 20.0, 20.0);
+                paint_app_icon(ctx, theme_icon, icon_name, icon_rect, icon_fg, icon_theme);
+            } else {
+                // Kolorowe ikony aplikacji mają już własny kafelek (squircle / PNG) —
+                // nie zamykamy ich w drugim akcentowym kwadracie.
+                let icon_rect =
+                    Rect::from_xywh(icon_box.x() + 3.0, icon_box.y() + 3.0, 30.0, 30.0);
+                paint_app_icon(ctx, theme_icon, icon_name, icon_rect, icon_fg, icon_theme);
+            }
+        }
+        LauncherEntry::File { .. } => {
+            ctx.scene.fill_rounded_rect(icon_box, 9.0, icon_bg);
+            ctx.scene.stroke_rounded_rect(
+                icon_box,
+                9.0,
+                1.0,
+                t.colors
+                    .border
+                    .scale_alpha(if selected { 0.55 } else { 0.30 }),
+            );
+            let icon_rect = Rect::from_xywh(icon_box.x() + 7.0, icon_box.y() + 7.0, 22.0, 22.0);
+            paint_icon_themed(ctx, icon_name, icon_rect, icon_fg, icon_theme);
+        }
+        LauncherEntry::Calculator { .. }
+        | LauncherEntry::OpenUrl { .. }
+        | LauncherEntry::SearchWeb { .. } => {
+            ctx.scene.fill_rounded_rect(icon_box, 9.0, icon_bg);
+            ctx.scene.stroke_rounded_rect(
+                icon_box,
+                9.0,
+                1.0,
+                t.colors
+                    .border
+                    .scale_alpha(if selected { 0.55 } else { 0.30 }),
+            );
+            let icon_rect = Rect::from_xywh(icon_box.x() + 8.0, icon_box.y() + 8.0, 20.0, 20.0);
+            panel_icon(ctx, icon_name, icon_rect, icon_fg);
+        }
+        LauncherEntry::Section(_) => return,
     }
 
     // Right side: Enter hint, badge or calculator result.

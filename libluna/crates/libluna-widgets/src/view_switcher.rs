@@ -4,7 +4,7 @@
 //! as well as [`ViewSwitcher::click_at`] / [`ViewSwitcher::index_at`].
 
 use libluna_core::style::weight;
-use libluna_core::{Insets, Point, Rect};
+use libluna_core::{Color, Insets, Point, Rect};
 
 use crate::ctx::PaintCtx;
 
@@ -128,16 +128,22 @@ impl ViewSwitcher {
 
         for (i, seg) in self.segments(rect).iter().enumerate() {
             let selected = i == self.selected;
+            let hovered = self.enabled && self.hovered == Some(i);
             if selected {
-                let fill = if self.enabled {
-                    colors.accent
-                } else {
+                let fill = if !self.enabled {
                     colors.shade.scale_alpha(1.5)
+                } else if hovered {
+                    colors.accent.lerp(Color::BLACK, 0.08)
+                } else {
+                    colors.accent
                 };
                 ctx.scene.fill_rounded_rect(*seg, radius.small, fill);
-            } else if self.enabled && self.hovered == Some(i) {
-                ctx.scene
-                    .fill_rounded_rect(*seg, radius.small, colors.shade);
+            } else if hovered {
+                ctx.scene.fill_rounded_rect(
+                    *seg,
+                    radius.small,
+                    crate::hover::hover_fill(theme),
+                );
             }
             let fg = if !self.enabled {
                 colors.dim_text.scale_alpha(0.75)

@@ -1,8 +1,9 @@
 //! Dekodowanie obrazów i klatek wideo.
 //!
-//! Natywnie obsługujemy PNG (`tiny-skia`), JPEG (`jpeg-decoder`) i SVG (`resvg`).
-//! Pozostałe formaty oraz filmy dekoduje `ffmpeg` — tak samo jak menedżer plików
-//! korzysta z `bsdtar`/`7z`, zamiast wciągać ciężkie biblioteki.
+//! Natywnie obsługujemy PNG (`tiny-skia`), JPEG (`jpeg-decoder`), SVG (`resvg`)
+//! oraz GIF-y (własny dekoder w [`crate::gif`], także animowane). Pozostałe
+//! formaty oraz filmy dekoduje `ffmpeg` — tak samo jak menedżer plików korzysta
+//! z `bsdtar`/`7z`, zamiast wciągać ciężkie biblioteki.
 
 use std::io::Read;
 use std::path::Path;
@@ -189,10 +190,35 @@ pub fn load(path: &Path, max_side: u32) -> Option<Arc<ImageData>> {
                 .or_else(|| ffmpeg_image(path, max_side)),
             "svg" => read_limited(path, MAX_MEDIA_INPUT_BYTES)
                 .and_then(|bytes| decode_svg(&bytes, max_side)),
+            "gif" => read_limited(path, MAX_MEDIA_INPUT_BYTES)
+                .and_then(|bytes| crate::gif::decode_still(&bytes, max_side))
+                .or_else(|| ffmpeg_image(path, max_side)),
             _ => ffmpeg_image(path, max_side),
         }
     }?;
     Some(Arc::new(fit(image, max_side)))
+}
+
+/// Natywnie wczytuje animację GIF (klatki + opóźnienia) do podglądu.
+///
+/// `None` dla innych plików albo uszkodzonych GIF-ów — wtedy zostaje
+/// dotychczasowa ścieżka (statyczny obraz / `ffmpeg`).
+pub fn load_animation(path: &Path, max_side: u32) -> Option<crate::gif::Animation> {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if ext != "gif" {
+        return None;
+    }
+    let bytes = read_limited(path, MAX_MEDIA_INPUT_BYTES)?;
+    crate::gif::decode(
+        &bytes,
+        max_side.max(32),
+        crate::gif::MEMORY_BUDGET,
+        crate::gif::MAX_FRAMES,
+    )
 }
 
 /// Czy jest czym renderować PDF-y (`pdfinfo` + `pdftocairo`/`pdftoppm`).
@@ -839,5 +865,18 @@ mod tests {
         let image = decode_svg(svg, 64).expect("SVG powinien się wyrenderować");
         assert_eq!((image.width, image.height), (64, 32));
         assert_eq!(image.rgba.len(), 64 * 32 * 4);
+    }
+
+    #[test]
+    fn loads_gif_natively_without_ffmpeg() {
+        let path = std::env::temp_dir().join(format!("luna-media-gif-{}.gif", std::process::id()));
+        std::fs::write(&path, crate::gif::TEST_TWO_FRAMES).unwrap();
+        let still = load(&path, 64).expect("GIF powinien się zdekodować natywnie");
+        assert_eq!((still.width, still.height), (6, 4));
+        let animation = load_animation(&path, 64).expect("animacja GIF");
+        assert_eq!(animation.frames.len(), 2);
+        let _ = std::fs::remove_file(path);
+        assert!(load_animation(Path::new("/nie/ma/takiego.gif"), 64).is_none());
+        assert!(load_animation(Path::new("zdjecie.png"), 64).is_none());
     }
 }

@@ -16,7 +16,7 @@ resolver = "2"
 legacy-global = []
 
 [dependencies]
-libluna-i18n = { path = "../libluna/crates/libluna-i18n", version = "0.5.1" }
+libluna-i18n = { path = "../libluna/crates/libluna-i18n", version = "0.5.2" }
 
 [profile.dev.package."*"]
 opt-level = 2

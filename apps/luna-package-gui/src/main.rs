@@ -36,11 +36,14 @@ fn main() -> Result<(), Box<dyn Error>> {
         ui::handle_events(&mut app, frame.events, frame.size, &theme, frame.text);
         app.update_detection();
         app.poll_run();
+        let scroll_anim = ui::tick_scroll(&mut app, frame.delta_time(), frame.size, &theme);
         ui::paint(&mut app, frame.scene, frame.size, &theme, frame.text);
 
         // Proces uruchomiony z GUI sprawdzamy w tle — dopóki trwa okres próbny,
         // prosimy o kolejne klatki, żeby pokazać błąd (np. brak biblioteki).
-        if app.run_pending() {
+        if scroll_anim {
+            frame.request_frame();
+        } else if app.run_pending() {
             frame.request_frame_after(Duration::from_millis(150));
         }
 

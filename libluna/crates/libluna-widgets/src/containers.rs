@@ -609,6 +609,22 @@ impl PopoverMenuBar {
         self.open = None;
     }
 
+    /// Exports this menu bar as a [`libluna_core::GlobalMenu`] for `Frame::set_global_menu`.
+    ///
+    /// Pairs each top-level label with the corresponding slice of [`libluna_core::GlobalMenuItem`]s.
+    pub fn to_global_menu(
+        &self,
+        app_name: impl Into<String>,
+        submenus: &[Vec<libluna_core::GlobalMenuItem>],
+    ) -> libluna_core::GlobalMenu {
+        let mut out = libluna_core::GlobalMenu::new(app_name);
+        for (i, label) in self.labels.iter().enumerate() {
+            let items = submenus.get(i).cloned().unwrap_or_default();
+            out = out.menu(label.clone(), items);
+        }
+        out
+    }
+
     /// Button rectangles, one after another, with width matched to the label.
     pub fn buttons(&self, rect: Rect, text: &dyn TextLayout, theme: &Theme) -> Vec<Rect> {
         let m = theme.metrics.button;

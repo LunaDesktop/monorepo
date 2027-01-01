@@ -466,6 +466,7 @@ pub fn run_winit(config: SeleneConfig) -> Result<(), Box<dyn std::error::Error>>
                 elements.push(CustomRenderElements::Fps(fps_element.clone()));
 
                 let now_instant = Instant::now();
+                crate::wm::workspace::prune_closing_windows(&mut state.closing_windows, now_instant);
                 let output_width_px = output.current_mode().map(|m| m.size.w).unwrap_or(1920);
                 let workspace_slide_px = if let Some(tr) = state.workspace_transition {
                     let offset = tr.offset_px(now_instant, output_width_px);
@@ -501,6 +502,7 @@ pub fn run_winit(config: SeleneConfig) -> Result<(), Box<dyn std::error::Error>>
                     record,
                     screencopy_job,
                     workspace_slide_px,
+                    &state.closing_windows,
                     renderer,
                     &mut fb,
                     damage_tracker,
@@ -607,15 +609,15 @@ pub fn run_winit(config: SeleneConfig) -> Result<(), Box<dyn std::error::Error>>
             .recording
             .as_ref()
             .is_some_and(|recorder| recorder.output == output.name());
-        let workspace_animating = state.workspace_transition.is_some();
-        if recording || workspace_animating {
+        let animations_active = state.has_active_animations(Instant::now());
+        if recording || animations_active {
             state.backend_data.backend.window().request_redraw();
         }
 
         // Adaptacyjny timeout: 4 ms w trakcie aktywnego rysowania/nagrywania/animacji,
         // 16 ms w spoczynku (zdarzenia klientów Wayland i IPC i tak budzą
         // `epoll_wait` natychmiast, bez kręcenia pętli z częstotliwością 1000 Hz).
-        let dispatch_timeout = if rendered_frame || recording || workspace_animating {
+        let dispatch_timeout = if rendered_frame || recording || animations_active {
             Duration::from_millis(4)
         } else {
             Duration::from_millis(16)
@@ -626,6 +628,7 @@ pub fn run_winit(config: SeleneConfig) -> Result<(), Box<dyn std::error::Error>>
         } else {
             state.space.refresh();
             state.foreign_toplevel.cleanup(&state.space);
+            state.sync_global_menu();
             state.popups.cleanup();
             if let Err(err) = display_handle.flush_clients() {
                 tracing::warn!(?err, "nie można opróżnić buforów klientów");

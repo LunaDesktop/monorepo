@@ -1,7 +1,7 @@
 //! Rysowanie okna i obsługa zdarzeń.
 
 use libluna::core::style::weight;
-use libluna::core::{IconTheme, ScrollEvent, WindowEvent};
+use libluna::core::{IconTheme, WindowEvent};
 use libluna::prelude::*;
 use libluna::render::TextLayout;
 use libluna::widgets::{
@@ -1128,7 +1128,13 @@ fn picker_index_at(list: Rect, offset: f64, point: Point, count: usize) -> Optio
     (index < count).then_some(index)
 }
 
-fn handle_scroll(app: &mut App, scroll: ScrollEvent, size: Size, theme: &Theme, chrome: &Chrome) {
+fn handle_scroll_event(
+    app: &mut App,
+    event: &Event,
+    size: Size,
+    theme: &Theme,
+    chrome: &Chrome,
+) {
     if app.pending_install.is_some() {
         return;
     }
@@ -1141,17 +1147,20 @@ fn handle_scroll(app: &mut App, scroll: ScrollEvent, size: Size, theme: &Theme, 
             picker
                 .scroll
                 .set_content_height(picker.entries.len() as f64 * PICK_ROW_H);
-            if lay.list.contains(scroll.position) {
-                picker
-                    .scroll
-                    .on_scroll(scroll.notches_y() * PICK_ROW_H, lay.list);
-            }
+            picker
+                .scroll
+                .handle_scroll_smooth(event, lay.list, PICK_ROW_H, theme.reduce_motion);
         }
         return;
     }
     let list = list_rect(chrome.body);
     let bar_vp = edge_scrollbar_viewport(list, Rect::from_size(size), theme);
-    if list.contains(scroll.position) || bar_vp.contains(scroll.position) {
+    let pos = match event {
+        Event::Scroll(s) => s.position,
+        Event::ScrollStop { position, .. } => *position,
+        _ => return,
+    };
+    if list.contains(pos) || bar_vp.contains(pos) {
         let stride = ROW_H + ROW_GAP;
         let content = if app.packages.is_empty() {
             0.0
@@ -1159,8 +1168,41 @@ fn handle_scroll(app: &mut App, scroll: ScrollEvent, size: Size, theme: &Theme, 
             app.packages.len() as f64 * stride - ROW_GAP
         };
         app.list_scroll.set_content_height(content);
-        app.list_scroll.on_scroll(scroll.notches_y() * stride, list);
+        match event {
+            Event::Scroll(s) => {
+                app.list_scroll
+                    .on_scroll_smooth(s.notches_y() * stride, list, theme.reduce_motion);
+            }
+            Event::ScrollStop { vy, .. } => {
+                app.list_scroll.fling(*vy, list, theme.reduce_motion);
+            }
+            _ => {}
+        }
     }
+}
+
+/// Advances smooth scrolling & touchpad inertia for the package list / file picker.
+pub fn tick_scroll(app: &mut App, dt: f64, size: Size, theme: &Theme) -> bool {
+    if let Some(picker) = app.picker.as_mut() {
+        let lay = picker_layout(size, theme);
+        picker
+            .scroll
+            .set_content_height(picker.entries.len() as f64 * PICK_ROW_H);
+        return picker.scroll.tick(dt, lay.list);
+    }
+    if !app.list_scroll.is_animating() {
+        return false;
+    }
+    let chrome = chrome(size, theme, app.status.is_some());
+    let list = list_rect(chrome.body);
+    let stride = ROW_H + ROW_GAP;
+    let content = if app.packages.is_empty() {
+        0.0
+    } else {
+        app.packages.len() as f64 * stride - ROW_GAP
+    };
+    app.list_scroll.set_content_height(content);
+    app.list_scroll.tick(dt, list)
 }
 
 fn handle_key(app: &mut App, key: &KeyEvent, size: Size, theme: &Theme) {
@@ -1290,7 +1332,9 @@ pub fn handle_events(
             {
                 handle_press(app, button.position, size, theme, text, &chrome, &header);
             }
-            Event::Scroll(scroll) => handle_scroll(app, *scroll, size, theme, &chrome),
+            Event::Scroll(_) | Event::ScrollStop { .. } => {
+                handle_scroll_event(app, event, size, theme, &chrome);
+            }
             Event::Key(key) if key.state == ButtonState::Pressed => {
                 handle_key(app, key, size, theme)
             }

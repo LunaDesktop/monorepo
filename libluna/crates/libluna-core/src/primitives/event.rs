@@ -178,6 +178,15 @@ pub enum Event {
     /// Pointer left the surface.
     PointerLeave,
     Scroll(ScrollEvent),
+    /// Continuous scroll gesture ended (`wl_pointer.axis_stop` on touchpad).
+    ///
+    /// Carries estimated fling velocity (`vx`, `vy`) in logical pixels per second
+    /// (positive `vy` = scroll down) so [`ScrollView::fling`] can coast smoothly.
+    ScrollStop {
+        position: Point,
+        vx: f64,
+        vy: f64,
+    },
     Key(KeyEvent),
     /// Entered text (after IME composition).
     Text(String),
@@ -207,6 +216,8 @@ pub enum Event {
         /// `true` = copy, `false` = move.
         copy: bool,
     },
+    /// Action activated from the desktop Global Menu bar (carries the item `id`).
+    MenuAction(String),
     Window(WindowEvent),
 }
 

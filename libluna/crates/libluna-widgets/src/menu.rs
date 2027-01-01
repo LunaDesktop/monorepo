@@ -378,7 +378,11 @@ impl Menu {
                         let hl =
                             row.rect
                                 .deflate(Insets::new(0.0, m.pad_h - 2.0, 0.0, m.pad_h - 2.0));
-                        ctx.scene.fill_rounded_rect(hl, radius.small, colors.shade);
+                        ctx.scene.fill_rounded_rect(
+                            hl,
+                            radius.small,
+                            crate::hover::hover_fill(&theme),
+                        );
                     }
                     let fg = if *enabled {
                         colors.text

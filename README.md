@@ -4,6 +4,21 @@
 
 ![Settings — light](docs/images/settings-light.png)
 
+## Demo
+
+Luna desktop on Selene — panel, desktop icons and the application launcher with live
+search and quick actions (English UI, real nested session):
+
+![Luna desktop and launcher](docs/images/demo-desktop-launcher.gif)
+
+Luna Terminal with the `pag` package manager (English UI):
+
+![Luna Terminal — pag](docs/images/demo-terminal-pag.gif)
+
+Luna Settings — appearance, themes, accents and system pages (English UI):
+
+![Luna Settings](docs/images/demo-settings.gif)
+
 > Status: **M0 working** — foundation, drawing, Wayland window, plus **multilingual support
 > and appearance switching** (light/dark/auto mode, accent colors, control metrics).
 > Repository: <https://github.com/LunaDesktop/libLuna>.

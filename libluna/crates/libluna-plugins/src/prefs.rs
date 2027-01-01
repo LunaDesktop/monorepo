@@ -334,6 +334,12 @@ pub struct PluginPrefs {
     /// Desktop widget positions, keyed by `<output>:<plugin-id>`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub desktop_positions: BTreeMap<String, WidgetPosition>,
+    /// Monitor that owns a desktop widget (`plugin-id` → output index).
+    ///
+    /// Missing entries belong to the primary monitor, so each desktop widget
+    /// lives on exactly one monitor and can be moved between them.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub desktop_outputs: BTreeMap<String, usize>,
 }
 
 impl PluginPrefs {
@@ -436,6 +442,28 @@ impl PluginPrefs {
     pub fn clear_desktop_position(&mut self, output: usize, plugin_id: &str) {
         self.desktop_positions
             .remove(&format!("{output}:{plugin_id}"));
+    }
+
+    /// Monitor that displays the desktop widget for `plugin_id`.
+    ///
+    /// Plugins without a saved owner stay on `default_output` (the primary
+    /// monitor), so multi-monitor sessions do not duplicate every widget.
+    pub fn desktop_output(&self, plugin_id: &str, default_output: usize) -> usize {
+        self.desktop_outputs
+            .get(plugin_id)
+            .copied()
+            .unwrap_or(default_output)
+    }
+
+    /// Moves the desktop widget for `plugin_id` to monitor `output`.
+    pub fn set_desktop_output(&mut self, plugin_id: &str, output: usize) {
+        self.version = 1;
+        self.desktop_outputs.insert(plugin_id.to_owned(), output);
+    }
+
+    /// Clears the saved monitor owner (falls back to the primary monitor).
+    pub fn clear_desktop_output(&mut self, plugin_id: &str) {
+        self.desktop_outputs.remove(plugin_id);
     }
 }
 
@@ -655,6 +683,15 @@ mod tests {
         assert_eq!(prefs.desktop_position(0, "weather"), Some((1.0, 0.0)));
         prefs.clear_desktop_position(0, "weather");
         assert_eq!(prefs.desktop_position(0, "weather"), None);
+
+        assert_eq!(prefs.desktop_output("weather", 0), 0);
+        prefs.set_desktop_output("weather", 1);
+        prefs.save(&dir).unwrap();
+        let loaded = PluginPrefs::load(&dir);
+        assert_eq!(loaded.desktop_output("weather", 0), 1);
+        assert_eq!(loaded.desktop_output("unknown", 0), 0);
+        prefs.clear_desktop_output("weather");
+        assert_eq!(prefs.desktop_output("weather", 0), 0);
         let _ = std::fs::remove_dir_all(dir);
     }
 }

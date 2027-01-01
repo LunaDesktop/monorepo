@@ -895,11 +895,11 @@ dependencies = [
 
 [[package]]
 name = "libluna-core"
-version = "0.5.1"
+version = "0.5.2"
 
 [[package]]
 name = "libluna-render"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "fontdue",
  "libluna-core",
@@ -910,7 +910,7 @@ dependencies = [
 
 [[package]]
 name = "libluna-widgets"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "libluna-core",
  "libluna-render",
@@ -992,7 +992,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
 name = "luna-text"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "harfrust",
  "read-fonts",
@@ -1677,7 +1677,7 @@ checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
 
 [[package]]
 name = "selene"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "bitflags 2.13.4",
  "drm",

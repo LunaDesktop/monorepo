@@ -13,13 +13,82 @@ use std::{
     time::{Duration, Instant},
 };
 
-use smithay::utils::{Logical, Point, Rectangle, SERIAL_COUNTER};
+use smithay::{
+    backend::renderer::{element::Id, utils::CommitCounter},
+    utils::{Logical, Point, Rectangle, SERIAL_COUNTER},
+};
 
 use crate::{
     handlers::workspace as protocol,
     state::{Backend, SeleneState},
     wm::{window_manager, WindowElement, WindowId},
 };
+
+/// Duration of the window open/close scale + alpha transition.
+pub const WINDOW_ANIM_DURATION: Duration = Duration::from_millis(140);
+
+/// Minimum scale factor for window open/close transitions (`0.94 -> 1.0`).
+pub const WINDOW_ANIM_MIN_SCALE: f64 = 0.94;
+
+/// Short scale-down + fade-out ghost left behind when a window closes or minimizes.
+#[derive(Debug, Clone)]
+pub struct ClosingWindow {
+    pub id: Id,
+    pub commit: CommitCounter,
+    pub output_name: String,
+    /// Outer visual rectangle in logical space coordinates.
+    pub rect: Rectangle<i32, Logical>,
+    pub maximized: bool,
+    pub started: Instant,
+}
+
+impl ClosingWindow {
+    pub fn new(
+        output_name: String,
+        rect: Rectangle<i32, Logical>,
+        maximized: bool,
+        started: Instant,
+    ) -> Self {
+        Self {
+            id: Id::new(),
+            commit: CommitCounter::default(),
+            output_name,
+            rect,
+            maximized,
+            started,
+        }
+    }
+
+    pub fn progress(&self, now: Instant) -> f64 {
+        let dur = WINDOW_ANIM_DURATION.as_secs_f64().max(1e-6);
+        (now.saturating_duration_since(self.started).as_secs_f64() / dur).clamp(0.0, 1.0)
+    }
+
+    pub fn is_finished(&self, now: Instant) -> bool {
+        now.saturating_duration_since(self.started) >= WINDOW_ANIM_DURATION
+    }
+
+    /// Returns `(scale, alpha)` going from `(1.0, 1.0)` down to `(0.94, 0.0)`.
+    pub fn scale_and_alpha(&self, now: Instant) -> (f64, f32) {
+        let t = self.progress(now);
+        let eased = 1.0 - (1.0 - t).powi(3);
+        let scale = 1.0 - (1.0 - WINDOW_ANIM_MIN_SCALE) * eased;
+        let alpha = (1.0 - eased).clamp(0.0, 1.0) as f32;
+        (scale, alpha)
+    }
+}
+
+/// Drops finished closing-window ghosts and bumps commit counters on active ones.
+pub fn prune_closing_windows(ghosts: &mut Vec<ClosingWindow>, now: Instant) {
+    ghosts.retain_mut(|ghost| {
+        if ghost.is_finished(now) {
+            false
+        } else {
+            ghost.commit.increment();
+            true
+        }
+    });
+}
 
 /// Duration of the smooth horizontal slide when switching workspaces.
 const WORKSPACE_TRANSITION_DURATION: Duration = Duration::from_millis(180);
@@ -437,5 +506,26 @@ mod tests {
         assert!(mid > 0 && mid < start / 2);
         assert_eq!(end, 0);
         assert!(tr.is_finished(t0 + Duration::from_millis(200)));
+    }
+
+    #[test]
+    fn closing_window_scales_down_and_fades_out() {
+        let t0 = Instant::now();
+        let ghost = ClosingWindow::new(
+            "HDMI-A-1".into(),
+            Rectangle::new((100, 80).into(), Size::from((800, 600))),
+            false,
+            t0,
+        );
+        let (s0, a0) = ghost.scale_and_alpha(t0);
+        assert!((s0 - 1.0).abs() < 1e-6);
+        assert!((a0 - 1.0).abs() < 1e-6);
+        let (sm, am) = ghost.scale_and_alpha(t0 + Duration::from_millis(70));
+        assert!(sm > WINDOW_ANIM_MIN_SCALE && sm < 1.0);
+        assert!(am > 0.0 && am < 1.0);
+        let (s1, a1) = ghost.scale_and_alpha(t0 + Duration::from_millis(160));
+        assert!((s1 - WINDOW_ANIM_MIN_SCALE).abs() < 1e-6);
+        assert!(a1 <= 1e-6);
+        assert!(ghost.is_finished(t0 + Duration::from_millis(160)));
     }
 }

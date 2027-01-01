@@ -1,9 +1,9 @@
 # Luna Media (`luna-media`)
 
 A viewer for images, RAWs, videos, audio files and PDFs for the Luna environment
-on libLuna — a gallery with thumbnails, a preview with zoom and slideshow,
-a video player with audio, a music player and a PDF reader with page navigation
-and text selection.
+on libLuna — a gallery with thumbnails, a preview with zoom and slideshow
+(including animated GIFs), a video player with audio, a music player and a PDF
+reader with page navigation and text selection.
 
 ```sh
 cargo run                       # gallery of the Pictures directory (or the last one)
@@ -14,7 +14,8 @@ cargo run -- ~/Obrazy           # opens the directory gallery
 | Support | Method |
 |---|---|
 | PNG, JPEG, SVG | native |
-| GIF, WebP, BMP, TIFF, AVIF… | `ffmpeg` |
+| GIF (including animated playback) | native (built-in decoder, no ffmpeg needed) |
+| WebP, BMP, TIFF, AVIF… | `ffmpeg` |
 | RAW (CR2, CR3, NEF, ARW, DNG, ORF, RW2, RAF, PEF…) | embedded JPEG preview + full `dcraw_emu` demosaicing |
 | PDF | `pdfinfo` + `pdftocairo` / `pdftotext` (poppler) |
 | videos (MP4, MKV, WebM…) | `ffmpeg` + `ffprobe` |

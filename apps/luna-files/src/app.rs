@@ -1752,6 +1752,81 @@ pub fn run(title_key: &str, app_id: &str) -> Result<(), Box<dyn Error>> {
         app.refresh_devices_if_needed();
 
         ui::handle_events(&mut app, frame.events, frame.size, &theme, frame.text);
+        for event in frame.events {
+            if let libluna_core::Event::MenuAction(action) = event {
+                match action.as_str() {
+                    "file.new_tab" => app.new_tab(),
+                    "file.close_tab" => app.close_tab(),
+                    "file.open_terminal" => app.open_terminal(),
+                    "file.settings" => app.settings_open = true,
+                    "file.close" => app.pending_close = true,
+                    "edit.select_all" => app.pane_mut().view.select_all(),
+                    "view.split" => {
+                        app.split = !app.split;
+                        if !app.split {
+                            app.active = 0;
+                        }
+                    }
+                    "view.hidden" => {
+                        let next = !app.pane().dir.show_hidden();
+                        app.pane_mut().dir.set_show_hidden(next);
+                        app.pane_mut().sync_view();
+                        app.prefs.show_hidden = next;
+                        app.save_prefs();
+                    }
+                    "view.preview" => {
+                        let pane = app.pane_mut();
+                        pane.preview = !pane.preview;
+                        pane.preview_cache = None;
+                    }
+                    "view.refresh" => app.reload_pane(app.active),
+                    "help.about" => app.show_about(),
+                    _ => {}
+                }
+            }
+        }
+        {
+            use libluna_core::{GlobalMenu, GlobalMenuItem as Item};
+            let menu = GlobalMenu::new(app.tr(&title_key))
+                .menu(
+                    app.tr("File"),
+                    vec![
+                        Item::action("file.new_tab", app.tr("New Tab")).shortcut("Ctrl+T"),
+                        Item::action("file.open_terminal", app.tr("Open in Terminal"))
+                            .shortcut("F4"),
+                        Item::separator(),
+                        Item::action("file.close_tab", app.tr("Close Tab")).shortcut("Ctrl+W"),
+                        Item::action("file.settings", app.tr("Settings")).shortcut("Ctrl+,"),
+                        Item::separator(),
+                        Item::action("file.close", app.tr("Close")).shortcut("Ctrl+Q"),
+                    ],
+                )
+                .menu(
+                    app.tr("Edit"),
+                    vec![
+                        Item::action("edit.select_all", app.tr("Select All")).shortcut("Ctrl+A"),
+                    ],
+                )
+                .menu(
+                    app.tr("View"),
+                    vec![
+                        Item::action("view.split", app.tr("Split View")).checked(app.split),
+                        Item::action("view.hidden", app.tr("Show Hidden Files"))
+                            .shortcut("Ctrl+H")
+                            .checked(app.pane().dir.show_hidden()),
+                        Item::action("view.preview", app.tr("Preview"))
+                            .shortcut("Space")
+                            .checked(app.pane().preview),
+                        Item::separator(),
+                        Item::action("view.refresh", app.tr("Refresh")).shortcut("F5"),
+                    ],
+                )
+                .menu(
+                    app.tr("Help"),
+                    vec![Item::action("help.about", app.tr("About Files"))],
+                );
+            frame.set_global_menu(&menu);
+        }
 
         // Ctrl+C/X w polach tekstowych → systemowy schowek; Ctrl+V → odczyt.
         if let Some(text) = app.text_clipboard.take() {
@@ -1796,7 +1871,11 @@ pub fn run(title_key: &str, app_id: &str) -> Result<(), Box<dyn Error>> {
         app.poll_properties();
         app.status = app.status_text();
 
+        let scroll_anim = ui::tick_scroll(&mut app, frame.delta_time(), frame.size, &theme, frame.text);
         ui::paint(&app, frame.scene, frame.size, &theme, frame.text);
+        if scroll_anim {
+            frame.request_frame();
+        }
 
         if app.toast.is_animating() {
             app.toast.advance(frame.delta_time(), 0.3);

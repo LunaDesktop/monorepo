@@ -1048,6 +1048,12 @@ impl WindowShadowElement {
             program,
         }
     }
+
+    /// Scales the shadow opacity (used during window open/close transitions).
+    pub fn with_alpha(mut self, alpha: f32) -> Self {
+        self.shadow_alpha *= alpha.clamp(0.0, 1.0);
+        self
+    }
 }
 
 impl Element for WindowShadowElement {

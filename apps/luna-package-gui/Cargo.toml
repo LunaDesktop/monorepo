@@ -1,6 +1,6 @@
 [package]
 name = "luna-package-gui"
-version = "0.5.1"
+version = "0.5.2"
 edition = "2021"
 license = "GPL-3.0-or-later"
 rust-version = "1.80"
@@ -16,7 +16,7 @@ path = "src/main.rs"
 
 [dependencies]
 luna-package = { path = "../luna-package" }
-libluna = { path = "../../libluna/crates/libluna", version = "0.5.1" }
+libluna = { path = "../../libluna/crates/libluna", version = "0.5.2" }
 libluna-i18n = { package = "luna-i18n", path = "../../luna-i18n", version = "0.5.1" }
 
 [profile.dev.package."*"]

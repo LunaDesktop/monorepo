@@ -5,13 +5,14 @@
 
 use libluna_core::style::weight;
 use libluna_core::{
-    ButtonState, Color, Event, Insets, KeyEvent, Point, PointerButton, Rect, Size, Theme,
+    ButtonState, Color, Event, IconTheme, Insets, KeyEvent, Point, PointerButton, Rect, Size,
+    Theme,
 };
 use libluna_i18n::LunaI18n;
 use libluna_render::{Scene, TextLayout};
 use libluna_widgets::{
     edge_scrollbar_viewport, hover_fill, paint_close_button, paint_frosted_panel, paint_glass_card,
-    paint_icon, paint_inner_surface, scrollbar_hover_at, Assistant, Button, ButtonVariant,
+    paint_icon_themed, paint_inner_surface, scrollbar_hover_at, Assistant, Button, ButtonVariant,
     ControlsSide, Entry, HeaderBar, IconName, IconTile, PaintCtx, ProgressBar, ScrollDrag, Spinner,
     Toolbar, ToolbarState, WindowControl,
 };
@@ -809,11 +810,12 @@ fn paint_picker(app: &App, ctx: &mut PaintCtx, lay: &Layout) {
             },
         );
         if item.selected {
-            paint_icon(
+            paint_icon_themed(
                 ctx,
                 IconName::Check,
                 Rect::from_xywh(rect.right() - 26.0, rect.center().y - 8.0, 16.0, 16.0),
                 colors.accent,
+                IconTheme::Monochrome,
             );
         }
     }
@@ -1215,11 +1217,12 @@ fn paint_select_row(ctx: &mut PaintCtx, rect: Rect, value: &str, hovered: bool) 
         weight::MEDIUM,
         colors.text,
     );
-    paint_icon(
+    paint_icon_themed(
         ctx,
         IconName::ChevronRight,
         Rect::from_xywh(rect.right() - 28.0, rect.center().y - 7.0, 14.0, 14.0),
         colors.dim_text,
+        IconTheme::Monochrome,
     );
 }
 
@@ -1416,7 +1419,13 @@ fn paint_done(app: &App, ctx: &mut PaintCtx, lay: &Layout) {
     let circle = Rect::from_xywh(area.center().x - 32.0, area.y() + 30.0, 64.0, 64.0);
     ctx.scene
         .fill_rounded_rect(circle, 32.0, color.scale_alpha(0.14));
-    paint_icon(ctx, icon, circle.deflate(Insets::splat(18.0)), color);
+    paint_icon_themed(
+        ctx,
+        icon,
+        circle.deflate(Insets::splat(18.0)),
+        color,
+        IconTheme::Monochrome,
+    );
     let system = libluna_services::os::name();
     let title = if success {
         app.tr_args("{system} is installed", &[("system", &system)])
@@ -1633,17 +1642,18 @@ fn paint_check_row(ctx: &mut PaintCtx, rect: Rect, label: &str, checked: bool, h
     let colors = theme.colors;
     if hovered {
         ctx.scene
-            .fill_rounded_rect(rect, theme.radius.small, colors.shade);
+            .fill_rounded_rect(rect, theme.radius.small, hover_fill(&theme));
     }
     let box_ = Rect::from_xywh(rect.x() + 10.0, rect.center().y - 8.0, 16.0, 16.0);
     if checked {
         ctx.scene
             .fill_rounded_rect(box_, theme.radius.small, colors.accent);
-        paint_icon(
+        paint_icon_themed(
             ctx,
             IconName::Check,
             box_.deflate(Insets::splat(3.0)),
             colors.accent_fg,
+            IconTheme::Monochrome,
         );
     } else {
         ctx.scene
@@ -1745,13 +1755,15 @@ pub fn handle_events(
                 app.hover = None;
                 app.scroll.set_hovered(false);
             }
-            Event::Scroll(_) => {
+            Event::Scroll(_) | Event::ScrollStop { .. } => {
                 let mut handled = false;
                 if let Some(picker) = &mut app.picker {
-                    handled = picker.scroll.handle_wheel(event);
+                    handled = picker
+                        .scroll
+                        .handle_wheel_smooth(event, theme.reduce_motion);
                 }
                 if !handled {
-                    app.scroll.handle_wheel(event);
+                    app.scroll.handle_wheel_smooth(event, theme.reduce_motion);
                 }
             }
             Event::PointerButton(button)
@@ -1774,7 +1786,7 @@ pub fn handle_events(
                 }
             }
             Event::Key(key) if key.state == ButtonState::Pressed => {
-                handle_key(app, &lay, key);
+                handle_key(app, &lay, key, theme);
             }
             Event::Text(value) => {
                 if let Some(picker) = &mut app.picker {
@@ -1929,7 +1941,7 @@ fn handle_click(app: &mut App, lay: &Layout, theme: &Theme, point: Point) {
     }
 }
 
-fn handle_key(app: &mut App, lay: &Layout, key: &KeyEvent) {
+fn handle_key(app: &mut App, lay: &Layout, key: &KeyEvent, theme: &Theme) {
     if app.picker.is_some() {
         handle_picker_key(app, lay, key);
         return;
@@ -1956,11 +1968,13 @@ fn handle_key(app: &mut App, lay: &Layout, key: &KeyEvent) {
             return;
         }
         0xff52 => {
-            app.scroll.on_scroll(-SCROLL_STEP, lay.viewport);
+            app.scroll
+                .on_scroll_smooth(-SCROLL_STEP, lay.viewport, theme.reduce_motion);
             return;
         }
         0xff54 => {
-            app.scroll.on_scroll(SCROLL_STEP, lay.viewport);
+            app.scroll
+                .on_scroll_smooth(SCROLL_STEP, lay.viewport, theme.reduce_motion);
             return;
         }
         _ => {}

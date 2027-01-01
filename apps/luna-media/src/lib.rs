@@ -6,6 +6,7 @@
 
 pub mod app;
 pub mod decode;
+pub mod gif;
 pub mod model;
 pub mod places;
 pub mod prefs;

@@ -14,6 +14,7 @@ pub mod display;
 pub mod egg;
 pub mod equalizer;
 pub mod fonts;
+pub mod global_menu;
 pub mod greeter;
 pub mod holidays;
 pub mod icons;

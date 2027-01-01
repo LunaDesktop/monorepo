@@ -1,6 +1,6 @@
 [package]
 name = "luna-terminal"
-version = "0.5.1"
+version = "0.5.2"
 edition = "2021"
 license = "GPL-3.0-or-later"
 rust-version = "1.80"
@@ -13,11 +13,11 @@ description = "Luna Terminal — emulator terminala środowiska Luna (libLuna, P
 resolver = "2"
 
 [dependencies]
-libluna-core = { path = "../../libluna/crates/libluna-core", version = "0.5.1" }
+libluna-core = { path = "../../libluna/crates/libluna-core", version = "0.5.2" }
 libluna-i18n = { package = "luna-i18n", path = "../../luna-i18n", version = "0.5.1" }
-libluna-render = { path = "../../libluna/crates/libluna-render", version = "0.5.1" }
-libluna-platform = { path = "../../libluna/crates/libluna-platform", version = "0.5.1" }
-libluna-widgets = { path = "../../libluna/crates/libluna-widgets", version = "0.5.1" }
+libluna-render = { path = "../../libluna/crates/libluna-render", version = "0.5.2" }
+libluna-platform = { path = "../../libluna/crates/libluna-platform", version = "0.5.2" }
+libluna-widgets = { path = "../../libluna/crates/libluna-widgets", version = "0.5.2" }
 libc = "0.2"
 
 [profile.dev.package."*"]

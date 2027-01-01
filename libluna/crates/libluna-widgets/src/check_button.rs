@@ -4,7 +4,7 @@
 //! [`CheckButton::click_at`].
 
 use libluna_core::style::weight;
-use libluna_core::{Point, Rect, Theme};
+use libluna_core::{Color, Point, Rect, Theme};
 
 use crate::ctx::PaintCtx;
 use crate::focus::paint_focus_ring;
@@ -104,10 +104,12 @@ impl CheckButton {
         let b = self.box_rect(rect, &theme);
 
         if self.checked {
-            let fill = if self.enabled {
-                colors.accent
-            } else {
+            let fill = if !self.enabled {
                 colors.accent.scale_alpha(0.35)
+            } else if self.hovered {
+                colors.accent.lerp(Color::BLACK, 0.10)
+            } else {
+                colors.accent
             };
             ctx.scene.fill_rounded_rect(b, radius, fill);
             let s = b.width();
@@ -132,18 +134,23 @@ impl CheckButton {
             let fill = if !self.enabled {
                 colors.shade.scale_alpha(0.5)
             } else if self.hovered {
-                colors.shade.scale_alpha(1.8)
+                crate::hover::hover_fill(&theme)
             } else {
                 colors.shade
+            };
+            let border = if !self.enabled {
+                colors.border.scale_alpha(0.5)
+            } else if self.hovered {
+                colors.accent.scale_alpha(0.65)
+            } else {
+                colors.border
             };
             ctx.scene.fill_rounded_rect(b, radius, fill);
             ctx.scene.stroke_rounded_rect(
                 b,
                 radius,
-                1.0,
-                colors
-                    .border
-                    .scale_alpha(if self.enabled { 1.0 } else { 0.5 }),
+                if self.enabled && self.hovered { 1.25 } else { 1.0 },
+                border,
             );
         }
 

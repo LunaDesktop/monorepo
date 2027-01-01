@@ -311,8 +311,10 @@ pub enum Action {
     // — Panel —
     /// Krawędź ekranu, do której przyklejony jest panel (góra/dół/lewa/prawa).
     SetPanelPosition(libluna_core::PanelPosition),
-    /// Wygląd panelu (klasyczny Luna albo pływający, zaokrąglony pasek).
+    /// Wygląd panelu (klasyczny Luna, pływający albo rozdzielony pasek + dock).
     SetPanelLook(libluna_core::PanelLook),
+    /// Globalne menu aktywnej aplikacji na górnym pasku.
+    SetGlobalMenu(bool),
     /// Wygląd paska tytułu rysowanego przez kompozytor (SSD).
     SetDecorationsPreference(DecorationsPreference),
     /// Sposób pokazywania tray’a: same ikony albo ikona + nazwa.
@@ -1621,21 +1623,30 @@ fn general(app: &SettingsApp) -> Vec<Group> {
         .icon(IconName::Monitor),
         row_sub(
             app.tr("Panel look"),
-            app.tr("A full-width bar or a floating rounded bar"),
+            app.tr("A full-width bar, floating bar, or split top bar and dock"),
             Control::PanelLook {
-                options: vec![app.tr("Luna"), app.tr("Floating")],
+                options: vec![app.tr("Luna"), app.tr("Floating"), app.tr("Split")],
                 selected: match app.panel.look {
                     PanelLook::Luna => 0,
                     PanelLook::Floating => 1,
+                    PanelLook::Split => 2,
                 },
                 actions: vec![
                     Action::SetPanelLook(PanelLook::Luna),
                     Action::SetPanelLook(PanelLook::Floating),
+                    Action::SetPanelLook(PanelLook::Split),
                 ],
             },
             Action::None,
         )
         .icon(IconName::Desktop),
+        row_sub(
+            app.tr("Global menu"),
+            app.tr("Show the active application menu in the top bar"),
+            Control::Switch(app.panel.global_menu),
+            Action::SetGlobalMenu(!app.panel.global_menu),
+        )
+        .icon(IconName::Menu),
         row_sub(
             app.tr("Tray"),
             app.tr("Show only icons or icon with the application name"),

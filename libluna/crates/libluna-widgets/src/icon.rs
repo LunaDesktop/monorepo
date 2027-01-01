@@ -842,7 +842,7 @@ fn external_names(name: IconName) -> &'static [&'static str] {
         IconName::Archive => &["package-x-generic"],
         IconName::Printer => &["printer"],
         IconName::Bluetooth => &["bluetooth", "bluetooth-active"],
-        IconName::Monitor => &["video-display", "computer"],
+        IconName::Monitor => &["utilities-system-monitor", "video-display", "computer"],
         IconName::Screenshot => &["applets-screenshooter", "camera-photo"],
         // Quick Panel ma własną ikonę suwaków — nie może wyglądać jak Ustawienia.
         IconName::Sliders => &["preferences-other", "applications-system"],
@@ -865,7 +865,7 @@ fn external_names(name: IconName) -> &'static [&'static str] {
         IconName::Share => &["emblem-shared", "document-send"],
         IconName::Palette => &["applications-graphics", "preferences-desktop-theme"],
         IconName::Layers => &["preferences-desktop-theme", "applications-graphics"],
-        IconName::Component => &["preferences-other", "application-x-addon"],
+        IconName::Component => &["luna-plugin", "preferences-other", "application-x-addon"],
         IconName::Desktop => &["preferences-desktop", "user-desktop"],
         IconName::Memory => &["drive-harddisk", "drive-multidisk"],
         IconName::Users => &["system-users", "user-info"],
@@ -2493,7 +2493,6 @@ fn has_pastel_art(name: IconName) -> bool {
             | IconName::Share
             | IconName::Palette
             | IconName::Layers
-            | IconName::Component
             | IconName::Desktop
             | IconName::Memory
             | IconName::Users
@@ -2583,12 +2582,16 @@ impl PastelPainter<'_, '_> {
 
 /// Draws the pastel illustration of the icon on grid `g`.
 fn paint_pastel(paint: &mut PaintCtx, name: IconName, g: &Grid) {
-    // Ustawienia: zębate koło w perłowym błękicie z miękkim środkiem.
+    // Ustawienia: kafelek aplikacji z białym kołem zębatym w środku.
     if name == IconName::Settings {
-        paint
-            .scene
-            .fill_circle(g.p(12.0, 12.0), g.d(4.8), PASTEL_PERIWINKLE.soft);
-        gear(paint, PASTEL_PERIWINKLE.base, g.p(12.0, 12.0), g.d(24.0));
+        {
+            let mut p = PastelPainter {
+                scene: &mut *paint.scene,
+                g,
+            };
+            p.app_tile(PASTEL_PERIWINKLE);
+        }
+        gear(paint, ICON_GLYPH, g.p(12.0, 12.0), g.d(14.8));
         return;
     }
     let mut p = PastelPainter {
@@ -2615,12 +2618,14 @@ fn paint_pastel(paint: &mut PaintCtx, name: IconName, g: &Grid) {
             p.line(11.8, 13.9, 15.0, 13.9, 1.9, PASTEL_MINT.ink);
         }
         IconName::Music => {
-            p.circle(9.2, 17.0, 2.6, PASTEL_ROSE.base);
-            p.circle(8.5, 16.3, 0.75, PASTEL_ROSE.soft);
-            p.line(11.5, 16.8, 11.5, 6.8, 1.9, PASTEL_ROSE.ink);
+            p.app_tile(PASTEL_ROSE);
+            p.circle(9.2, 15.8, 2.2, ICON_GLYPH);
+            p.circle(15.2, 14.4, 2.2, ICON_GLYPH);
+            p.line(11.0, 15.4, 11.0, 7.8, 1.8, ICON_GLYPH);
+            p.line(17.0, 14.0, 17.0, 6.8, 1.8, ICON_GLYPH);
             p.poly(
-                &[(11.5, 6.8), (17.4, 8.5), (17.4, 11.2), (11.5, 9.5)],
-                PASTEL_ROSE.base,
+                &[(10.2, 7.8), (17.8, 6.4), (17.8, 9.0), (10.2, 10.4)],
+                ICON_GLYPH,
             );
         }
         IconName::Star => {
@@ -2628,20 +2633,10 @@ fn paint_pastel(paint: &mut PaintCtx, name: IconName, g: &Grid) {
             p.star(11.0, 11.2, 4.2, 1.8, PASTEL_BUTTER.soft);
         }
         IconName::Clock => {
-            p.circle(12.0, 12.0, 8.7, PASTEL_LILAC.base);
-            p.circle(12.0, 12.0, 6.7, PASTEL_LILAC.soft);
-            p.arc(
-                12.0,
-                12.0,
-                7.7,
-                198.0,
-                248.0,
-                8,
-                1.2,
-                Color::WHITE.with_alpha(0.5),
-            );
-            p.line(12.0, 12.0, 12.0, 7.6, 1.7, PASTEL_LILAC.ink);
-            p.line(12.0, 12.0, 15.5, 13.6, 1.7, PASTEL_LILAC.ink);
+            p.app_tile(PASTEL_LILAC);
+            p.circle(12.0, 12.0, 6.4, ICON_GLYPH);
+            p.line(12.0, 12.0, 12.0, 8.2, 1.6, PASTEL_LILAC.ink);
+            p.line(12.0, 12.0, 15.1, 13.6, 1.6, PASTEL_LILAC.ink);
             p.circle(12.0, 12.0, 1.0, PASTEL_LILAC.ink);
         }
         IconName::Store => {
@@ -2651,29 +2646,26 @@ fn paint_pastel(paint: &mut PaintCtx, name: IconName, g: &Grid) {
             p.rect(9.2, 12.2, 5.6, 1.1, 0.55, PASTEL_ROSE.base.with_alpha(0.55));
         }
         IconName::Edit => {
+            p.app_tile(PASTEL_PEACH);
             p.poly(
                 &[
-                    (15.8, 3.5),
-                    (20.5, 8.2),
-                    (9.2, 19.5),
-                    (4.2, 20.8),
-                    (5.4, 15.8),
+                    (14.8, 6.0),
+                    (18.0, 9.2),
+                    (10.0, 17.2),
+                    (6.4, 18.0),
+                    (7.2, 14.4),
                 ],
-                PASTEL_PEACH.base,
+                ICON_GLYPH,
             );
-            p.poly(
-                &[(14.8, 4.7), (18.7, 8.6), (16.9, 10.3), (13.0, 6.4)],
-                PASTEL_PEACH.soft,
-            );
-            p.poly(&[(4.2, 20.8), (5.4, 15.8), (8.6, 17.8)], PASTEL_PEACH.ink);
-            p.line(14.2, 6.6, 7.6, 16.4, 0.9, Color::WHITE.with_alpha(0.5));
+            p.poly(&[(6.4, 18.0), (7.2, 14.4), (9.6, 16.8)], PASTEL_PEACH.ink);
+            p.line(13.2, 7.6, 16.4, 10.8, 1.1, PASTEL_PEACH.base);
         }
         IconName::Clipboard => {
-            p.rect(4.4, 4.4, 15.2, 16.2, 2.6, PASTEL_PEACH.base);
-            p.rect(6.0, 6.6, 12.0, 12.4, 1.8, PASTEL_PAPER.soft);
-            p.rect(8.0, 3.2, 8.0, 3.6, 1.4, PASTEL_PEACH.ink);
-            for y in [10.2, 12.8, 15.4] {
-                p.line(8.4, y, 15.6, y, 1.2, PASTEL_SKY.ink);
+            p.app_tile(PASTEL_BUTTER);
+            p.rect(6.6, 7.0, 10.8, 11.6, 2.0, ICON_GLYPH);
+            p.rect(9.0, 5.4, 6.0, 2.8, 1.2, PASTEL_BUTTER.ink);
+            for y in [10.6, 13.0, 15.4] {
+                p.line(8.8, y, 15.2, y, 1.25, PASTEL_BUTTER.ink);
             }
         }
         IconName::Wifi => {
@@ -2718,35 +2710,24 @@ fn paint_pastel(paint: &mut PaintCtx, name: IconName, g: &Grid) {
             p.rect(9.8, 15.4, 4.4, 4.8, 0.8, PASTEL_PAPER.soft);
         }
         IconName::User => {
-            p.circle(12.0, 9.0, 4.2, PASTEL_PERIWINKLE.base);
-            p.circle(10.6, 7.7, 1.0, Color::WHITE.with_alpha(0.35));
+            p.app_tile(PASTEL_PERIWINKLE);
+            p.circle(12.0, 9.2, 2.9, ICON_GLYPH);
             p.poly(
                 &[
-                    (4.8, 20.6),
-                    (5.6, 17.6),
-                    (8.4, 15.2),
-                    (15.6, 15.2),
-                    (18.4, 17.6),
-                    (19.2, 20.6),
+                    (6.8, 17.8),
+                    (7.5, 15.5),
+                    (9.6, 13.8),
+                    (14.4, 13.8),
+                    (16.5, 15.5),
+                    (17.2, 17.8),
                 ],
-                PASTEL_PERIWINKLE.base,
+                ICON_GLYPH,
             );
-            p.rect(9.4, 16.4, 5.2, 1.2, 0.6, PASTEL_PERIWINKLE.soft);
         }
         IconName::Info => {
-            p.circle(12.0, 12.0, 8.7, PASTEL_SKY.base);
-            p.arc(
-                12.0,
-                12.0,
-                7.5,
-                198.0,
-                248.0,
-                8,
-                1.2,
-                Color::WHITE.with_alpha(0.45),
-            );
-            p.circle(12.0, 7.9, 1.35, ICON_GLYPH);
-            p.rect(11.1, 10.6, 1.8, 6.2, 0.9, ICON_GLYPH);
+            p.app_tile(PASTEL_SKY);
+            p.circle(12.0, 8.0, 1.4, ICON_GLYPH);
+            p.rect(10.9, 10.7, 2.2, 6.3, 1.1, ICON_GLYPH);
         }
         IconName::Bell => {
             p.poly(
@@ -2767,17 +2748,15 @@ fn paint_pastel(paint: &mut PaintCtx, name: IconName, g: &Grid) {
             p.circle(12.0, 19.0, 1.35, PASTEL_BUTTER.ink);
         }
         IconName::App => {
-            // Dwa nachodzące na siebie okna — uniwersalna ikona aplikacji.
-            p.rect(3.2, 4.4, 12.8, 11.2, 2.4, PASTEL_SKY.base);
-            p.rect(4.6, 7.6, 10.0, 6.6, 1.4, PASTEL_PAPER.soft);
-            for x in [5.8, 7.0, 8.2] {
-                p.circle(x, 6.0, 0.55, PASTEL_PAPER.soft);
+            // Uniwersalny kafelek aplikacji z oknem w środku.
+            p.app_tile(PASTEL_PERIWINKLE);
+            p.rect(5.6, 6.8, 12.8, 10.6, 2.2, ICON_GLYPH);
+            p.rect(5.6, 6.8, 12.8, 3.0, 1.6, PASTEL_PERIWINKLE.soft);
+            for x in [7.6, 9.2, 10.8] {
+                p.circle(x, 8.3, 0.6, PASTEL_PERIWINKLE.ink);
             }
-            p.rect(8.8, 8.2, 12.0, 11.2, 2.4, PASTEL_LILAC.base);
-            p.rect(10.2, 11.4, 9.2, 6.6, 1.4, PASTEL_PAPER.soft);
-            for x in [11.4, 12.6, 13.8] {
-                p.circle(x, 9.8, 0.55, PASTEL_PAPER.soft);
-            }
+            p.rect(7.6, 11.6, 8.8, 1.5, 0.75, PASTEL_PERIWINKLE.base.with_alpha(0.45));
+            p.rect(7.6, 14.2, 6.0, 1.5, 0.75, PASTEL_PERIWINKLE.base.with_alpha(0.32));
         }
         IconName::Brightness => {
             for k in 0..8 {
@@ -2843,29 +2822,25 @@ fn paint_pastel(paint: &mut PaintCtx, name: IconName, g: &Grid) {
             }
         }
         IconName::Code => {
-            p.stroke(&[(9.2, 6.8), (3.8, 12.0), (9.2, 17.2)], 2.6, PASTEL_SKY.ink);
-            p.stroke(
-                &[(14.8, 6.8), (20.2, 12.0), (14.8, 17.2)],
-                2.6,
-                PASTEL_SKY.ink,
-            );
-            p.line(13.5, 4.8, 10.5, 19.2, 2.2, PASTEL_ROSE.ink);
+            p.app_tile(PASTEL_PERIWINKLE);
+            p.stroke(&[(9.6, 8.4), (5.8, 12.0), (9.6, 15.6)], 1.9, ICON_GLYPH);
+            p.stroke(&[(14.4, 8.4), (18.2, 12.0), (14.4, 15.6)], 1.9, ICON_GLYPH);
+            p.line(13.0, 7.2, 11.0, 16.8, 1.7, PASTEL_PERIWINKLE.soft);
         }
         IconName::Image => {
-            p.rect(3.0, 4.5, 18.0, 15.0, 2.4, PASTEL_PAPER.soft);
-            p.rect(4.6, 6.1, 14.8, 11.8, 1.5, PASTEL_SKY.base);
-            p.circle(8.6, 10.0, 1.9, PASTEL_BUTTER.base);
+            p.app_tile(PASTEL_SKY);
+            p.rect(5.4, 6.6, 13.2, 10.8, 2.0, ICON_GLYPH);
+            p.circle(9.2, 10.0, 1.45, PASTEL_BUTTER.base);
             p.poly(
                 &[
-                    (4.6, 17.4),
-                    (9.6, 11.2),
-                    (13.0, 14.8),
-                    (15.4, 12.2),
-                    (19.4, 17.4),
+                    (6.6, 16.2),
+                    (10.2, 11.6),
+                    (12.8, 14.3),
+                    (14.8, 12.3),
+                    (17.4, 16.2),
                 ],
                 PASTEL_MINT.base,
             );
-            p.outline(3.0, 4.5, 18.0, 15.0, 2.4, 1.2, PASTEL_PAPER.ink);
         }
         IconName::Attachment => {
             let mut pts = vec![(13.3, 7.2), (13.3, 16.2)];
@@ -2909,9 +2884,8 @@ fn paint_pastel(paint: &mut PaintCtx, name: IconName, g: &Grid) {
             p.line(4.2, 4.2, 19.8, 19.8, 1.7, PASTEL_ROSE.ink);
         }
         IconName::Video => {
-            p.rect(3.0, 5.4, 18.0, 13.2, 2.8, PASTEL_LILAC.base);
-            p.rect(4.2, 6.6, 15.6, 1.2, 0.6, Color::WHITE.with_alpha(0.28));
-            p.poly(&[(9.6, 8.6), (16.4, 12.0), (9.6, 15.4)], ICON_GLYPH);
+            p.app_tile(PASTEL_LILAC);
+            p.poly(&[(9.0, 7.2), (17.2, 12.0), (9.0, 16.8)], ICON_GLYPH);
         }
         IconName::Document => {
             p.rect(6.0, 3.0, 13.0, 18.0, 1.8, PASTEL_PAPER.soft);
@@ -2927,20 +2901,19 @@ fn paint_pastel(paint: &mut PaintCtx, name: IconName, g: &Grid) {
             }
         }
         IconName::Calculator => {
-            p.rect(5.0, 3.0, 14.0, 18.0, 2.8, PASTEL_MINT.base);
-            p.rect(7.0, 5.4, 10.0, 3.8, 1.0, PASTEL_MINT.soft);
-            p.line(8.4, 7.3, 15.6, 7.3, 0.9, PASTEL_MINT.ink);
+            p.app_tile(PASTEL_MINT);
+            p.rect(6.8, 6.2, 10.4, 3.8, 1.2, ICON_GLYPH);
+            p.line(8.4, 8.1, 15.6, 8.1, 1.0, PASTEL_MINT.ink);
             for (x, y) in [
-                (8.5, 12.5),
-                (12.0, 12.5),
-                (15.5, 12.5),
-                (8.5, 16.5),
-                (12.0, 16.5),
-                (15.5, 16.5),
+                (8.6, 12.8),
+                (12.0, 12.8),
+                (15.4, 12.8),
+                (8.6, 16.2),
+                (12.0, 16.2),
             ] {
-                p.circle(x, y, 1.15, PASTEL_PAPER.soft);
+                p.circle(x, y, 1.2, ICON_GLYPH);
             }
-            p.circle(15.5, 16.5, 1.15, PASTEL_ROSE.base);
+            p.circle(15.4, 16.2, 1.3, PASTEL_ROSE.base);
         }
         IconName::Game => {
             p.app_tile(PASTEL_ROSE);
@@ -2951,19 +2924,19 @@ fn paint_pastel(paint: &mut PaintCtx, name: IconName, g: &Grid) {
             p.circle(17.2, 14.2, 1.3, PASTEL_ROSE.ink);
         }
         IconName::Archive => {
-            p.rect(3.0, 9.0, 18.0, 11.0, 1.9, PASTEL_PEACH.base);
-            p.rect(3.0, 5.0, 18.0, 5.0, 1.9, PASTEL_PEACH.soft);
-            p.rect(9.0, 3.0, 6.0, 4.7, 1.1, PASTEL_PEACH.ink);
-            p.line(3.6, 9.2, 20.4, 9.2, 1.0, PASTEL_PEACH.ink);
+            p.app_tile(PASTEL_PEACH);
+            p.rect(5.8, 8.8, 12.4, 9.0, 1.8, ICON_GLYPH);
+            p.rect(5.2, 6.4, 13.6, 3.2, 1.4, PASTEL_PEACH.soft);
+            p.rect(10.0, 11.4, 4.0, 2.2, 0.9, PASTEL_PEACH.ink);
         }
         IconName::Printer => {
-            p.rect(7.0, 3.2, 10.0, 5.0, 0.9, PASTEL_PAPER.soft);
-            p.rect(3.0, 8.4, 18.0, 8.4, 2.2, PASTEL_SKY.base);
-            p.rect(4.4, 9.6, 5.0, 1.0, 0.5, Color::WHITE.with_alpha(0.4));
-            p.rect(7.0, 13.8, 10.0, 6.4, 0.9, PASTEL_PAPER.soft);
-            p.line(8.4, 16.0, 15.6, 16.0, 1.0, PASTEL_PAPER.ink);
-            p.line(8.4, 17.6, 15.6, 17.6, 1.0, PASTEL_PAPER.ink);
-            p.circle(6.0, 11.2, 0.9, PASTEL_PAPER.soft);
+            p.app_tile(PASTEL_SKY);
+            p.rect(8.4, 5.6, 7.2, 3.6, 0.9, PASTEL_SKY.soft);
+            p.rect(5.6, 8.8, 12.8, 6.2, 1.8, ICON_GLYPH);
+            p.rect(8.2, 13.4, 7.6, 4.8, 0.9, PASTEL_SKY.soft);
+            p.line(9.6, 15.2, 14.4, 15.2, 0.95, PASTEL_SKY.ink);
+            p.line(9.6, 16.6, 14.4, 16.6, 0.95, PASTEL_SKY.ink);
+            p.circle(7.6, 11.0, 0.8, PASTEL_SKY.ink);
         }
         IconName::Bluetooth => {
             p.stroke(
@@ -2980,34 +2953,30 @@ fn paint_pastel(paint: &mut PaintCtx, name: IconName, g: &Grid) {
             );
         }
         IconName::Monitor => {
-            p.rect(3.0, 4.5, 18.0, 12.0, 2.4, PASTEL_SKY.base);
-            p.rect(4.6, 6.1, 14.8, 8.8, 1.3, PASTEL_SKY.soft);
-            p.rect(5.8, 7.3, 7.0, 1.0, 0.5, Color::WHITE.with_alpha(0.5));
-            p.line(12.0, 16.5, 12.0, 19.0, 1.9, PASTEL_SKY.ink);
-            p.line(8.4, 19.8, 15.6, 19.8, 1.9, PASTEL_SKY.ink);
+            p.app_tile(PASTEL_SKY);
+            p.rect(5.4, 6.4, 13.2, 9.0, 1.8, ICON_GLYPH);
+            p.rect(6.8, 7.8, 10.4, 6.2, 1.0, PASTEL_SKY.soft);
+            p.line(12.0, 15.4, 12.0, 17.6, 1.7, ICON_GLYPH);
+            p.line(9.2, 17.9, 14.8, 17.9, 1.7, ICON_GLYPH);
         }
         IconName::Screenshot => {
-            p.rect(3.0, 7.0, 18.0, 12.0, 2.4, PASTEL_SKY.base);
-            p.rect(9.0, 4.5, 6.0, 3.4, 1.0, PASTEL_SKY.base);
-            p.rect(4.4, 8.2, 4.2, 1.0, 0.5, Color::WHITE.with_alpha(0.35));
-            p.circle(12.0, 13.0, 3.7, PASTEL_PAPER.soft);
-            p.circle(12.0, 13.0, 2.3, PASTEL_SKY.ink);
-            p.circle(13.1, 11.9, 0.65, PASTEL_PAPER.soft);
-            p.circle(18.0, 9.6, 1.1, PASTEL_BUTTER.base);
+            p.app_tile(PASTEL_SKY);
+            p.rect(5.6, 8.4, 12.8, 8.8, 2.0, ICON_GLYPH);
+            p.rect(9.4, 6.4, 5.2, 2.6, 1.0, ICON_GLYPH);
+            p.circle(12.0, 12.8, 2.8, PASTEL_SKY.base);
+            p.circle(12.0, 12.8, 1.4, ICON_GLYPH);
+            p.circle(16.0, 10.2, 0.85, PASTEL_BUTTER.base);
         }
         IconName::Record => {
             p.circle(12.0, 12.0, 7.4, PASTEL_ROSE.soft);
             p.circle(12.0, 12.0, 4.6, PASTEL_ROSE.base);
         }
         IconName::Sliders => {
-            for (y, knob_x, color) in [
-                (7.0, 14.8, PASTEL_ROSE.base),
-                (12.0, 8.8, PASTEL_SKY.base),
-                (17.0, 13.4, PASTEL_MINT.base),
-            ] {
-                p.line(4.0, y, 20.0, y, 2.0, PASTEL_PERIWINKLE.base);
-                p.circle(knob_x, y, 2.4, color);
-                p.circle(knob_x, y, 0.95, PASTEL_PAPER.soft);
+            p.app_tile(PASTEL_PERIWINKLE);
+            for (y, knob_x) in [(8.2, 14.6), (12.0, 9.2), (15.8, 13.6)] {
+                p.line(6.2, y, 17.8, y, 1.7, ICON_GLYPH);
+                p.circle(knob_x, y, 1.9, ICON_GLYPH);
+                p.circle(knob_x, y, 0.85, PASTEL_PERIWINKLE.ink);
             }
         }
         IconName::Play => {
@@ -3045,38 +3014,61 @@ fn paint_pastel(paint: &mut PaintCtx, name: IconName, g: &Grid) {
             p.outline(3.8, 3.8, 16.4, 16.4, 8.2, 1.2, PASTEL_PERIWINKLE.ink);
         }
         IconName::Lock => {
+            p.app_tile(PASTEL_BUTTER);
             p.stroke(
                 &[
-                    (8.0, 11.0),
-                    (8.0, 8.0),
-                    (9.0, 6.4),
-                    (12.0, 5.8),
-                    (15.0, 6.4),
-                    (16.0, 8.0),
-                    (16.0, 11.0),
+                    (9.0, 11.2),
+                    (9.0, 8.8),
+                    (9.8, 7.4),
+                    (12.0, 6.9),
+                    (14.2, 7.4),
+                    (15.0, 8.8),
+                    (15.0, 11.2),
                 ],
-                1.9,
-                PASTEL_PERIWINKLE.ink,
+                1.7,
+                ICON_GLYPH,
             );
-            p.rect(5.0, 11.0, 14.0, 9.5, 2.2, PASTEL_BUTTER.base);
-            p.rect(6.4, 12.2, 3.4, 1.0, 0.5, Color::WHITE.with_alpha(0.4));
-            p.circle(12.0, 15.2, 1.4, PASTEL_BUTTER.soft);
+            p.rect(7.0, 11.0, 10.0, 7.2, 2.0, ICON_GLYPH);
+            p.circle(12.0, 14.4, 1.2, PASTEL_BUTTER.ink);
         }
         IconName::Shield => {
+            p.app_tile(PASTEL_SKY);
             p.poly(
                 &[
-                    (12.0, 3.4),
-                    (19.5, 6.2),
-                    (19.0, 12.0),
-                    (16.8, 16.6),
-                    (12.0, 20.6),
-                    (7.2, 16.6),
-                    (5.0, 12.0),
-                    (4.5, 6.2),
+                    (12.0, 6.0),
+                    (17.6, 8.1),
+                    (17.2, 12.3),
+                    (15.5, 15.7),
+                    (12.0, 18.4),
+                    (8.5, 15.7),
+                    (6.8, 12.3),
+                    (6.4, 8.1),
                 ],
-                PASTEL_SKY.base,
+                ICON_GLYPH,
             );
-            p.stroke(&[(8.6, 11.8), (11.2, 14.4), (15.8, 8.8)], 2.0, ICON_GLYPH);
+            p.stroke(
+                &[(9.6, 12.1), (11.4, 13.9), (14.7, 10.0)],
+                1.7,
+                PASTEL_SKY.ink,
+            );
+        }
+        IconName::Component => {
+            // Kafelek wtyczek Luny — izometryczny sześcian w stylu pozostałych aplikacji.
+            p.app_tile(PASTEL_LILAC);
+            p.poly(
+                &[
+                    (12.0, 5.8),
+                    (17.8, 9.0),
+                    (17.8, 15.0),
+                    (12.0, 18.2),
+                    (6.2, 15.0),
+                    (6.2, 9.0),
+                ],
+                ICON_GLYPH,
+            );
+            p.line(12.0, 12.0, 17.8, 9.0, 1.3, PASTEL_LILAC.base);
+            p.line(12.0, 12.0, 6.2, 9.0, 1.3, PASTEL_LILAC.base);
+            p.line(12.0, 12.0, 12.0, 18.2, 1.3, PASTEL_LILAC.base);
         }
         _ => {}
     }

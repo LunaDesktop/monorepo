@@ -1,10 +1,10 @@
 # Luna Media (`luna-media`)
 
 Przeglądarka obrazów, plików RAW, filmów i PDF-ów środowiska Luna, zbudowana na libLunie
-(`libluna-platform` + `libluna-widgets`), bez GTK. Obrazy PNG/JPEG/SVG są
-dekodowane natywnie, RAW-y pokazują osadzony podgląd, a pozostałe formaty i filmy —
-przez `ffmpeg`. Strony PDF renderuje poppler. Dźwięk trafia do PipeWire/PulseAudio
-przez `pw-play` (albo `paplay`).
+(`libluna-platform` + `libluna-widgets`), bez GTK. Obrazy PNG/JPEG/SVG oraz GIF-y
+(także animowane) są dekodowane natywnie, RAW-y pokazują osadzony podgląd,
+a pozostałe formaty i filmy — przez `ffmpeg`. Strony PDF renderuje poppler. Dźwięk
+trafia do PipeWire/PulseAudio przez `pw-play` (albo `paplay`).
 
 ![Galeria](images/luna-media.png)
 
@@ -28,6 +28,10 @@ przez `pw-play` (albo `paplay`).
 **Podgląd obrazów**
 - dopasowanie do okna, powiększenie `+`/`-` i rolką myszy, przesuwanie przeciąganiem,
   `0` = dopasuj, `1` = rzeczywisty rozmiar, dwuklik przełącza jedno i drugie;
+- **animowane GIF-y** odtwarzają się same (opóźnienia klatek i pętla z pliku),
+  a pasek stanu pokazuje numer klatki („klatka 3/15”); dekoder jest wbudowany,
+  więc działa bez `ffmpeg`; limit pamięci (128 MiB) i liczby klatek (600) chroni
+  przed ogromnymi animacjami — w razie potrzeby klatki są skalowane;
 - poprzedni/następny plik (`←`/`→`, strzałki na krawędziach), zawijanie playlisty;
 - pokaz slajdów (`S` lub `Space`) z odstępem z konfiguracji; pomija filmy;
 - panel szczegółów pokazuje wymiary i ścieżkę.
@@ -81,7 +85,8 @@ jest wolniejsze niż 30 fps; `ffprobe` daje wymiary, czas i kodek;
 | Rodzaj | Obsługa |
 |---|---|
 | PNG, JPEG, SVG | natywnie (`tiny-skia`, `jpeg-decoder`, `resvg`) |
-| GIF, WebP, BMP, TIFF, AVIF, HEIC, ICO, JXL | przez `ffmpeg` (pierwsza klatka) |
+| GIF (z animacją) | natywnie (wbudowany dekoder w `gif.rs` — bez `ffmpeg`) |
+| WebP, BMP, TIFF, AVIF, HEIC, ICO, JXL | przez `ffmpeg` (pierwsza klatka) |
 | RAW aparatów (CR2, CR3, NEF, ARW, DNG, ORF, RW2, RAF, PEF, SRW…) | osadzony podgląd JPEG + pełna demozajka `dcraw_emu` (LibRaw) |
 | PDF | `pdfinfo` + `pdftocairo` (render), `pdftotext` (warstwa tekstowa) |
 | MP4, MKV, WebM, AVI, MOV, OGV, FLV, WMV, MPEG, TS, 3GP | `ffmpeg` + `ffprobe` |
@@ -91,8 +96,8 @@ Poppler to zwykle pakiet `poppler` (PaganOS/Arch) albo `poppler-utils`
 (Debian/Ubuntu); `dcraw_emu` (LibRaw) jest potrzebny do pełnej demozajki RAW,
 ale bez niego działają osadzone podglądy JPEG.
 
-Bez `ffmpeg`/`ffprobe` galeria nadal pokazuje miniatury PNG/JPEG/SVG, ale filmy
-i egzotyczne obrazy zgłoszą czytelny błąd zamiast crasha. Bez popplera PDF-y
+Bez `ffmpeg`/`ffprobe` galeria nadal pokazuje miniatury PNG/JPEG/SVG/GIF (z animacją),
+ale filmy i egzotyczne obrazy zgłoszą czytelny błąd zamiast crasha. Bez popplera PDF-y
 pokażą komunikat o brakującym `pdfinfo`/`pdftocairo`. To świadoma decyzja
 jak w Luna Files (archiwa przez `bsdtar`/`7z`): nie linkujemy libav ani libpoppler.
 
@@ -104,6 +109,7 @@ jak w Luna Files (archiwa przez `bsdtar`/`7z`): nie linkujemy libav ani libpoppl
 | `places.rs` | katalogi XDG i miejsca w panelu bocznym |
 | `prefs.rs` | trwałe ustawienia (`muted`, `slideshow_secs`, `last_dir`) |
 | `decode.rs` | dekodowanie obrazów (natywnie/ffmpeg), RAW (osadzony JPEG) i stron PDF |
+| `gif.rs` | natywny dekoder GIF: LZW, palety, przezroczystość, interlacing, disposal, animacja |
 | `thumb.rs` | kolejka miniatur w tle z pamięcią podręczną |
 | `video.rs` | `ffprobe`, potoki `ffmpeg`, odtwarzacz, pauza/przewijanie, dźwięk |
 | `app.rs` | stan, nawigacja, podgląd, pokaz slajdów, pętla klatki |
@@ -145,8 +151,8 @@ bo wymaga `ffmpeg` i `ffprobe`; nie uruchamiamy go w zwykłym `cargo test`.
 
 ## Ograniczenia / następne kroki
 
-- GIF-y są na razie statyczne (pierwsza klatka); animacja wymaga strumienia klatek
-  jak w odtwarzaczu wideo.
+- Animacja GIF nie ma pauzy/wyszukiwania klatek — odtwarzanie biegnie według opóźnień
+  z pliku (można je zatrzymać tylko zamykając podgląd pliku).
 - Orientacja EXIF w JPEG jest ignorowana (ścieżka `ffmpeg` ją respektuje).
 - RAW to domyślnie podgląd osadzony; pełna demozajka jest dostępna automatycznie
   dla małych podglądów i z menu „Rozwiń RAW w pełnej jakości”.

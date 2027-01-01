@@ -2171,6 +2171,72 @@ pub fn run() -> Result<(), Box<dyn Error>> {
         }
         frame.set_title(app.window_title());
         crate::ui::handle_events(&mut app, frame.events, frame.size, &frame.theme, frame.text);
+        for event in frame.events {
+            if let libluna_core::Event::MenuAction(action) = event {
+                match action.as_str() {
+                    "file.new" => app.menu_action(0),
+                    "file.open" => app.menu_action(1),
+                    "file.save" => app.menu_action(2),
+                    "file.save_as" => app.menu_action(3),
+                    "file.close_tab" => app.menu_action(4),
+                    "file.open_folder" => app.menu_action(14),
+                    "edit.undo" => app.menu_action(10),
+                    "edit.redo" => app.menu_action(11),
+                    "edit.find" => app.menu_action(6),
+                    "edit.replace" => app.menu_action(7),
+                    "edit.goto" => app.menu_action(8),
+                    "view.workspace" => app.menu_action(13),
+                    "view.plugins" => app.menu_action(MENU_PLUGINS),
+                    "view.settings" => app.menu_action(MENU_SETTINGS),
+                    "help.about" => app.menu_action(MENU_ABOUT),
+                    _ => {}
+                }
+            }
+        }
+        {
+            use libluna_core::{GlobalMenu, GlobalMenuItem as Item};
+            let menu = GlobalMenu::new(app.tr("Luna Editor"))
+                .menu(
+                    app.tr("File"),
+                    vec![
+                        Item::action("file.new", app.tr("New file")).shortcut("Ctrl+N"),
+                        Item::action("file.open", app.tr("Open file")).shortcut("Ctrl+O"),
+                        Item::action("file.open_folder", app.tr("Open folder")),
+                        Item::separator(),
+                        Item::action("file.save", app.tr("Save")).shortcut("Ctrl+S"),
+                        Item::action("file.save_as", app.tr("Save as…")).shortcut("Ctrl+Shift+S"),
+                        Item::separator(),
+                        Item::action("file.close_tab", app.tr("Close tab")).shortcut("Ctrl+W"),
+                    ],
+                )
+                .menu(
+                    app.tr("Edit"),
+                    vec![
+                        Item::action("edit.undo", app.tr("Undo")).shortcut("Ctrl+Z"),
+                        Item::action("edit.redo", app.tr("Redo")).shortcut("Ctrl+Shift+Z"),
+                        Item::separator(),
+                        Item::action("edit.find", app.tr("Find")).shortcut("Ctrl+F"),
+                        Item::action("edit.replace", app.tr("Replace")).shortcut("Ctrl+H"),
+                        Item::action("edit.goto", app.tr("Go to line")).shortcut("Ctrl+G"),
+                    ],
+                )
+                .menu(
+                    app.tr("View"),
+                    vec![
+                        Item::action("view.workspace", app.tr("Toggle workspace"))
+                            .shortcut("Ctrl+B")
+                            .checked(app.workspace.visible),
+                        Item::separator(),
+                        Item::action("view.plugins", app.tr("Plugins…")).shortcut("Ctrl+Shift+P"),
+                        Item::action("view.settings", app.tr("Settings")).shortcut("Ctrl+,"),
+                    ],
+                )
+                .menu(
+                    app.tr("Help"),
+                    vec![Item::action("help.about", app.tr("About"))],
+                );
+            frame.set_global_menu(&menu);
+        }
         if let Some(text) = app.clipboard_text.take() {
             frame.copy_to_clipboard(text);
         }

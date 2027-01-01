@@ -217,6 +217,12 @@ impl PluginHost {
         if self.last_check.elapsed() < Duration::from_secs(1) {
             return;
         }
+        self.reload_if_changed_now();
+    }
+
+    /// Immediate variant of [`PluginHost::reload_if_changed`] for event-driven
+    /// surfaces (desktop) that must react to settings or prefs edits at once.
+    pub fn reload_if_changed_now(&mut self) {
         self.last_check = Instant::now();
         let stamp = dir_stamp(self.manager.plugins_dir());
         let prefs_stamp = dir_stamp(&libluna_plugins::PluginPrefs::path(
@@ -236,6 +242,16 @@ impl PluginHost {
         }
     }
 
+    /// Notifies the background worker that preferences were changed by this
+    /// host (e.g. context menu removed a desktop widget or moved it to another
+    /// monitor). The worker reloads `prefs.json` and re-renders widgets.
+    pub fn apply_prefs_change(&mut self) {
+        self.prefs_stamp = dir_stamp(&libluna_plugins::PluginPrefs::path(
+            self.manager.config_dir(),
+        ));
+        self.worker.generation = self.worker.generation.wrapping_add(1);
+    }
+
     fn has_active_plugins_for(&self, placement: Placement) -> bool {
         self.manager.plugins().iter().any(|plugin| {
             plugin.manifest.placements.contains(&placement)
@@ -245,6 +261,52 @@ impl PluginHost {
                     .preference(&plugin.manifest.id)
                     .allows_placement(placement, &plugin.manifest.placements)
         })
+    }
+
+    /// Ensures the background worker will render `placement` soon.
+    fn enqueue_render(&mut self, placement: Placement, locale: &str) {
+        self.worker.ensure_spawned(
+            self.manager.plugins_dir().to_path_buf(),
+            self.manager.config_dir().to_path_buf(),
+        );
+        let generation = self.worker.generation;
+        let (lock, cv) = &*self.worker.shared;
+        if let Ok(mut guard) = lock.lock() {
+            let needs_refresh = match guard.latest.get(&placement) {
+                Some(entry) => {
+                    entry.locale != locale
+                        || entry.generation != generation
+                        || entry.rendered_at.elapsed() >= ASYNC_REFRESH_POLL
+                }
+                None => true,
+            };
+            if needs_refresh
+                && !guard.in_flight.contains(&placement)
+                && !guard.pending.iter().any(|job| job.placement == placement)
+            {
+                guard.pending.push(PendingJob {
+                    placement,
+                    locale: locale.to_owned(),
+                    reload_generation: generation,
+                });
+                cv.notify_one();
+            }
+        }
+    }
+
+    /// Pre-renders popup placements in the background while their popups are
+    /// closed, without touching the shared „hidden on desktop” popup state.
+    ///
+    /// Karty wtyczek w Quick Panelu/kalendarzu są gotowe już przy otwarciu,
+    /// zamiast czekać na pierwsze (często sieciowe) wykonanie Lua.
+    pub fn warm(&mut self, placements: &[Placement], locale: &str) {
+        self.reload_if_changed_now();
+        for placement in placements {
+            if *placement == Placement::Desktop || !self.has_active_plugins_for(*placement) {
+                continue;
+            }
+            self.enqueue_render(*placement, locale);
+        }
     }
 
     pub fn render(&mut self, placement: Placement, locale: &str) -> Vec<RenderedWidget> {

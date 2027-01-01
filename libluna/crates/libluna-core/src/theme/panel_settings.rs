@@ -69,15 +69,18 @@ pub enum PanelLook {
     Luna,
     /// Floating, rounded bar with a margin from the screen edge.
     Floating,
+    /// Split layout: fixed top menu & tray bar plus a separate floating dock.
+    Split,
 }
 
 impl PanelLook {
-    pub const ALL: [PanelLook; 2] = [PanelLook::Luna, PanelLook::Floating];
+    pub const ALL: [PanelLook; 3] = [PanelLook::Luna, PanelLook::Floating, PanelLook::Split];
 
     pub fn key(self) -> &'static str {
         match self {
             Self::Luna => "luna",
             Self::Floating => "floating",
+            Self::Split => "split",
         }
     }
 
@@ -87,6 +90,7 @@ impl PanelLook {
             // `macos`/`mac`/`dock` to starsze nazwy pływającego paska —
             // czytamy je dalej, żeby nie resetować zapisanych ustawień.
             "floating" | "float" | "macos" | "mac" | "macos-like" | "dock" => Some(Self::Floating),
+            "split" | "rozdzielony" | "split-bar" | "menubar" => Some(Self::Split),
             _ => None,
         }
     }
@@ -134,6 +138,8 @@ pub struct PanelSettings {
     pub position: PanelPosition,
     pub look: PanelLook,
     pub tray: TrayStyle,
+    /// Show the active application's Global Menu in the top bar.
+    pub global_menu: bool,
 }
 
 impl Default for PanelSettings {
@@ -142,11 +148,35 @@ impl Default for PanelSettings {
             position: PanelPosition::Top,
             look: PanelLook::Luna,
             tray: TrayStyle::Icons,
+            global_menu: false,
         }
     }
 }
 
 impl PanelSettings {
+    /// Whether the desktop shell is currently showing the Global Menu bar.
+    ///
+    /// In [`PanelLook::Split`] the top bar is always horizontal, so Global Menu is available
+    /// regardless of dock edge; in `Luna`/`Floating` it is available on horizontal bars.
+    pub fn shows_global_menu(self) -> bool {
+        self.global_menu
+            && match self.look {
+                PanelLook::Split => true,
+                PanelLook::Luna | PanelLook::Floating => self.position.is_horizontal(),
+            }
+    }
+
+    /// Screen edge for the floating dock when [`PanelLook::Split`] is active.
+    ///
+    /// The top bar always owns the top edge in Split mode, so `PanelPosition::Top`
+    /// places the dock at the bottom while `Bottom`, `Left`, and `Right` are respected.
+    pub fn dock_position(self) -> PanelPosition {
+        match self.position {
+            PanelPosition::Top => PanelPosition::Bottom,
+            other => other,
+        }
+    }
+
     pub fn config_path() -> Option<PathBuf> {
         config_file("panel.conf")
     }
@@ -160,6 +190,7 @@ impl PanelSettings {
 
     pub fn parse(text: &str) -> Self {
         let mut out = Self::default();
+        let mut global_menu_explicit = false;
         for (key, value) in parse_pairs(text) {
             match key.as_str() {
                 "position" => {
@@ -177,8 +208,18 @@ impl PanelSettings {
                         out.tray = tray;
                     }
                 }
+                "global_menu" | "global-menu" | "globalmenu" => {
+                    global_menu_explicit = true;
+                    out.global_menu = matches!(
+                        value.trim().to_ascii_lowercase().as_str(),
+                        "1" | "true" | "yes" | "on" | "tak"
+                    );
+                }
                 _ => {}
             }
+        }
+        if !global_menu_explicit && out.look == PanelLook::Split {
+            out.global_menu = true;
         }
         out
     }
@@ -187,14 +228,17 @@ impl PanelSettings {
         format!(
             "# Luna — panel\n\
              # position: top | bottom | left | right\n\
-             # look: luna | floating\n\
+             # look: luna | floating | split\n\
              # tray: icons | labels\n\
+             # global_menu: true | false\n\
              position = {}\n\
              look = {}\n\
-             tray = {}\n",
+             tray = {}\n\
+             global_menu = {}\n",
             self.position.key(),
             self.look.key(),
-            self.tray.key()
+            self.tray.key(),
+            self.global_menu
         )
     }
 
@@ -225,15 +269,37 @@ mod tests {
     #[test]
     fn round_trips_all_positions() {
         for position in PanelPosition::ALL {
-            for tray in TrayStyle::ALL {
-                let settings = PanelSettings {
-                    position,
-                    look: PanelLook::Floating,
-                    tray,
-                };
-                assert_eq!(PanelSettings::parse(&settings.render()), settings);
+            for look in PanelLook::ALL {
+                for tray in TrayStyle::ALL {
+                    for global_menu in [false, true] {
+                        let settings = PanelSettings {
+                            position,
+                            look,
+                            tray,
+                            global_menu,
+                        };
+                        assert_eq!(PanelSettings::parse(&settings.render()), settings);
+                    }
+                }
             }
         }
+    }
+
+    #[test]
+    fn split_mode_enables_global_menu_and_places_dock_away_from_top() {
+        let parsed = PanelSettings::parse("look = split\nposition = top\n");
+        assert!(parsed.global_menu);
+        assert!(parsed.shows_global_menu());
+        assert_eq!(parsed.dock_position(), PanelPosition::Bottom);
+        assert_eq!(
+            PanelSettings {
+                position: PanelPosition::Left,
+                ..parsed
+            }
+            .dock_position(),
+            PanelPosition::Left
+        );
+        assert_eq!(PanelLook::from_key("rozdzielony"), Some(PanelLook::Split));
     }
 
     #[test]

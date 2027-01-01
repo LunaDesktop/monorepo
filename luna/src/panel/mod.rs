@@ -13,8 +13,8 @@ use libluna_core::{Color, IconTheme, Point, Rect, Size, Theme};
 use libluna_i18n::LunaI18n;
 use libluna_render::{ImageData, TextEngine, TextLayout};
 use libluna_widgets::{
-    frosted_bg, glass, paint_icon, paint_icon_themed, paint_named_icon, paint_panel_edge,
-    paint_panel_shadow, Hover, IconName, PaintCtx, Surface,
+    frosted_bg, glass, paint_icon_themed, paint_named_icon, paint_panel_edge, paint_panel_shadow,
+    Hover, IconName, PaintCtx, Surface,
 };
 
 use std::cell::RefCell;
@@ -28,9 +28,13 @@ use crate::power::PowerAction;
 use crate::toplevels::Task;
 use crate::tray::{TrayIcon, TrayItem, TrayMenuRow, TrayStatus};
 
+pub mod dock;
+pub mod global_menu;
 pub mod launcher;
 pub mod quick;
 
+pub use dock::*;
+pub use global_menu::*;
 pub use launcher::*;
 pub use quick::*;
 
@@ -115,6 +119,10 @@ pub struct PanelState {
     pub security: SecurityIndicators,
     /// Wskaźnik, którego panel jest aktualnie otwarty (podświetlenie akcentem).
     pub active_indicator: Option<IndicatorKind>,
+    /// Aktywne Global Menu wyświetlane po lewej stronie górnego paska (`None` = taskbar).
+    pub global_menu: Option<libluna_core::GlobalMenu>,
+    /// Aktualnie otwarta pozycja Global Menu (do podświetlenia na pasku).
+    pub global_menu_open: Option<GlobalMenuBarHit>,
 }
 
 /// Cache zdjęcia profilowego — odświeżany co ~2 s, bez dekodowania PNG na każdą klatkę.
@@ -329,6 +337,8 @@ impl PanelState {
             tray_labels: false,
             security: SecurityIndicators::default(),
             active_indicator: None,
+            global_menu: None,
+            global_menu_open: None,
         }
     }
 
@@ -669,6 +679,8 @@ pub enum ActivePopup {
     Tray,
     /// Menu kontekstowe pozycji tray’a (DBusMenu).
     TrayContext,
+    /// Rozwijane menu z górnego paska Global Menu.
+    GlobalMenu,
 }
 
 /// Prostokąt sekcji zegara na środku paska.
@@ -1371,8 +1383,9 @@ pub fn paint_volume_popup(
     }
 
     // Suwak na pasku głośności (thumb)
-    let thumb_x =
-        (slider_track.x() + fill_w).clamp(slider_track.x() + 8.0, slider_track.right() - 8.0);
+    let lo = slider_track.x() + 8.0;
+    let hi = (slider_track.right() - 8.0).max(lo);
+    let thumb_x = (slider_track.x() + fill_w).clamp(lo, hi);
     let thumb_rect = Rect::from_xywh(thumb_x - 8.0, slider_track.center().y - 8.0, 16.0, 16.0);
     ctx.scene.fill_rounded_rect(thumb_rect, 8.0, Color::WHITE);
     ctx.scene
@@ -2675,7 +2688,7 @@ pub fn popup_bounding_rect(
         ActivePopup::Quick => Some(quick_panel_rect(bar, theme)),
         ActivePopup::Tray => Some(tray_menu_rect(bar, theme, text, state)),
         // Menu kontekstowe tray’a ma prostokąt zależny od klikniętej ikony.
-        ActivePopup::TrayContext => None,
+        ActivePopup::TrayContext | ActivePopup::GlobalMenu => None,
     }
 }
 
@@ -2705,7 +2718,7 @@ pub fn popup_trigger_rect(
                 .last()
                 .map(|(r, _)| *r)
         }),
-        ActivePopup::TrayContext => None,
+        ActivePopup::TrayContext | ActivePopup::GlobalMenu => None,
     }
 }
 
@@ -4103,19 +4116,43 @@ fn ellipsize_left(
     format!("{dots}{tail}")
 }
 
+/// Wspólne rysowanie ikony aplikacji (taskbar, dock, launcher): najpierw
+/// oryginalna ikona `.desktop` z aktywnego zestawu (poza trybem monochromatycznym),
+/// a potem spójna wektorowa ikona Luny.
+pub(super) fn paint_app_icon(
+    ctx: &mut PaintCtx,
+    theme_icon: Option<&str>,
+    fallback: IconName,
+    rect: Rect,
+    color: Color,
+    icon_theme: IconTheme,
+) {
+    if !icon_theme.is_monochrome() && paint_named_icon(ctx, theme_icon, rect) {
+        return;
+    }
+    paint_icon_themed(ctx, fallback, rect, color, icon_theme);
+}
+
+/// Rozwiązuje nazwę ikony z pliku `.desktop` dla `app_id` okna (taskbar i dock).
+pub(super) fn task_theme_icon(app_id: &str) -> Option<String> {
+    crate::apps::icon_name_for_app_id(app_id)
+        .or_else(|| (!app_id.trim().is_empty()).then(|| app_id.to_owned()))
+}
+
 /// Ikona okna w taskbarze: najpierw oryginalna ikona aplikacji, potem wektorowa.
 ///
 /// `app_id` z kompozytora nie zawsze jest nazwą ikony, dlatego próbujemy
 /// dopasować wpis `.desktop` (`Icon=gparted`, `Icon=net.lutris.Lutris`…).
 fn paint_task_icon(ctx: &mut PaintCtx, task: &Task, rect: Rect, color: Color) {
-    let theme_icon = crate::apps::icon_name_for_app_id(&task.app_id)
-        .or_else(|| (!task.app_id.trim().is_empty()).then(|| task.app_id.clone()));
-    if let Some(name) = theme_icon {
-        if paint_named_icon(ctx, Some(&name), rect) {
-            return;
-        }
-    }
-    paint_icon(ctx, task_icon(task), rect, color);
+    let theme_icon = task_theme_icon(&task.app_id);
+    paint_app_icon(
+        ctx,
+        theme_icon.as_deref(),
+        task_icon(task),
+        rect,
+        color,
+        libluna_core::icons::active_icon_theme(),
+    );
 }
 
 /// Rysuje przycisk okna w taskbarze — **płasko**: bez wypełnienia i obwódki,
@@ -4378,8 +4415,11 @@ fn paint_panel_items(panel: &PanelState, hover: &Hover, ctx: &mut PaintCtx, rect
     // ── Środek: zegar + data ──
     // Liczymy go **przed** taskbarem: przyciski okien muszą się zatrzymać przed datą.
     let clock_r = clock_rect(rect, t, ctx.text, panel);
-    // Taskbar: przyciski okien; przy braku okien — tytuł (podglądy headless).
-    if panel.tasks.is_empty() {
+    // Global Menu zastępuje taskbar po lewej stronie paska (tryb Rozdzielony / global_menu).
+    if let Some(menu) = &panel.global_menu {
+        paint_global_menu_bar(ctx, rect, panel, menu, panel.global_menu_open, hover);
+    } else if panel.tasks.is_empty() {
+        // Taskbar: przyciski okien; przy braku okien — tytuł (podglądy headless).
         let max = (clock_r.x() - t.spacing.md - x).max(0.0);
         let title = ellipsize(&panel.title, max, body, weight::NORMAL, ctx.text);
         ctx.label_left(x, cy, &title, body, weight::NORMAL, t.colors.dim_text);
@@ -4624,7 +4664,7 @@ fn paint_security_indicators(
         .stroke_rounded_rect(chip, t.radius.small, 1.0, t.colors.border);
     let mut ix = chip.x() + 6.0;
     for (icon, color) in icons {
-        paint_icon(
+        panel_icon(
             ctx,
             icon,
             Rect::from_xywh(
@@ -4674,7 +4714,7 @@ pub fn paint_security_dialog(
     let icon_rect = Rect::from_xywh(card.x() + pad, card.y() + pad, icon_sz, icon_sz);
     ctx.scene
         .fill_rounded_rect(icon_rect, icon_sz / 2.0, t.colors.accent.scale_alpha(0.14));
-    paint_icon(
+    panel_icon(
         ctx,
         icon,
         Rect::from_xywh(
@@ -4834,7 +4874,7 @@ pub fn paint_security_details(
                 Rect::from_xywh(rect.x(), rect.center().y - icon_sz / 2.0, icon_sz, icon_sz);
             ctx.scene
                 .fill_rounded_rect(icon_rect, icon_sz / 2.0, row.color.scale_alpha(0.14));
-            paint_icon(
+            panel_icon(
                 ctx,
                 row.icon,
                 Rect::from_xywh(
@@ -5247,6 +5287,8 @@ mod tests {
         GRID_COLS,
     };
     use super::*;
+    use crate::system::BatteryStatus;
+    use libluna_core::ThemePreference;
     use libluna_render::{Scene, TextEngine};
 
     fn area() -> Rect {
@@ -7227,6 +7269,9 @@ pub fn task_at_at(
     state: &PanelState,
     p: Point,
 ) -> Option<usize> {
+    if state.global_menu.is_some() {
+        return None;
+    }
     if position.is_vertical() {
         if p.x < bar.x() || p.x > bar.right() {
             return None;

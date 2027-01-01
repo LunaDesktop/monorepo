@@ -222,6 +222,10 @@ impl AlertDialog {
     }
 
     pub fn paint(&self, ctx: &mut PaintCtx, size: Size) {
+        self.paint_with_pointer(ctx, size, None);
+    }
+
+    pub fn paint_with_pointer(&self, ctx: &mut PaintCtx, size: Size, pointer: Option<Point>) {
         let theme = *ctx.theme;
         let lines = self.wrapped_lines(&theme, ctx.text);
         let r = {
@@ -251,7 +255,8 @@ impl AlertDialog {
             } else {
                 crate::button::ButtonVariant::Default
             };
-            let button = crate::button::Button::new(label).variant(variant);
+            let mut button = crate::button::Button::new(label).variant(variant);
+            button.set_hovered(pointer.is_some_and(|p| br.contains(p)));
             button.paint(ctx, *br);
         }
     }

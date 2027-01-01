@@ -1,12 +1,12 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">
-  <rect x="3.2" y="4.4" width="12.8" height="11.2" rx="2.4" fill="#6fbbf2"/>
-  <rect x="4.6" y="7.6" width="10" height="6.6" rx="1.4" fill="#fcfaf4"/>
-  <circle cx="5.8" cy="6" r="0.55" fill="#fcfaf4"/>
-  <circle cx="7" cy="6" r="0.55" fill="#fcfaf4"/>
-  <circle cx="8.2" cy="6" r="0.55" fill="#fcfaf4"/>
-  <rect x="8.8" y="8.2" width="12" height="11.2" rx="2.4" fill="#ad8bf0"/>
-  <rect x="10.2" y="11.4" width="9.2" height="6.6" rx="1.4" fill="#fcfaf4"/>
-  <circle cx="11.4" cy="9.8" r="0.55" fill="#fcfaf4"/>
-  <circle cx="12.6" cy="9.8" r="0.55" fill="#fcfaf4"/>
-  <circle cx="13.8" cy="9.8" r="0.55" fill="#fcfaf4"/>
+  <rect x="2.4" y="2.4" width="19.2" height="19.2" rx="5.6" fill="#96afec"/>
+  <rect x="4.8" y="3.2" width="14.4" height="5.6" rx="2.8" fill="#ffffff" fill-opacity="0.161"/>
+  <rect x="4" y="19.2" width="16" height="1.2" rx="0.6" fill="#415899" fill-opacity="0.102"/>
+  <rect x="5.6" y="6.8" width="12.8" height="10.6" rx="2.2" fill="#fffdf8"/>
+  <rect x="5.6" y="6.8" width="12.8" height="3" rx="1.5" fill="#e1e9ff"/>
+  <circle cx="7.6" cy="8.3" r="0.6" fill="#415899"/>
+  <circle cx="9.2" cy="8.3" r="0.6" fill="#415899"/>
+  <circle cx="10.8" cy="8.3" r="0.6" fill="#415899"/>
+  <rect x="7.6" y="11.6" width="8.8" height="1.5" rx="0.75" fill="#96afec" fill-opacity="0.451"/>
+  <rect x="7.6" y="14.2" width="6" height="1.5" rx="0.75" fill="#96afec" fill-opacity="0.322"/>
 </svg>

@@ -256,7 +256,16 @@ const EXPORTS: &[Export] = &[
         art: Art::Icon(IconName::Monitor),
         context: "devices",
         name: "video-display",
-        aliases: &[("devices", "computer")],
+        aliases: &[
+            ("devices", "computer"),
+            ("apps", "utilities-system-monitor"),
+        ],
+    },
+    Export {
+        art: Art::Icon(IconName::Component),
+        context: "apps",
+        name: "luna-plugin",
+        aliases: &[("apps", "application-x-addon")],
     },
     Export {
         art: Art::Icon(IconName::Screenshot),

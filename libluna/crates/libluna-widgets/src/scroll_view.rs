@@ -5,7 +5,7 @@
 //! ([`ScrollView::paint_scrollbar`]) and handles the wheel ([`ScrollView::on_scroll`]) and
 //! dragging the "thumb" ([`ScrollView::begin_drag`] / [`ScrollView::drag_to`] / [`ScrollView::end_drag`]).
 
-use libluna_core::{Point, Rect, Theme};
+use libluna_core::{Event, Point, Rect, Theme};
 
 use crate::ctx::PaintCtx;
 
@@ -136,6 +136,29 @@ impl ScrollView {
         true
     }
 
+    /// Handles both [`Event::Scroll`] (smooth glide) and [`Event::ScrollStop`]
+    /// (touchpad kinetic inertia fling) when the event position lies inside `viewport`.
+    ///
+    /// `scale_y` scales `scroll.notches_y()` into logical pixels (e.g. `SCROLL_STEP`,
+    /// or `64.0` to use raw `scroll.dy` pixels directly).
+    pub fn handle_scroll_smooth(
+        &mut self,
+        event: &Event,
+        viewport: Rect,
+        scale_y: f64,
+        reduced_motion: bool,
+    ) -> bool {
+        match event {
+            Event::Scroll(scroll) if viewport.contains(scroll.position) => {
+                self.on_scroll_smooth(scroll.notches_y() * scale_y, viewport, reduced_motion)
+            }
+            Event::ScrollStop { position, vy, .. } if viewport.contains(*position) => {
+                self.fling(*vy, viewport, reduced_motion)
+            }
+            _ => false,
+        }
+    }
+
     /// Adds momentum inertia (`velocity_px_per_sec`, positive = scroll down).
     ///
     /// Decays exponentially during [`Self::tick`] and stops cleanly at the content bounds.
@@ -215,8 +238,11 @@ impl ScrollView {
         }
         let m = theme.metrics.scrollview;
         let track_h = viewport.height();
-        let frac = (viewport.height() / self.content_height).clamp(0.0, 1.0);
-        let thumb_h = (track_h * frac).clamp(m.min_thumb, track_h);
+        if track_h <= 1.0 || self.content_height <= 0.0 {
+            return None;
+        }
+        let frac = (track_h / self.content_height).clamp(0.0, 1.0);
+        let thumb_h = (track_h * frac).clamp(m.min_thumb.min(track_h), track_h);
         let max = self.max_offset(viewport);
         let t = if max > 0.0 { self.offset / max } else { 0.0 };
         let y = viewport.y() + t * (track_h - thumb_h);
@@ -384,6 +410,17 @@ mod tests {
         assert!(!s.is_scrollable(viewport()));
         assert!(!s.on_scroll(50.0, viewport()));
         assert!(s.thumb_rect(viewport(), &Theme::light()).is_none());
+    }
+
+    #[test]
+    fn thumb_rect_never_panics_on_tiny_or_zero_viewport() {
+        let theme = Theme::light();
+        let mut s = ScrollView::new();
+        s.set_content_height(500.0);
+        assert!(s.thumb_rect(Rect::from_xywh(0.0, 0.0, 200.0, 0.0), &theme).is_none());
+        let tiny = Rect::from_xywh(0.0, 0.0, 200.0, 10.0);
+        let thumb = s.thumb_rect(tiny, &theme).unwrap();
+        assert!(thumb.height() > 0.0 && thumb.height() <= tiny.height());
     }
 
     #[test]

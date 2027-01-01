@@ -4033,6 +4033,13 @@ impl SettingsApp {
             }
             Action::SetPanelLook(look) => {
                 self.panel.look = look;
+                if look == libluna_core::PanelLook::Split {
+                    self.panel.global_menu = true;
+                }
+                self.save_panel_settings();
+            }
+            Action::SetGlobalMenu(enabled) => {
+                self.panel.global_menu = enabled;
                 self.save_panel_settings();
             }
             Action::SetDecorationsPreference(preference) => {
@@ -5117,6 +5124,46 @@ pub fn run() -> Result<(), Box<dyn Error>> {
 
         // Motyw z bieżących ustawień; zmiana dostępności oznacza go do przeliczenia.
         ui::handle_events(&mut app, frame.events, frame.size, &frame.theme, frame.text);
+        for event in frame.events {
+            if let libluna_core::Event::MenuAction(action) = event {
+                match action.as_str() {
+                    "page.appearance" => app.go_to(Page::Appearance),
+                    "page.desktop" => app.go_to(Page::General),
+                    "page.displays" => app.go_to(Page::Displays),
+                    "page.network" => app.go_to(Page::Network),
+                    "page.sound" => app.go_to(Page::Sound),
+                    "page.about" => app.go_to(Page::About),
+                    "view.search" => app.nav_query.set_focused(true),
+                    "file.close" => app.pending.close = true,
+                    _ => {}
+                }
+            }
+        }
+        {
+            use libluna_core::{GlobalMenu, GlobalMenuItem as Item};
+            let menu = GlobalMenu::new(app.title.clone())
+                .menu(
+                    app.tr("Settings"),
+                    vec![
+                        Item::action("page.appearance", app.tr("Appearance")),
+                        Item::action("page.desktop", app.tr("Desktop and Panel")),
+                        Item::action("page.displays", app.tr("Displays")),
+                        Item::action("page.network", app.tr("Network")),
+                        Item::action("page.sound", app.tr("Sound")),
+                        Item::separator(),
+                        Item::action("file.close", app.tr("Close")).shortcut("Ctrl+Q"),
+                    ],
+                )
+                .menu(
+                    app.tr("View"),
+                    vec![
+                        Item::action("view.search", app.tr("Search")).shortcut("Ctrl+F"),
+                        Item::separator(),
+                        Item::action("page.about", app.tr("About")),
+                    ],
+                );
+            frame.set_global_menu(&menu);
+        }
 
         // Ctrl+C/X w polach tekstowych → systemowy schowek; Ctrl+V → odczyt.
         if let Some(text) = app.clipboard_text.take() {
@@ -5127,7 +5174,12 @@ pub fn run() -> Result<(), Box<dyn Error>> {
             frame.paste_from_clipboard();
         }
 
+        let scroll_anim =
+            app.scroll.tick(frame.delta_time()) | app.info_scroll.tick(frame.delta_time());
         ui::paint(&app, frame.scene, frame.size, &frame.theme, frame.text);
+        if scroll_anim {
+            frame.request_frame();
+        }
 
         if app.status.is_animating() {
             app.status.advance(frame.delta_time(), 2.5);

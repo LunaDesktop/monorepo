@@ -4,7 +4,7 @@ version = 3
 
 [[package]]
 name = "libluna-i18n"
-version = "0.5.1"
+version = "0.5.2"
 
 [[package]]
 name = "luna-i18n"
@@ -15,7 +15,7 @@ dependencies = [
 
 [[package]]
 name = "luna-package"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "luna-i18n",
 ]

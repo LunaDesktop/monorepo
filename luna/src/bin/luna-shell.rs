@@ -26,7 +26,9 @@ use libluna_core::{
     Size, ThemePreference,
 };
 use libluna_i18n::LunaI18n;
-use libluna_platform::{run, AppConfig, Frame, InputRegion, LayerConfig};
+use libluna_platform::{
+    run, Anchor, AppConfig, Frame, InputRegion, Layer, LayerConfig, WakeHandle,
+};
 use libluna_plugins::Placement;
 use libluna_render::SoftwareRenderer;
 use libluna_widgets::{Hover, IconName, PaintCtx};
@@ -165,7 +167,25 @@ fn main() -> Result<(), Box<dyn Error>> {
     // zarezerwować miejsce na właściwej krawędzi. Zmiana w Ustawieniach wymaga
     // ponownego uruchomienia powłoki (robimy to automatycznie, patrz niżej).
     let mut panel_settings = PanelSettings::load();
-    let panel_position = panel_settings.position;
+    let split_mode = panel_settings.look == PanelLook::Split;
+    let panel_position = if split_mode {
+        PanelPosition::Top
+    } else {
+        panel_settings.position
+    };
+    let dock_position = panel_settings.dock_position();
+    let dock_bridge: Option<std::sync::Arc<DockBridge>> = if split_mode {
+        let bridge = std::sync::Arc::new(DockBridge::new());
+        spawn_dock_thread(dock_position, std::sync::Arc::clone(&bridge), system_dark);
+        Some(bridge)
+    } else {
+        None
+    };
+    let dock_bridge_shutdown = dock_bridge.clone();
+    let mut last_dock_sig: u64 = 0;
+    let mut global_menu_client: Option<luna::global_menu::GlobalMenuClient> = None;
+    let mut global_menu_open: Option<panel::GlobalMenuBarHit> = None;
+    let mut global_menu_hover: Option<usize> = None;
     let layer = match panel_position {
         PanelPosition::Top => {
             LayerConfig::top_chrome("luna-shell", THICKNESS as u32, IDLE_CHROME_THICKNESS)
@@ -223,6 +243,9 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut hover = Hover::new();
     // Wtyczki Lua (widgety) — ładowane z ~/.local/share/luna/plugins.
     let mut plugin_host = PluginHost::new();
+    // Wstępne renderowanie widgetów popupów w tle (Quick Panel, kalendarz),
+    // żeby karty pojawiały się od razu po otwarciu.
+    let mut plugin_warm_next = Instant::now();
 
     // Język mógł zmienić się w Ustawieniach — odbuduj etykiety, które są cachowane.
     let mut animating_popup = ActivePopup::None;
@@ -382,6 +405,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut launcher_listener_started = false;
     let mut launcher_was_open = false;
     let mut popup_was_open = false;
+    let mut launcher_dismissed_at: Option<Instant> = None;
     // Zrzuty zapisane przez Selene czekają tutaj na toast (gniazdo → wątek UI).
     //
     // Screenshots saved by Selene wait here for a toast (socket → UI thread).
@@ -483,52 +507,42 @@ fn main() -> Result<(), Box<dyn Error>> {
             // każdy otwarty popup (launcher, Quick Panel, Wi-Fi, kalendarz…).
             if animating_popup != ActivePopup::None && target_progress > 0.0 {
                 target_progress = 0.0;
+                launcher_dismissed_at = Some(Instant::now());
                 frame.request_frame();
             }
-        }
-        // Tell Selene when a panel popup / the launcher opens or closes so it
-        // can dismiss it on an outside click and hand keyboard focus to the
-        // shell while the launcher is visible.
-        //
-        // Informujemy Selene o otwarciu/zamknięciu popupu lub launchera, żeby
-        // mógł go zamknąć kliknięciem poza powłoką i przekazać focus klawiatury.
-        let popup_open = animating_popup != ActivePopup::None && target_progress > 0.0;
-        if popup_open != popup_was_open {
-            control_send(if popup_open {
-                "panel-popup-opened"
-            } else {
-                "panel-popup-closed"
-            });
-            popup_was_open = popup_open;
-        }
-        let launcher_open = animating_popup == ActivePopup::Launcher && target_progress > 0.0;
-        if launcher_open != launcher_was_open {
-            control_send(if launcher_open {
-                "launcher-opened"
-            } else {
-                "launcher-closed"
-            });
-            launcher_was_open = launcher_open;
         }
         if toplevels.is_none() {
             let plugin_wake = frame.waker();
             plugin_host.set_waker(move || plugin_wake.wake());
             toplevels = luna::toplevels::Toplevels::spawn(Some(frame.waker()));
+            global_menu_client = Some(luna::global_menu::GlobalMenuClient::spawn(Some(
+                frame.waker(),
+            )));
+            if let Some(bridge) = &dock_bridge {
+                bridge.set_shell_waker(frame.waker());
+            }
         }
         // Ustawienia panelu czytamy najwyżej raz na sekundę — wygląd zmienia się
-        // od razu, a krawędź wymaga restartu powierzchni.
+        // od razu, a krawędź / przełączenie trybu Rozdzielony wymaga restartu powierzchni.
         if panel_checked.elapsed() >= std::time::Duration::from_secs(1) {
             panel_checked = Instant::now();
             let fresh = PanelSettings::load();
-            if fresh.position != panel_position {
+            let fresh_split = fresh.look == PanelLook::Split;
+            let layout_changed = fresh_split != split_mode
+                || (split_mode && fresh.dock_position() != dock_position)
+                || (!split_mode && fresh.position != panel_position);
+            if layout_changed {
+                if let Some(bridge) = &dock_bridge {
+                    bridge.shutdown();
+                }
                 restart_flag.store(true, std::sync::atomic::Ordering::Relaxed);
                 frame.close();
                 return;
             }
             panel_settings.look = fresh.look;
-            // Styl tray’a działa na żywo (bez restartu) — wcześniej zmiana
-            // „Ikona i nazwa” była widoczna dopiero po ponownym zalogowaniu.
+            // Styl tray’a i Global Menu działają na żywo (bez restartu).
             panel_settings.tray = fresh.tray;
+            panel_settings.global_menu = fresh.global_menu;
         }
         // A floating bar would overlap a maximized window. When anything is
         // maximized, fall back to the classic full-width Luna bar.
@@ -1205,6 +1219,64 @@ fn main() -> Result<(), Box<dyn Error>> {
             (ActivePopup::Quick, true) => Some(IndicatorKind::User),
             _ => None,
         };
+        // Obsługa poleceń z pływającego Docka (tryb Rozdzielony).
+        if let Some(bridge) = &dock_bridge {
+            for cmd in bridge.take_commands() {
+                match cmd {
+                    DockCommand::ToggleLauncher => {
+                        let just_dismissed = launcher_dismissed_at
+                            .is_some_and(|t| t.elapsed() < Duration::from_millis(180));
+                        if animating_popup == ActivePopup::Launcher && target_progress > 0.0 {
+                            target_progress = 0.0;
+                        } else if !just_dismissed {
+                            animating_popup = ActivePopup::Launcher;
+                            caret_epoch = Instant::now();
+                            target_progress = 1.0;
+                        }
+                    }
+                    DockCommand::ActivateTask(idx) => {
+                        if let Some(tl) = &toplevels {
+                            tl.activate(idx);
+                        }
+                    }
+                    DockCommand::LaunchApp(idx) => {
+                        if let Some(app) = apps.get(idx) {
+                            launch_app_entry(&mut launcher, app);
+                        }
+                    }
+                }
+            }
+            let dsig = dock_sync_signature(apps_stamp, &launcher.pinned, &state.tasks);
+            if dsig != last_dock_sig {
+                last_dock_sig = dsig;
+                let launcher_lbl = i18n.borrow().tr("Applications").to_owned();
+                let dock_items =
+                    panel::build_dock_items(&apps, &launcher.pinned, &state.tasks, &launcher_lbl);
+                bridge.set_items(dock_items);
+            }
+        }
+        // Global Menu na górnym pasku (zawsze w trybie Rozdzielony lub gdy włączone w Ustawieniach).
+        let active_global_menu =
+            if panel_settings.shows_global_menu() && panel_position.is_horizontal() {
+                let active = global_menu_client.as_ref().and_then(|c| c.current());
+                let gm = active
+                    .as_ref()
+                    .map(|a| a.menu.clone())
+                    .unwrap_or_else(|| libluna_core::GlobalMenu::new("Luna"));
+                state.global_menu = Some(gm);
+                if animating_popup != ActivePopup::GlobalMenu || target_progress <= 0.0 {
+                    global_menu_open = None;
+                    global_menu_hover = None;
+                }
+                state.global_menu_open = global_menu_open;
+                active
+            } else {
+                state.global_menu = None;
+                state.global_menu_open = None;
+                global_menu_open = None;
+                global_menu_hover = None;
+                None
+            };
         launcher.caret_visible =
             ((Instant::now().duration_since(caret_epoch).as_millis() / 530) % 2) == 0;
 
@@ -1224,6 +1296,13 @@ fn main() -> Result<(), Box<dyn Error>> {
         for ev in frame.events {
             hover.handle_event(ev);
             match ev {
+                // Utrata fokusu klawiatury (`wl_keyboard.leave`) po kliknięciu innego okna
+                // lub pulpitu zamyka otwarty launcher niezależnie od kanału `luna-shell.sock`.
+                Event::Window(libluna_core::WindowEvent::Focused(false)) => {
+                    if animating_popup == ActivePopup::Launcher && target_progress > 0.0 {
+                        target_progress = 0.0;
+                    }
+                }
                 // Kursor opuścił powierzchnię — czyścimy też hover listy aplikacji.
                 Event::PointerLeave => {
                     launcher.hover = None;
@@ -1244,6 +1323,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                         && !launcher.search.is_empty()
                     {
                         launcher.clear_search();
+                        launcher_scroll_target = 0.0;
                     } else if animating_popup != ActivePopup::None {
                         target_progress = 0.0;
                     }
@@ -1316,9 +1396,14 @@ fn main() -> Result<(), Box<dyn Error>> {
                             // Escape closes the launcher, just like clicking outside.
                             target_progress = 0.0;
                         }
-                        0xff52 | 0xff54 => {
-                            let dy = if ke.keysym == 0xff52 { -1 } else { 1 };
-                            let entries = launcher.entries(&apps);
+                        0xff52 | 0xff54 | 0xff55 | 0xff56 => {
+                            let dy = match ke.keysym {
+                                0xff52 => -1,
+                                0xff54 => 1,
+                                0xff55 => -5, // PageUp
+                                _ => 5,       // PageDown
+                            };
+                            let entries = launcher.entries_cached(&apps);
                             launcher.navigate_entries(&entries, dy);
                             panel::ensure_selection_visible(
                                 &apps,
@@ -1327,16 +1412,20 @@ fn main() -> Result<(), Box<dyn Error>> {
                                 &frame.theme,
                                 text,
                             );
+                            launcher_scroll_target = launcher.scroll;
                         }
                         0xff51 | 0xff53 => {
-                            // Lewo/prawo przełącza chipy kategorii.
+                            // Lewo/prawo przełącza chipy kategorii (gdy pasek chipów jest widoczny).
                             //
-                            // Left/right cycle the category chips.
-                            let dx = if ke.keysym == 0xff51 { -1 } else { 1 };
-                            launcher.cycle_category(&apps, dx);
+                            // Left/right cycle the category chips while the chip row is visible.
+                            if launcher.search.trim().is_empty() {
+                                let dx = if ke.keysym == 0xff51 { -1 } else { 1 };
+                                launcher.cycle_category(&apps, dx);
+                                launcher_scroll_target = 0.0;
+                            }
                         }
                         0xff0d | 0xff8d => {
-                            let entries = launcher.entries(&apps);
+                            let entries = launcher.entries_cached(&apps);
                             if let Some(index) = launcher.selected_entry_index(&entries) {
                                 let close = activate_launcher_entry(
                                     &mut launcher,
@@ -1483,9 +1572,17 @@ fn main() -> Result<(), Box<dyn Error>> {
                             && vertical
                             && se.dy != 0.0
                         {
-                            let qrect =
-                                panel::quick_panel_rect_at(bar, panel_position, &frame.theme);
-                            let ql = panel::quick_layout(qrect, &frame.theme);
+                            let quick_sections = panel::QuickSections {
+                                has_brightness: brightness_state.is_some(),
+                                has_media: media.current().is_some(),
+                            };
+                            let qrect = panel::quick_panel_rect_for(
+                                bar,
+                                panel_position,
+                                &frame.theme,
+                                quick_sections,
+                            );
+                            let ql = panel::quick_layout_for(qrect, &frame.theme, quick_sections);
                             let delta = if se.dy < 0.0 { 5 } else { -5 };
                             if panel::quick_slider_hit_rect(ql.volume).contains(se.position) {
                                 nudge_volume(&mut volume_pct, &mut volume_sync_until, delta);
@@ -1551,18 +1648,43 @@ fn main() -> Result<(), Box<dyn Error>> {
                         Some(SliderDrag::QuickVolume)
                             if animating_popup == ActivePopup::Quick && target_progress > 0.0 =>
                         {
-                            let qrect =
-                                panel::quick_panel_rect_at(bar, panel_position, &frame.theme);
-                            let value = panel::quick_volume_value(qrect, &frame.theme, *position);
+                            let quick_sections = panel::QuickSections {
+                                has_brightness: brightness_state.is_some(),
+                                has_media: media.current().is_some(),
+                            };
+                            let qrect = panel::quick_panel_rect_for(
+                                bar,
+                                panel_position,
+                                &frame.theme,
+                                quick_sections,
+                            );
+                            let value = panel::quick_volume_value_for(
+                                qrect,
+                                &frame.theme,
+                                quick_sections,
+                                *position,
+                            );
                             local_volume(&mut volume_pct, &mut volume_sync_until, value);
                         }
                         Some(SliderDrag::QuickBrightness)
                             if animating_popup == ActivePopup::Quick && target_progress > 0.0 =>
                         {
-                            let qrect =
-                                panel::quick_panel_rect_at(bar, panel_position, &frame.theme);
-                            let value =
-                                panel::quick_brightness_value(qrect, &frame.theme, *position);
+                            let quick_sections = panel::QuickSections {
+                                has_brightness: brightness_state.is_some(),
+                                has_media: media.current().is_some(),
+                            };
+                            let qrect = panel::quick_panel_rect_for(
+                                bar,
+                                panel_position,
+                                &frame.theme,
+                                quick_sections,
+                            );
+                            let value = panel::quick_brightness_value_for(
+                                qrect,
+                                &frame.theme,
+                                quick_sections,
+                                *position,
+                            );
                             local_brightness(
                                 &mut brightness_state,
                                 &mut brightness_sync_until,
@@ -1584,6 +1706,41 @@ fn main() -> Result<(), Box<dyn Error>> {
                         // Popup zamknięty w trakcie przeciągania — koniec gestu.
                         Some(_) => slider_drag = None,
                         None => {}
+                    }
+                }
+
+                // Hover-scrubbing między pozycjami Global Menu na górnym pasku + podświetlenie listy.
+                Event::PointerMotion { position, .. }
+                    if animating_popup == ActivePopup::GlobalMenu && target_progress > 0.0 =>
+                {
+                    if let Some(gm) = &state.global_menu {
+                        if let Some(bar_hit) =
+                            panel::global_menu_bar_hit(bar, theme, text, &state, gm, *position)
+                        {
+                            if global_menu_open != Some(bar_hit) {
+                                global_menu_open = Some(bar_hit);
+                                state.global_menu_open = global_menu_open;
+                                global_menu_hover = None;
+                            }
+                        } else if let Some(target) = global_menu_open {
+                            let items = global_menu_items_for(
+                                gm,
+                                target,
+                                active_global_menu.as_ref(),
+                                &state.tasks,
+                                &i18n.borrow(),
+                            );
+                            if let Some(anchor) =
+                                panel::global_menu_anchor_rect(bar, theme, text, &state, gm, target)
+                            {
+                                let bounds = Rect::from_size(size);
+                                let drop_r = panel::global_menu_dropdown_rect(
+                                    anchor, &items, bounds, theme, text,
+                                );
+                                global_menu_hover =
+                                    panel::global_menu_dropdown_hit(drop_r, &items, *position);
+                            }
+                        }
                     }
                 }
 
@@ -1671,7 +1828,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                         text,
                         pe.position,
                     ) {
-                        let entries = launcher.entries(&apps);
+                        let entries = launcher.entries_cached(&apps);
                         if let Some(panel::LauncherEntry::App { index }) = entries.get(entry_index)
                         {
                             let app_index = *index;
@@ -1959,6 +2116,13 @@ fn main() -> Result<(), Box<dyn Error>> {
                     let security_chip =
                         panel::security_chip_rect_at(bar, panel_position, theme, text, &state);
                     let is_security = in_bar && security_chip.is_some_and(|r| r.contains(pos));
+                    let clicked_global_menu = (in_bar && panel_position.is_horizontal())
+                        .then(|| {
+                            state.global_menu.as_ref().and_then(|gm| {
+                                panel::global_menu_bar_hit(bar, theme, text, &state, gm, pos)
+                            })
+                        })
+                        .flatten();
 
                     // Gdy któreś menu jest otwarte (lub animowane)
                     if animating_popup != ActivePopup::None && target_progress > 0.0 {
@@ -2130,9 +2294,81 @@ fn main() -> Result<(), Box<dyn Error>> {
                                     }
                                 }
                             }
+                            ActivePopup::GlobalMenu => {
+                                if let Some(hit) = clicked_global_menu {
+                                    if global_menu_open == Some(hit) {
+                                        target_progress = 0.0;
+                                    } else {
+                                        global_menu_open = Some(hit);
+                                        state.global_menu_open = global_menu_open;
+                                        global_menu_hover = None;
+                                    }
+                                    handled = true;
+                                } else if let (Some(gm), Some(target)) =
+                                    (&state.global_menu, global_menu_open)
+                                {
+                                    let items = global_menu_items_for(
+                                        gm,
+                                        target,
+                                        active_global_menu.as_ref(),
+                                        &state.tasks,
+                                        &i18n.borrow(),
+                                    );
+                                    if let Some(anchor) = panel::global_menu_anchor_rect(
+                                        bar, theme, text, &state, gm, target,
+                                    ) {
+                                        let drop_r = panel::global_menu_dropdown_rect(
+                                            anchor,
+                                            &items,
+                                            Rect::from_size(size),
+                                            theme,
+                                            text,
+                                        );
+                                        if let Some(row) =
+                                            panel::global_menu_dropdown_hit(drop_r, &items, pos)
+                                        {
+                                            if let Some(libluna_core::GlobalMenuItem::Action {
+                                                id,
+                                                ..
+                                            }) = items.get(row)
+                                            {
+                                                if target == panel::GlobalMenuBarHit::AppName {
+                                                    run_builtin_global_menu_action(
+                                                        id,
+                                                        &state.tasks,
+                                                        toplevels.as_ref(),
+                                                        &mut animating_popup,
+                                                        &mut target_progress,
+                                                        &mut caret_epoch,
+                                                    );
+                                                } else if let (Some(client), Some(active)) = (
+                                                    global_menu_client.as_ref(),
+                                                    active_global_menu.as_ref(),
+                                                ) {
+                                                    client.activate(&active.source, id);
+                                                    target_progress = 0.0;
+                                                } else {
+                                                    target_progress = 0.0;
+                                                }
+                                            }
+                                            handled = true;
+                                        } else if drop_r.contains(pos) {
+                                            handled = true;
+                                        }
+                                    }
+                                }
+                            }
                             ActivePopup::Quick => {
-                                let qrect =
-                                    panel::quick_panel_rect_at(bar, panel_position, &frame.theme);
+                                let quick_sections = panel::QuickSections {
+                                    has_brightness: brightness_state.is_some(),
+                                    has_media: media.current().is_some(),
+                                };
+                                let qrect = panel::quick_panel_rect_for(
+                                    bar,
+                                    panel_position,
+                                    &frame.theme,
+                                    quick_sections,
+                                );
                                 let locale = i18n.borrow().language_code().to_owned();
                                 let plugin_hit = popup_widget_at(
                                     &mut plugin_host,
@@ -2146,7 +2382,8 @@ fn main() -> Result<(), Box<dyn Error>> {
                                     open_plugin_view(&id);
                                     target_progress = 0.0;
                                     handled = true;
-                                } else if let Some(hit) = panel::quick_hit(qrect, &frame.theme, pos)
+                                } else if let Some(hit) =
+                                    panel::quick_hit_for(qrect, &frame.theme, quick_sections, pos)
                                 {
                                     if stats {
                                         eprintln!("luna-shell: quick {:?}", hit);
@@ -2333,14 +2570,19 @@ fn main() -> Result<(), Box<dyn Error>> {
                                         target_progress = 0.0;
                                     }
                                     handled = true;
-                                } else if let Some(hit) = panel::launcher_sidebar_at(
-                                    larea,
-                                    &frame.theme,
-                                    text,
-                                    &launcher.chips(&apps),
-                                    pos,
-                                    &i18n.borrow(),
-                                ) {
+                                } else if let Some(hit) = if launcher.search.trim().is_empty() {
+                                    let chips = launcher.chips_cached(&apps);
+                                    panel::launcher_sidebar_at(
+                                        larea,
+                                        &frame.theme,
+                                        text,
+                                        &chips,
+                                        pos,
+                                        &i18n.borrow(),
+                                    )
+                                } else {
+                                    None
+                                } {
                                     match hit {
                                         LauncherSidebarHit::Category(category) => {
                                             launcher.category = category;
@@ -2365,6 +2607,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                                     && panel::launcher_search_clear_at(larea, pos)
                                 {
                                     launcher.clear_search();
+                                    launcher_scroll_target = 0.0;
                                     handled = true;
                                 } else if panel::launcher_search_rect(larea).contains(pos) {
                                     // Klik w pole wyszukiwania tylko ustawia fokus —
@@ -2380,7 +2623,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                                     text,
                                     pos,
                                 ) {
-                                    let entries = launcher.entries(&apps);
+                                    let entries = launcher.entries_cached(&apps);
                                     if let Some(entry) = entries.get(entry_index) {
                                         let close = activate_launcher_entry(
                                             &mut launcher,
@@ -2669,6 +2912,12 @@ fn main() -> Result<(), Box<dyn Error>> {
                                     caret_epoch = Instant::now();
                                     target_progress = 1.0;
                                 }
+                            } else if let Some(hit) = clicked_global_menu {
+                                animating_popup = ActivePopup::GlobalMenu;
+                                global_menu_open = Some(hit);
+                                state.global_menu_open = global_menu_open;
+                                global_menu_hover = None;
+                                target_progress = 1.0;
                             } else if is_clock {
                                 if animating_popup == ActivePopup::Calendar {
                                     target_progress = 0.0;
@@ -2789,6 +3038,12 @@ fn main() -> Result<(), Box<dyn Error>> {
                             launcher_scroll_target = launcher.scroll;
                             animating_popup = ActivePopup::Launcher;
                             caret_epoch = Instant::now();
+                            target_progress = 1.0;
+                        } else if let Some(hit) = clicked_global_menu {
+                            animating_popup = ActivePopup::GlobalMenu;
+                            global_menu_open = Some(hit);
+                            state.global_menu_open = global_menu_open;
+                            global_menu_hover = None;
                             target_progress = 1.0;
                         } else if is_clock {
                             cal_year = today_year;
@@ -3058,6 +3313,46 @@ fn main() -> Result<(), Box<dyn Error>> {
             }
         }
 
+        // Natychmiastowa synchronizacja stanu otwarcia/zamknięcia **po** obsłudze
+        // wszystkich zdarzeń w tej klatce, żeby:
+        // 1) zamknięcie launchera/popupu było widoczne od razu (bez 250 ms opóźnienia),
+        // 2) Selene dostał `launcher-opened` na tej samej klatce, na której otworzono
+        //    launcher (bez okna wyścigu, gdy użytkownik szybko kliknie poza kartą).
+        anim_progress = target_progress;
+        if anim_progress == 0.0 {
+            animating_popup = ActivePopup::None;
+        }
+        state.active_indicator = match (animating_popup, target_progress > 0.0) {
+            (ActivePopup::Volume, true) => Some(IndicatorKind::Volume),
+            (ActivePopup::Wifi, true) => Some(IndicatorKind::Network),
+            (ActivePopup::Notifications, true) => Some(IndicatorKind::Notifications),
+            (ActivePopup::Quick, true) => Some(IndicatorKind::User),
+            _ => None,
+        };
+        let popup_active_now = animating_popup != ActivePopup::None && target_progress > 0.0;
+        if popup_active_now != popup_was_open {
+            control_send(if popup_active_now {
+                "panel-popup-opened"
+            } else {
+                "panel-popup-closed"
+            });
+            if popup_active_now {
+                // Zmiany w Ustawieniach (włączenie/wyłączenie wtyczki w popupie)
+                // muszą być widoczne od razu przy otwarciu, bez czekania na throttling.
+                plugin_host.reload_if_changed_now();
+            }
+            popup_was_open = popup_active_now;
+        }
+        let launcher_active_now = animating_popup == ActivePopup::Launcher && target_progress > 0.0;
+        if launcher_active_now != launcher_was_open {
+            control_send(if launcher_active_now {
+                "launcher-opened"
+            } else {
+                "launcher-closed"
+            });
+            launcher_was_open = launcher_active_now;
+        }
+
         // Popupy (quick panel, Wi-Fi, tray) przechwytują całą powierzchnię, żeby
         // klik poza obrysem je zamykał. Inaczej jest z **launcherem**: to nakładka
         // wyszukiwania, więc wskaźnik musi móc wyjść poza kartę i złapać okno
@@ -3254,8 +3549,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         // zastąpiły chipy).
         //
         // Category-chip hover forces a repaint (the old view switcher is gone).
-        let launcher_view_hover = if launcher_open {
-            let chips = launcher.chips(&apps);
+        let launcher_view_hover = if launcher_open && launcher.search.trim().is_empty() {
+            let chips = launcher.chips_cached(&apps);
             hp.and_then(|p| {
                 panel::launcher_sidebar_at(larea, theme, text, &chips, p, &i18n.borrow())
             })
@@ -3273,10 +3568,15 @@ fn main() -> Result<(), Box<dyn Error>> {
             && hp.is_some_and(|p| panel::launcher_search_clear_at(larea, p));
         let quick_hover: Option<panel::QuickHit> =
             if animating_popup == ActivePopup::Quick && target_progress > 0.0 {
+                let quick_sections = panel::QuickSections {
+                    has_brightness: brightness_state.is_some(),
+                    has_media: media.current().is_some(),
+                };
                 hp.and_then(|p| {
-                    panel::quick_hit(
-                        panel::quick_panel_rect_at(bar, panel_position, theme),
+                    panel::quick_hit_for(
+                        panel::quick_panel_rect_for(bar, panel_position, theme, quick_sections),
                         theme,
+                        quick_sections,
                         p,
                     )
                 })
@@ -3320,6 +3620,20 @@ fn main() -> Result<(), Box<dyn Error>> {
         } else {
             false
         };
+        let global_menu_bar_hover = if panel_position.is_horizontal() {
+            state.global_menu.as_ref().and_then(|gm| {
+                hp.and_then(|p| panel::global_menu_bar_hit(bar, theme, text, &state, gm, p))
+            })
+        } else {
+            None
+        };
+        let global_menu_sig = (
+            state.global_menu.as_ref().map(|g| g.app_name.clone()),
+            state.global_menu.as_ref().map(|g| g.menus.len()),
+            global_menu_open,
+            global_menu_bar_hover,
+            global_menu_hover,
+        );
         let hover_targets = (
             panel_hover,
             launcher_view_hover,
@@ -3484,6 +3798,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             usize::from(security_chip_hover),
             usize::from(security_details_hover),
             (size.width.round() as u32, size.height.round() as u32),
+            global_menu_sig,
         );
 
         // Dynamiczny rozmiar powierzchni powłoki: sam pasek (56 px) w spoczynku,
@@ -3616,6 +3931,17 @@ fn main() -> Result<(), Box<dyn Error>> {
         // ── Rysowanie sceny ──
         let preference = frame.preference();
         let plugin_locale = i18n.borrow().language_code().to_owned();
+        if Instant::now() >= plugin_warm_next {
+            plugin_warm_next = Instant::now() + std::time::Duration::from_secs(2);
+            plugin_host.warm(
+                &[
+                    Placement::PopupSettings,
+                    Placement::PopupCalendar,
+                    Placement::PopupNotifications,
+                ],
+                &plugin_locale,
+            );
+        }
         let calendar_widgets = if animating_popup == ActivePopup::Calendar && anim_progress > 0.001
         {
             plugin_host.render(Placement::PopupCalendar, &plugin_locale)
@@ -3828,8 +4154,25 @@ fn main() -> Result<(), Box<dyn Error>> {
                     );
                 }
                 ActivePopup::Quick => {
+                    let now_playing = media.current();
+                    if stats && now_playing != last_media {
+                        match &now_playing {
+                            Some(m) => eprintln!("luna-shell: media: {} — {}", m.title, m.artist),
+                            None => eprintln!("luna-shell: media: brak odtwarzacza"),
+                        }
+                        last_media = now_playing.clone();
+                    }
+                    let quick_sections = panel::QuickSections {
+                        has_brightness: brightness_state.is_some(),
+                        has_media: now_playing.is_some(),
+                    };
                     let slide = (1.0 - anim_progress) * -10.0;
-                    let qrect = panel::quick_panel_rect_at(bar, panel_position, &frame.theme);
+                    let qrect = panel::quick_panel_rect_for(
+                        bar,
+                        panel_position,
+                        &frame.theme,
+                        quick_sections,
+                    );
                     let cur = Rect::from_xywh(
                         qrect.x(),
                         qrect.y() + slide,
@@ -3847,14 +4190,6 @@ fn main() -> Result<(), Box<dyn Error>> {
                         .iter()
                         .find(|t| t.action == ToggleAction::Wifi && t.active)
                         .map(|t| t.label.as_str());
-                    let now_playing = media.current();
-                    if stats && now_playing != last_media {
-                        match &now_playing {
-                            Some(m) => eprintln!("luna-shell: media: {} — {}", m.title, m.artist),
-                            None => eprintln!("luna-shell: media: brak odtwarzacza"),
-                        }
-                        last_media = now_playing.clone();
-                    }
                     let media_info = now_playing.as_ref().map(|m| panel::QuickMedia {
                         title: &m.title,
                         artist: &m.artist,
@@ -3964,6 +4299,39 @@ fn main() -> Result<(), Box<dyn Error>> {
                             &menu.rows,
                             tray_context_hover,
                         );
+                    }
+                }
+                ActivePopup::GlobalMenu => {
+                    if let (Some(gm), Some(target)) = (&state.global_menu, global_menu_open) {
+                        let items = global_menu_items_for(
+                            gm,
+                            target,
+                            active_global_menu.as_ref(),
+                            &state.tasks,
+                            &i18n.borrow(),
+                        );
+                        if let Some(anchor) = panel::global_menu_anchor_rect(
+                            bar,
+                            &frame.theme,
+                            text,
+                            &state,
+                            gm,
+                            target,
+                        ) {
+                            let drop_r = panel::global_menu_dropdown_rect(
+                                anchor,
+                                &items,
+                                Rect::from_size(size),
+                                &frame.theme,
+                                text,
+                            );
+                            panel::paint_global_menu_dropdown(
+                                &mut ctx,
+                                drop_r,
+                                &items,
+                                global_menu_hover,
+                            );
+                        }
                     }
                 }
                 ActivePopup::None => {}
@@ -4150,6 +4518,9 @@ fn main() -> Result<(), Box<dyn Error>> {
             }
         }
     });
+    if let Some(bridge) = &dock_bridge_shutdown {
+        bridge.shutdown();
+    }
     if restart.load(std::sync::atomic::Ordering::Relaxed) {
         // Pod nadzorcą sesji (`luna-session`) oddajemy sterowanie jemu — kod 75
         // oznacza „restart bez kary” i nie duplikujemy powłoki. Poza sesją
@@ -4162,6 +4533,309 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
     }
     result
+}
+
+/// Polecenia wysyłane z pływającego Docka (osobny wątek `wlr-layer-shell`) do głównej pętli powłoki.
+#[derive(Debug, Clone, Copy)]
+enum DockCommand {
+    ToggleLauncher,
+    ActivateTask(usize),
+    LaunchApp(usize),
+}
+
+struct DockBridge {
+    items: std::sync::Mutex<Vec<panel::DockItem>>,
+    commands: std::sync::Mutex<Vec<DockCommand>>,
+    dock_waker: std::sync::Mutex<Option<WakeHandle>>,
+    shell_waker: std::sync::Mutex<Option<WakeHandle>>,
+    shutdown: std::sync::atomic::AtomicBool,
+}
+
+impl DockBridge {
+    fn new() -> Self {
+        Self {
+            items: std::sync::Mutex::new(Vec::new()),
+            commands: std::sync::Mutex::new(Vec::new()),
+            dock_waker: std::sync::Mutex::new(None),
+            shell_waker: std::sync::Mutex::new(None),
+            shutdown: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+
+    fn set_shell_waker(&self, waker: WakeHandle) {
+        if let Ok(mut guard) = self.shell_waker.lock() {
+            *guard = Some(waker);
+        }
+    }
+
+    fn set_dock_waker(&self, waker: WakeHandle) {
+        if let Ok(mut guard) = self.dock_waker.lock() {
+            *guard = Some(waker);
+        }
+    }
+
+    fn set_items(&self, items: Vec<panel::DockItem>) {
+        if let Ok(mut guard) = self.items.lock() {
+            *guard = items;
+        }
+        if let Ok(guard) = self.dock_waker.lock() {
+            if let Some(w) = guard.as_ref() {
+                w.wake();
+            }
+        }
+    }
+
+    fn snapshot_items(&self) -> Vec<panel::DockItem> {
+        self.items.lock().map(|g| g.clone()).unwrap_or_default()
+    }
+
+    fn push_command(&self, cmd: DockCommand) {
+        if let Ok(mut guard) = self.commands.lock() {
+            guard.push(cmd);
+        }
+        if let Ok(guard) = self.shell_waker.lock() {
+            if let Some(w) = guard.as_ref() {
+                w.wake();
+            }
+        }
+    }
+
+    fn take_commands(&self) -> Vec<DockCommand> {
+        self.commands
+            .lock()
+            .map(|mut g| std::mem::take(&mut *g))
+            .unwrap_or_default()
+    }
+
+    fn shutdown(&self) {
+        self.shutdown
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        if let Ok(guard) = self.dock_waker.lock() {
+            if let Some(w) = guard.as_ref() {
+                w.wake();
+            }
+        }
+    }
+
+    fn is_shutdown(&self) -> bool {
+        self.shutdown.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+fn dock_sync_signature(apps_stamp: u64, pinned: &[String], tasks: &[luna::toplevels::Task]) -> u64 {
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+    let mut h = DefaultHasher::new();
+    apps_stamp.hash(&mut h);
+    pinned.hash(&mut h);
+    tasks.len().hash(&mut h);
+    for t in tasks {
+        t.app_id.hash(&mut h);
+        t.title.hash(&mut h);
+        t.active.hash(&mut h);
+        t.minimized.hash(&mut h);
+    }
+    h.finish()
+}
+
+fn spawn_dock_thread(
+    position: PanelPosition,
+    bridge: std::sync::Arc<DockBridge>,
+    system_dark: bool,
+) {
+    let _ = std::thread::Builder::new()
+        .name("luna-dock".into())
+        .spawn(move || {
+            let (anchor, size) = match position {
+                PanelPosition::Left => (
+                    Anchor::LEFT | Anchor::TOP | Anchor::BOTTOM,
+                    (panel::DOCK_SURFACE_THICKNESS, 0),
+                ),
+                PanelPosition::Right => (
+                    Anchor::RIGHT | Anchor::TOP | Anchor::BOTTOM,
+                    (panel::DOCK_SURFACE_THICKNESS, 0),
+                ),
+                _ => (
+                    Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT,
+                    (0, panel::DOCK_SURFACE_THICKNESS),
+                ),
+            };
+            let layer = LayerConfig {
+                namespace: "luna-dock".to_owned(),
+                layer: Layer::Top,
+                anchor,
+                size,
+                margin: (0, 0, 0, 0),
+                exclusive_zone: panel::DOCK_EXCLUSIVE_ZONE,
+                keyboard: false,
+                keyboard_exclusive: false,
+                compact_when_empty: false,
+            };
+            let cfg = AppConfig::new("Luna Dock")
+                .app_id("eu.paganlinux.Luna.Dock")
+                .layer(layer)
+                .transparent(true)
+                .system_dark(system_dark)
+                .escape_to_exit(false);
+
+            let mut waker_set = false;
+            let mut hovered: Option<usize> = None;
+            let _ = run(cfg, move |frame: &mut Frame| {
+                if !waker_set {
+                    waker_set = true;
+                    bridge.set_dock_waker(frame.waker());
+                }
+                if bridge.is_shutdown() {
+                    frame.close();
+                    return;
+                }
+                let items = bridge.snapshot_items();
+                for ev in frame.events {
+                    match ev {
+                        Event::PointerMotion { position: p, .. } => {
+                            hovered = panel::dock_hit(frame.size, position, &items, *p);
+                        }
+                        Event::PointerLeave => {
+                            hovered = None;
+                        }
+                        Event::PointerButton(pe)
+                            if pe.state == ButtonState::Pressed
+                                && pe.button == PointerButton::Left =>
+                        {
+                            if let Some(idx) =
+                                panel::dock_hit(frame.size, position, &items, pe.position)
+                            {
+                                if let Some(item) = items.get(idx) {
+                                    match item {
+                                        panel::DockItem::Launcher { .. } => {
+                                            bridge.push_command(DockCommand::ToggleLauncher);
+                                        }
+                                        panel::DockItem::App {
+                                            task_index: Some(ti),
+                                            ..
+                                        } => {
+                                            bridge.push_command(DockCommand::ActivateTask(*ti));
+                                        }
+                                        panel::DockItem::App {
+                                            app_index: Some(ai),
+                                            ..
+                                        } => {
+                                            bridge.push_command(DockCommand::LaunchApp(*ai));
+                                        }
+                                        _ => {}
+                                    }
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                let dock = panel::dock_rect(frame.size, position, items.len());
+                frame.set_input_region(InputRegion::Rects(vec![dock]));
+                frame.set_motion_redraw(hovered.is_some());
+                let mut ctx = PaintCtx::new(frame.scene, &frame.theme, frame.text);
+                panel::paint_dock(&mut ctx, frame.size, position, &items, hovered);
+            });
+        });
+}
+
+fn launch_app_entry(launcher: &mut Launcher, app: &App) {
+    launch_from_launcher(launcher, app);
+}
+
+fn global_menu_items_for(
+    gm: &libluna_core::GlobalMenu,
+    target: panel::GlobalMenuBarHit,
+    active: Option<&luna::global_menu::ActiveGlobalMenu>,
+    tasks: &[luna::toplevels::Task],
+    i18n: &LunaI18n,
+) -> Vec<libluna_core::GlobalMenuItem> {
+    use libluna_core::GlobalMenuItem as Item;
+    match target {
+        panel::GlobalMenuBarHit::Menu(idx) => gm
+            .menus
+            .get(idx)
+            .map(|m| m.items.clone())
+            .unwrap_or_default(),
+        panel::GlobalMenuBarHit::AppName => {
+            let active_task = tasks.iter().find(|t| t.active);
+            if let Some(task) = active_task {
+                let mut items = Vec::new();
+                if let Some(a) = active {
+                    if !a.title.is_empty() {
+                        items.push(Item::section(a.title.clone()));
+                    }
+                }
+                items.push(Item::action("builtin.minimize", i18n.tr("Minimize")));
+                items.push(Item::action(
+                    "builtin.maximize",
+                    if task.maximized {
+                        i18n.tr("Restore")
+                    } else {
+                        i18n.tr("Maximize")
+                    },
+                ));
+                items.push(Item::separator());
+                items.push(Item::action("builtin.close", i18n.tr("Close")));
+                items
+            } else {
+                vec![
+                    Item::action("builtin.launcher", i18n.tr("Applications")),
+                    Item::action("builtin.settings", i18n.tr("Settings")),
+                    Item::separator(),
+                    Item::action("builtin.lock", i18n.tr("Lock")),
+                ]
+            }
+        }
+    }
+}
+
+fn run_builtin_global_menu_action(
+    id: &str,
+    tasks: &[luna::toplevels::Task],
+    toplevels: Option<&luna::toplevels::Toplevels>,
+    animating_popup: &mut ActivePopup,
+    target_progress: &mut f64,
+    caret_epoch: &mut Instant,
+) {
+    let active_idx = tasks.iter().position(|t| t.active);
+    match id {
+        "builtin.minimize" => {
+            if let (Some(tl), Some(idx)) = (toplevels, active_idx) {
+                tl.minimize(idx);
+            }
+            *target_progress = 0.0;
+        }
+        "builtin.maximize" => {
+            if let (Some(tl), Some(idx)) = (toplevels, active_idx) {
+                let max = tasks.get(idx).is_some_and(|t| t.maximized);
+                tl.set_maximized(idx, !max);
+            }
+            *target_progress = 0.0;
+        }
+        "builtin.close" => {
+            if let (Some(tl), Some(idx)) = (toplevels, active_idx) {
+                tl.close(idx);
+            }
+            *target_progress = 0.0;
+        }
+        "builtin.launcher" => {
+            *animating_popup = ActivePopup::Launcher;
+            *caret_epoch = Instant::now();
+            *target_progress = 1.0;
+        }
+        "builtin.settings" => {
+            luna::power::perform(luna::power::PowerAction::Settings);
+            *target_progress = 0.0;
+        }
+        "builtin.lock" => {
+            luna::power::perform(luna::power::PowerAction::Lock);
+            *target_progress = 0.0;
+        }
+        _ => {
+            *target_progress = 0.0;
+        }
+    }
 }
 
 /// Uchwyt do usługi powiadomień, wypełniany raz w wątku tła (patrz `main`).

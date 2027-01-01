@@ -682,6 +682,7 @@ pub fn run_udev(config: SeleneConfig) -> Result<(), Box<dyn std::error::Error>> 
         } else {
             state.space.refresh();
             state.foreign_toplevel.cleanup(&state.space);
+            state.sync_global_menu();
             state.popups.cleanup();
             if let Err(err) = display_handle.flush_clients() {
                 warn!(?err, "nie można opróżnić buforów klientów");
@@ -1342,6 +1343,61 @@ impl SeleneState<UdevData> {
         self.write_session_markers();
     }
 
+    /// Przywraca pozycje wszystkich podłączonych wyjść po powrocie monitora.
+    ///
+    /// `connector_disconnected` woła `compact_outputs`, które przenosi ocalałe
+    /// wyjścia do `(0,0)`. Po ponownym podłączeniu monitora trzeba przywrócić
+    /// cały zapisany układ (a nie tylko nowe wyjście), żeby ekrany znów były
+    /// obok siebie, a nie w tym samym miejscu (kopiowanie).
+    ///
+    /// Restores every current output's saved position after a monitor returns.
+    /// Restoring only the new output left the surviving one at `(0,0)` from
+    /// `compact_outputs`, so both outputs overlapped (mirrored) until relogin.
+    fn restore_output_layout(&mut self) {
+        let outputs: Vec<_> = self.space.outputs().cloned().collect();
+        if outputs.is_empty() {
+            return;
+        }
+        let sizes: Vec<(String, (i32, i32))> = outputs
+            .iter()
+            .map(|output| {
+                let size = self
+                    .space
+                    .output_geometry(output)
+                    .map(|geometry| (geometry.size.w, geometry.size.h))
+                    .unwrap_or((0, 0));
+                (output.name().to_owned(), size)
+            })
+            .collect();
+        let settings = libluna_core::display::DisplaySettings::load();
+        let mut saved = HashMap::new();
+        for (name, preference) in settings.outputs() {
+            if let Some(position) = preference.position {
+                saved.insert(name.to_owned(), position);
+            }
+        }
+        let remembered: HashMap<String, (i32, i32)> = self
+            .output_positions
+            .iter()
+            .map(|(name, point)| (name.clone(), (point.x, point.y)))
+            .collect();
+        let positions = restored_output_positions(&sizes, &saved, &remembered);
+        for (output, (x, y)) in outputs.iter().zip(positions) {
+            let desired = Point::from((x, y));
+            if self
+                .space
+                .output_geometry(output)
+                .map(|geometry| geometry.loc)
+                != Some(desired)
+            {
+                self.space.map_output(output, desired);
+            }
+        }
+        self.space.refresh();
+        crate::wm::fixup_positions(self);
+        self.write_monitors_snapshot();
+    }
+
     fn connector_disconnected(
         &mut self,
         node: DrmNode,
@@ -1454,6 +1510,7 @@ impl SeleneState<UdevData> {
             }
         };
 
+        let mut connected = false;
         for event in scan_result {
             match event {
                 DrmScanEvent::Connected {
@@ -1461,6 +1518,7 @@ impl SeleneState<UdevData> {
                     crtc: Some(crtc),
                 } => {
                     self.connector_connected(node, connector, crtc);
+                    connected = true;
                 }
                 DrmScanEvent::Disconnected {
                     connector,
@@ -1473,7 +1531,14 @@ impl SeleneState<UdevData> {
         }
 
         // Keep the saved layout (positions from Settings) and fix window coordinates.
-        crate::wm::fixup_positions(self);
+        // Po powrocie monitora przywracamy układ WSZYSTKICH wyjść — inaczej ten,
+        // który przetrwał odłączenie, zostałby spakowany w (0,0) przez
+        // `compact_outputs` i ekrany zaczęłyby się nakładać (kopiowanie).
+        if connected {
+            self.restore_output_layout();
+        } else {
+            crate::wm::fixup_positions(self);
+        }
         self.write_session_markers();
     }
 
@@ -1868,7 +1933,13 @@ impl SeleneState<UdevData> {
         } else {
             0
         };
-        let workspace_animating = self.workspace_transition.is_some();
+        crate::wm::workspace::prune_closing_windows(&mut self.closing_windows, now_instant);
+        let animations_active = self.workspace_transition.is_some()
+            || !self.closing_windows.is_empty()
+            || self
+                .space
+                .elements()
+                .any(|window| window.is_open_animating(now_instant));
 
         let result = render_surface(
             surface,
@@ -1895,6 +1966,7 @@ impl SeleneState<UdevData> {
             record,
             screencopy_job,
             workspace_slide_px,
+            &self.closing_windows,
         );
         let reschedule = match result {
             Ok((has_rendered, states)) => {
@@ -1936,7 +2008,7 @@ impl SeleneState<UdevData> {
             }
         };
 
-        if reschedule || recording || workspace_animating {
+        if reschedule || recording || animations_active {
             let output_refresh = match output.current_mode() {
                 Some(mode) => mode.refresh,
                 None => return,
@@ -1991,6 +2063,7 @@ fn render_surface<'a>(
     record: Option<&mut crate::record::Recorder>,
     screencopy: Option<crate::handlers::screencopy::ScreencopyJob>,
     workspace_slide_px: i32,
+    closing_windows: &[crate::wm::workspace::ClosingWindow],
 ) -> Result<(bool, RenderElementStates), SwapBuffersError> {
     let output_geometry = space.output_geometry(output).unwrap();
     let scale = Scale::from(output.current_scale().fractional_scale());
@@ -2082,6 +2155,7 @@ fn render_surface<'a>(
         overview,
         region,
         workspace_slide_px,
+        closing_windows,
         renderer,
     );
 
@@ -2155,7 +2229,9 @@ fn render_surface<'a>(
             // queue_frame. Na GPU z syncobj (NVIDIA/AMD/Intel) fence jedzie
             // do KMS i czekanie nie jest potrzebne.
             if render_frame_result.needs_sync() {
-                if let PrimaryPlaneElement::Swapchain(element) = &render_frame_result.primary_element {
+                if let PrimaryPlaneElement::Swapchain(element) =
+                    &render_frame_result.primary_element
+                {
                     if element.sync.wait().is_err() {
                         warn!("przerwano czekanie na fence klatki - pomijam");
                     }
@@ -2197,11 +2273,13 @@ enum VrrPolicy {
 
 fn vrr_policy() -> VrrPolicy {
     static POLICY: std::sync::OnceLock<VrrPolicy> = std::sync::OnceLock::new();
-    *POLICY.get_or_init(|| match std::env::var("SELENE_VRR").ok().as_deref().map(str::trim) {
-        Some("0" | "off" | "OFF" | "false" | "FALSE") => VrrPolicy::Off,
-        Some("1" | "always" | "ALWAYS" | "on" | "ON" | "true" | "TRUE") => VrrPolicy::Always,
-        _ => VrrPolicy::Fullscreen,
-    })
+    *POLICY.get_or_init(
+        || match std::env::var("SELENE_VRR").ok().as_deref().map(str::trim) {
+            Some("0" | "off" | "OFF" | "false" | "FALSE") => VrrPolicy::Off,
+            Some("1" | "always" | "ALWAYS" | "on" | "ON" | "true" | "TRUE") => VrrPolicy::Always,
+            _ => VrrPolicy::Fullscreen,
+        },
+    )
 }
 
 fn vrr_should_enable(policy: VrrPolicy, support: VrrSupport, fullscreen: bool) -> bool {
@@ -2274,10 +2352,70 @@ fn gamma_ramp(size: u32, strength: f64) -> (Vec<u16>, Vec<u16>, Vec<u16>) {
     (red, green, blue)
 }
 
+/// Wyznacza pozycje wyjść po zmianie topologii.
+///
+/// Kolejność: zapisana pozycja z Ustawień (`displays.conf`), potem pozycja
+/// zapamiętana przed odłączeniem, a wyjścia bez pozycji lub kolidujące z już
+/// ułożonymi są dokładane poziomo z prawej. Przy jednym monitorze wynikiem
+/// zawsze jest `(0,0)`.
+///
+/// Computes output positions after a topology change without creating overlaps
+/// (mirroring). Saved Settings positions win, then remembered ones; the rest are
+/// appended horizontally; a single output always returns to `(0,0)`.
+fn restored_output_positions(
+    outputs: &[(String, (i32, i32))],
+    saved: &HashMap<String, (i32, i32)>,
+    remembered: &HashMap<String, (i32, i32)>,
+) -> Vec<(i32, i32)> {
+    if outputs.is_empty() {
+        return Vec::new();
+    }
+    if outputs.len() == 1 {
+        return vec![(0, 0)];
+    }
+    let mut result: Vec<Option<(i32, i32)>> = vec![None; outputs.len()];
+    let mut placed: Vec<(i32, i32, i32, i32)> = Vec::new();
+    let mut pending = Vec::new();
+    for (index, (name, (width, height))) in outputs.iter().enumerate() {
+        let desired = saved
+            .get(name)
+            .copied()
+            .or_else(|| remembered.get(name).copied());
+        if let Some((x, y)) = desired {
+            let overlaps = placed.iter().any(|&(px, py, pw, ph)| {
+                x < px + pw && x + width > px && y < py + ph && y + height > py
+            });
+            if !overlaps {
+                result[index] = Some((x, y));
+                placed.push((x, y, *width, *height));
+                continue;
+            }
+        }
+        pending.push((index, *width, *height));
+    }
+    let mut next_x = placed
+        .iter()
+        .map(|&(x, _, width, _)| x + width)
+        .max()
+        .unwrap_or(0);
+    for (index, width, height) in pending {
+        result[index] = Some((next_x, 0));
+        placed.push((next_x, 0, width, height));
+        next_x += width;
+    }
+    result
+        .into_iter()
+        .map(|position| position.unwrap_or((0, 0)))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{frame_flags_for, gamma_ramp, vrr_should_enable, VrrPolicy};
+    use super::{
+        frame_flags_for, gamma_ramp, restored_output_positions, vrr_should_enable, VrrPolicy,
+    };
     use smithay::backend::drm::{compositor::FrameFlags, VrrSupport};
+    use std::collections::HashMap;
 
     #[test]
     fn hw_cursor_plane_stays_enabled_without_direct_scanout() {
@@ -2323,6 +2461,54 @@ mod tests {
             VrrSupport::Supported,
             true
         ));
+    }
+
+    #[test]
+    fn restored_layout_keeps_monitors_side_by_side_after_reconnect() {
+        let outputs = vec![
+            ("HDMI-A-1".to_owned(), (1600, 900)),
+            ("DP-1".to_owned(), (1920, 1080)),
+        ];
+        let mut saved = HashMap::new();
+        saved.insert("HDMI-A-1".to_owned(), (1920, 0));
+        saved.insert("DP-1".to_owned(), (0, 0));
+        let remembered = HashMap::new();
+        let positions = restored_output_positions(&outputs, &saved, &remembered);
+        assert_eq!(positions, vec![(1920, 0), (0, 0)]);
+    }
+
+    #[test]
+    fn restored_layout_never_overlaps_or_mirrors() {
+        let outputs = vec![
+            ("A".to_owned(), (1920, 1080)),
+            ("B".to_owned(), (1600, 900)),
+        ];
+        let mut saved = HashMap::new();
+        saved.insert("A".to_owned(), (0, 0));
+        saved.insert("B".to_owned(), (0, 0));
+        let positions = restored_output_positions(&outputs, &saved, &HashMap::new());
+        assert_eq!(positions, vec![(0, 0), (1920, 0)]);
+    }
+
+    #[test]
+    fn restored_layout_uses_remembered_and_single_monitor_origin() {
+        let outputs = vec![
+            ("A".to_owned(), (1920, 1080)),
+            ("B".to_owned(), (1600, 900)),
+        ];
+        let mut remembered = HashMap::new();
+        remembered.insert("A".to_owned(), (0, 0));
+        remembered.insert("B".to_owned(), (1920, 0));
+        let positions = restored_output_positions(&outputs, &HashMap::new(), &remembered);
+        assert_eq!(positions, vec![(0, 0), (1920, 0)]);
+
+        let single = vec![("HDMI-A-1".to_owned(), (1600, 900))];
+        let mut saved = HashMap::new();
+        saved.insert("HDMI-A-1".to_owned(), (1920, 0));
+        assert_eq!(
+            restored_output_positions(&single, &saved, &HashMap::new()),
+            vec![(0, 0)]
+        );
     }
 
     #[test]
