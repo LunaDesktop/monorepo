@@ -1,13 +1,13 @@
- # GPU w Lunie — pomiary, architektura i etapy
+ # GPU in Luna — measurements, architecture and stages
 
-Ten dokument jest **planem wejścia GPU do rdzenia** (libLuna + Selene), opartym na
-realnym pomiarze, a nie na założeniach. Punkt wyjścia: renderer CPU
-(`SoftwareRenderer`, `docs/rendering.md`) i kompozytor, który składa okna obrazkami
-na CPU.
+This document is a **plan for bringing the GPU into the core** (libLuna + Selene), based on
+real measurements rather than assumptions. The starting point: a CPU renderer
+(`SoftwareRenderer`, `docs/rendering.md`) and a compositor that composites windows as images
+on the CPU.
 
-## 1. Co zmierzyliśmy
+## 1. What we measured
 
-Sonda `libluna-render/examples/gpu_probe` (bez nowych zależności: `dlopen` + EGL/GLES2):
+The `libluna-render/examples/gpu_probe` probe (no new dependencies: `dlopen` + EGL/GLES2):
 
 ```sh
 cargo run --release --manifest-path libluna/Cargo.toml \
@@ -17,41 +17,41 @@ cargo run --release --manifest-path libluna/Cargo.toml \
 cargo run --release ... --example gpu_probe -- --json
 ```
 
-Środowisko pomiaru (dev): NVIDIA GTX 1660 SUPER, sterownik 610.57.04, EGL 1.5,
-GLES 3.2, **EGL surfaceless** (bez X11/Waylanda), 1920×1080:
+Measurement environment (dev): NVIDIA GTX 1660 SUPER, driver 610.57.04, EGL 1.5,
+GLES 3.2, **EGL surfaceless** (no X11/Wayland), 1920×1080:
 
-| Operacja | Czas |
+| Operation | Time |
 |---|---:|
-| `clear` + kompozycja 30 okien (GPU) | **1,37 ms** |
-| ta sama scena na CPU (`SoftwareRenderer`) | **49,3 ms** |
-| pulpit: tło + 6 okien + SSD + kursor, GPU | **1,56 ms** |
-| ten sam pulpit, CPU | **12,63 ms** |
+| `clear` + compositing 30 windows (GPU) | **1.37 ms** |
+| the same scene on CPU (`SoftwareRenderer`) | **49.3 ms** |
+| desktop: background + 6 windows + SSD + cursor, GPU | **1.56 ms** |
+| the same desktop, CPU | **12.63 ms** |
 
-Wniosek: przy 30 oknach GPU jest ~36× szybsze, a realistyczny pulpit z tekstem
-(paski SSD) ~8× — mimo że **tekst** jest już rysowany glifami z atlasu (bez warstw
-CPU), a wektory nadal idą przez małe warstwy CPU. Sam render to ~0,4–0,6 ms; reszta
-to `glReadPixels` (wyjście bez zero-copy). Zawężenie odczytu do zmian (damage
-320×160) zbija całą klatkę pulpitu z 1,66 do **0,48 ms** — patrz sekcja 4.
+Conclusion: with 30 windows the GPU is ~36× faster, and a realistic desktop with text
+(SSD bars) ~8× — even though **text** is already drawn with glyphs from an atlas (no CPU
+layers), while vectors still go through small CPU layers. The render itself is ~0.4–0.6 ms;
+the rest is `glReadPixels` (output without zero-copy). Limiting the read to the changes (damage
+320×160) cuts the whole desktop frame from 1.66 down to **0.48 ms** — see section 4.
 
-### Dostępne rozszerzenia (ta maszyna)
+### Available extensions (this machine)
 
-| Rozszerzenie | Wynik | Znaczenie |
+| Extension | Result | Meaning |
 |---|---|---|
-| `EGL_KHR_surfaceless_context` | tak | kontekst bez okna — działa headless i w DRM |
-| `EGL_EXT_image_dma_buf_import` | **tak** | import buforów GPU klientów (`zwp_linux_dmabuf_v1`) |
-| `EGL_EXT_image_dma_buf_import_modifiers` | **tak** | formaty z modyfikatorami (tiling) |
-| `EGL_KHR_fence_sync` | tak | synchronizacja GPU bez zgadywania |
-| `EGL_ANDROID_native_fence_sync` | tak | fence fd zamiast `glFinish` |
-| `EGL_KHR_swap_buffers_with_damage` | tak | przyszłe zero-copy wyjście |
-| `EGL_PLATFORM_GBM` (`gbm_create_device`) | **nie** | brak `nvidia-drm` backendu GBM na tej maszynie |
+| `EGL_KHR_surfaceless_context` | yes | context without a window — works headless and in DRM |
+| `EGL_EXT_image_dma_buf_import` | **yes** | import of client GPU buffers (`zwp_linux_dmabuf_v1`) |
+| `EGL_EXT_image_dma_buf_import_modifiers` | **yes** | formats with modifiers (tiling) |
+| `EGL_KHR_fence_sync` | yes | GPU synchronization without guessing |
+| `EGL_ANDROID_native_fence_sync` | yes | fence fd instead of `glFinish` |
+| `EGL_KHR_swap_buffers_with_damage` | yes | future zero-copy output |
+| `EGL_PLATFORM_GBM` (`gbm_create_device`) | **no** | no `nvidia-drm` GBM backend on this machine |
 
-Konsekwencja: **import dmabuf jest wykonalny już teraz**, ale zero-copy wyjście do
-DRM na NVIDIA proprietary wymaga pakietu `libnvidia-egl-gbm`/nowszego sterownika.
-Na Mesa (Intel/AMD) `EGL_PLATFORM_GBM` jest standardem — tam zero-copy będzie
-domyślne. Projekt musi mieć **oba warianty**: dmabuf→FBO→page-flip (Mesa) oraz
-FBO→glReadPixels→shm/dumb (fallback, dziś NVIDIA).
+Consequence: **dmabuf import is feasible right now**, but zero-copy output to
+DRM on NVIDIA proprietary requires the `libnvidia-egl-gbm` package/a newer driver.
+On Mesa (Intel/AMD) `EGL_PLATFORM_GBM` is standard — zero-copy will be the
+default there. The design must have **both variants**: dmabuf→FBO→page-flip (Mesa) and
+FBO→glReadPixels→shm/dumb (fallback, NVIDIA today).
 
-## 2. Architektura docelowa
+## 2. Target architecture
 
 ```text
 klienci Wayland (wl_shm; dmabuf — etap 2)
@@ -70,265 +70,265 @@ klienci Wayland (wl_shm; dmabuf — etap 2)
                         (tylko region damage, gdy wołający go zna)
 ```
 
-Widgety i aplikacje **nie wiedzą** o EGL. Backend wchodzi wyłącznie za `Renderer`,
-a Selene/aplikacja wybiera GPU tylko wtedy, gdy EGL działa — inaczej zostaje CPU.
-Zero-copy (`dmabuf` → tekstura → page-flip) dochodzi w etapach 2 i 4.
+Widgets and applications **do not know** about EGL. The backend sits strictly behind `Renderer`,
+and Selene/an application chooses the GPU only when EGL works — otherwise the CPU stays.
+Zero-copy (`dmabuf` → texture → page-flip) arrives in stages 2 and 4.
 
-## 3. Etapy (każdy kończy się pomiarem i fallbackiem)
+## 3. Stages (each ends with a measurement and a fallback)
 
-### ETAP 1 — `GpuCompositor` w Selene (największy zysk, najmniejsze ryzyko)
+### STAGE 1 — `GpuCompositor` in Selene (biggest gain, lowest risk)
 
-**Status: ✅ zaimplementowany jako `libluna_render::gpu::GpuRenderer`.**
+**Status: ✅ implemented as `libluna_render::gpu::GpuRenderer`.**
 
-Zakres (zrobione):
-1. `gpu.rs`: loader EGL/GLES (`dlopen`/`eglGetProcAddress`), kontekst surfaceless,
-   shadery (tekstura z clipem; kształty SDF: prostokąt, zaokrąglenie, obwódka, okrąg).
-2. Import `wl_shm` jako tekstur z cache per `Arc<ImageData>` (eviction po 120 klatkach).
-3. Kolejność `z` zachowana: **tekst idzie glifami z atlasu** (jedna tekstura,
-krycie w alfie, kolor z uniformu, cache per znak/rozmiar), a wektory (ikony,
-kursor) idą do małych **warstw CPU** rasteryzowanych przez `SoftwareRenderer`
-i rysowanych jako quad dokładnie w tym miejscu sceny — bez zmiany wyglądu.
-4. Wyjście: `glReadPixels` do bufora `Renderer::data()` (fallback bez GBM).
-5. Włączenie: `LUNA_GPU=1` (domyślnie w sesji Luna; można wyłączyć `LUNA_GPU=0`) lub `SELENE_GPU=1` (kompozytor
-   zagnieżdżony). Brak EGL = log + CPU, sesja żyje.
-6. Kryterium: renderer desktop 12,63 → **1,56 ms**; `luna-panel` z `LUNA_GPU=1`
-   daje obrazy zgodne z CPU (różnice tylko antyaliasing zaokrągleń).
+Scope (done):
+1. `gpu.rs`: EGL/GLES loader (`dlopen`/`eglGetProcAddress`), surfaceless context,
+   shaders (texture with clip; SDF shapes: rectangle, rounded corner, border, circle).
+2. Importing `wl_shm` as textures with a cache per `Arc<ImageData>` (eviction after 120 frames).
+3. `z` order preserved: **text goes through glyphs from an atlas** (one texture,
+   coverage in alpha, color from a uniform, cache per character/size), while vectors (icons,
+   cursor) go into small **CPU layers** rasterized by `SoftwareRenderer`
+   and drawn as a quad exactly at that scene position — no change in appearance.
+4. Output: `glReadPixels` into the `Renderer::data()` buffer (fallback without GBM).
+5. Enablement: `LUNA_GPU=1` (default in the Luna session; can be disabled with `LUNA_GPU=0`) or `SELENE_GPU=1` (nested
+   compositor). No EGL = log + CPU, the session stays alive.
+6. Criterion: desktop renderer 12.63 → **1.56 ms**; `luna-panel` with `LUNA_GPU=1`
+   produces images consistent with the CPU (differences only in rounded-corner antialiasing).
 
-Pozostało w tym etapie: pomiar w realnej sesji na słabym sprzęcie.
+Remaining in this stage: measurement in a real session on low-end hardware.
 
-**Ścieżka DRM też używa GPU** (`SELENE_GPU=1`): każdy monitor dostaje własny
-kontekst (EGL jest przypięty do wątku), render jest sekwencyjny — przy ~1,5 ms na
-klatkę to wciąż szybciej niż równoległy CPU (7–10 ms na monitor). Klatka wraca do
-`dumb buffer` przez `glReadPixels`, bo na tej maszynie nie ma `EGL_PLATFORM_GBM`.
-Zrzuty ekranu (`Super+F12`) idą z aktywnego backendu, więc z GPU widać także okna
-`dmabuf`.
+**The DRM path uses the GPU too** (`SELENE_GPU=1`): each monitor gets its own
+context (EGL is bound to a thread), rendering is sequential — at ~1.5 ms per
+frame that is still faster than parallel CPU (7–10 ms per monitor). The frame goes back to the
+`dumb buffer` via `glReadPixels`, because this machine has no `EGL_PLATFORM_GBM`.
+Screenshots (`Super+F12`) come from the active backend, so with the GPU you can also see
+`dmabuf` windows.
 
-**Kontekst trzeba przełączać przed każdym rysowaniem.** `eglMakeCurrent` działa
-na wątek, a każdy `GpuRenderer` ma własny kontekst — po utworzeniu renderera
-drugiego monitora aktywny jest kontekst ostatniego z nich. Wcześniej `draw` nie
-wołał `eglMakeCurrent`, więc pierwszy monitor rysował w obiekty obcego kontekstu:
-na ekranie było migotanie i treść w złym rozmiarze (przy **jednym** wyjściu, np.
-nested, problem nie występował — stąd nie wyszedł w testach). Teraz `Gl::bind()`
-jest wołane na początku `draw` i `create_targets`; pilnuje tego test
-`gpu::tests::two_renderers_keep_their_own_context` (dwa renderery o różnych
-rozmiarach muszą zwrócić własne kolory i własne wymiary).
-Dodatkowo `DrmBackend::present` **nie robi page-flipu**, gdy rozmiar klatki nie
-zgadza się z trybem wyjścia — wcześniej pokazywał wtedy nieodświeżony bufor
-(migotanie) i logował to tylko przy `SELENE_STATS=1`.
+**The context must be switched before every draw.** `eglMakeCurrent` applies
+per thread, and each `GpuRenderer` has its own context — once the second monitor's renderer
+is created, the last one's context is active. Previously `draw` did not
+call `eglMakeCurrent`, so the first monitor drew into another context's objects:
+the screen flickered and content appeared at the wrong size (with a **single** output, e.g.
+nested, the problem did not occur — which is why it slipped through testing). Now `Gl::bind()`
+is called at the start of `draw` and `create_targets`; the test
+`gpu::tests::two_renderers_keep_their_own_context` guards this (two renderers of different
+sizes must return their own colors and their own dimensions).
+In addition, `DrmBackend::present` **does not page-flip** when the frame size does not
+match the output mode — previously it showed a stale buffer
+(flicker) and only logged it with `SELENE_STATS=1`.
 
-### ETAP 2 — `zwp_linux_dmabuf_v1` (klienci GPU)
+### STAGE 2 — `zwp_linux_dmabuf_v1` (GPU clients)
 
-**Status: ✅ zaimplementowany (zakres etapu 2).**
+**Status: ✅ implemented (stage 2 scope).**
 
-Zakres (zrobione):
+Scope (done):
 1. Global `zwp_linux_dmabuf_v1` **v4** + `zwp_linux_buffer_params_v1`
-   (`create` → `created`, `create_immed`, `add`, `destroy`). Global powstaje
-   **tylko** gdy `LUNA_GPU=1` i EGL potrafi zaimportować dmabuf. Domyślna sesja
-   „Luna” ma GPU włączone (`LUNA_GPU=1`), z automatycznym fallbackiem CPU;
-   do diagnostyki można uruchomić `LUNA_GPU=0 luna-session`.
-2. `feedback` (v4): `format_table` (memfd, **16 B na wpis**: 4 B formatu,
-   4 B rezerwy i 8 B modyfikatora — bez rezerwy Xwayland przerywa `assert`-em,
-   a Mesa czyta modyfikatory o 4 B za wcześnie), `main_device` i jeden tranche (`tranche_target_device`,
-   `tranche_formats`, `tranche_flags=0`, `tranche_done`, `done`). Urządzenie to
-   `dev_t` węzła `/dev/dri/renderD*` pasującego do sterownika GPU; `LUNA_RENDER_NODE`
-   pozwala wskazać je jawnie (układy hybrydowe). Klienty v1–v3 dostają nadal
-   `format`/`modifier` — zdarzenia spoza wersji obiektu kończą klienta abortem.
-   Bez `feedback` Mesa nie zna urządzenia i wypisuje
-   `failed to get driver name for fd -1`, po czym spada do softwaru.
-3. Formaty **jednoplanowe** `ARGB/XRGB/ABGR/XBGR8888`, modyfikatory z
-   `eglQueryDmaBufFormatsEXT`/`eglQueryDmaBufModifiersEXT` (odfiltrowane do
-   tego, co naprawdę importujemy). Inne formaty → `failed`; klient zostaje przy shm.
+   (`create` → `created`, `create_immed`, `add`, `destroy`). The global is created
+   **only** when `LUNA_GPU=1` and EGL can import dmabuf. The default "Luna" session
+   has the GPU enabled (`LUNA_GPU=1`), with automatic CPU fallback;
+   for diagnostics you can run `LUNA_GPU=0 luna-session`.
+2. `feedback` (v4): `format_table` (memfd, **16 B per entry**: 4 B format,
+   4 B padding and 8 B modifier — without the padding Xwayland aborts with an `assert`,
+   and Mesa reads modifiers 4 B too early), `main_device` and one tranche (`tranche_target_device`,
+   `tranche_formats`, `tranche_flags=0`, `tranche_done`, `done`). The device is
+   the `dev_t` of the `/dev/dri/renderD*` node matching the GPU driver; `LUNA_RENDER_NODE`
+   lets you point at it explicitly (hybrid setups). v1–v3 clients still get
+   `format`/`modifier` — events outside the object's version abort the client.
+   Without `feedback` Mesa does not know the device and prints
+   `failed to get driver name for fd -1`, then falls back to software.
+3. **Single-plane** formats `ARGB/XRGB/ABGR/XBGR8888`, modifiers from
+   `eglQueryDmaBufFormatsEXT`/`eglQueryDmaBufModifiersEXT` (filtered down to
+   what we actually import). Other formats → `failed`; the client stays on shm.
 4. Import: `eglCreateImageKHR(EGL_LINUX_DMA_BUF_EXT)` +
-   `glEGLImageTargetTexture2DOES` → tekstura w cache `GpuRenderer`
-   (klucz `Arc<DmabufImage>`, zwalniana razem z `EGLImage`).
-5. `wl_buffer.release` jest wysyłany **przy następnym commicie** tej powierzchni
-   (GPU czyta poprzednią klatkę jeszcze po `commit`); renderer kończy klatkę
-   `glFinish`. Jawne fence (`EGL_KHR_fence_sync`) to optymalizacja na później.
-6. Weryfikacja: test round-trip w `libluna-render` (tekstura GL → eksport MESA
-   do dmabuf → import → identyczne piksele), testy walidacji parametrów
-   w `selene/src/dmabuf.rs` oraz `luna-control dmabuf` w teście sesji
-   (`enabled=true` tylko z GPU).
-6. **Zed natywnie na Waylandzie** (bez `LUNA_X11_APPS`) w zagnieżdżonym Selene
-   z `SELENE_GPU=1` — log potwierdza rzeczywisty dmabuf klienta:
+   `glEGLImageTargetTexture2DOES` → texture in the `GpuRenderer` cache
+   (key `Arc<DmabufImage>`, released together with the `EGLImage`).
+5. `wl_buffer.release` is sent **on the surface's next commit**
+   (the GPU still reads the previous frame after `commit`); the renderer ends the frame with
+   `glFinish`. Explicit fences (`EGL_KHR_fence_sync`) are a later optimization.
+6. Verification: a round-trip test in `libluna-render` (GL texture → MESA export
+   to dmabuf → import → identical pixels), parameter validation tests
+   in `selene/src/dmabuf.rs` and `luna-control dmabuf` in the session test
+   (`enabled=true` only with the GPU).
+6. **Zed natively on Wayland** (without `LUNA_X11_APPS`) in a nested Selene
+   with `SELENE_GPU=1` — the log confirms a real client dmabuf:
 
    ```text
    selene/dmabuf: okno "tmp" 1536x1095 format=0x34325258 modifier=0x0300000000e08014
    libluna-render: dmabuf 1536x1095 (…, premultiplied) → tekstura 3
    ```
 
-   Format `XR24` z modyfikatorem liniowym NVIDII — czyli kompozycja okna GPU
-   działa end-to-end, bez pośredniego shm.
+   Format `XR24` with NVIDIA's linear modifier — meaning GPU window compositing
+   works end-to-end, without an intermediate shm copy.
 
-Ograniczenia etapu 2: brak `y_invert`/`interlaced`, brak
-`get_surface_feedback` per powierzchnia (wysyłamy ten sam opis co domyślny),
-powierzchnie warstwowe (`wlr-layer-shell`) nadal wymagają shm. Formaty
-wieloplanowe (`NV12/NV21/YUV420/YV12`) są ogłaszane i przekazywane do EGL jako
-wszystkie plany; ich końcowa konwersja do RGB zależy od sterownika (Mesa robi ją
-w imporcie, na części sterowników potrzebny będzie osobny shader YUV).
+Stage 2 limitations: no `y_invert`/`interlaced`, no per-surface
+`get_surface_feedback` (we send the same description as the default one),
+layer surfaces (`wlr-layer-shell`) still require shm. Multi-plane formats
+(`NV12/NV21/YUV420/YV12`) are advertised and passed to EGL as
+all planes; their final conversion to RGB depends on the driver (Mesa does it
+on import, some drivers will need a separate YUV shader).
 
-Kursory klientów z `dmabuf` są obsługiwane: Selene importuje bufor przez EGL do
-FBO, robi readback (`GpuRenderer::dmabuf_to_rgba`) i dopiero taki obraz trafia
-do płaszczyzny sprzętowej albo sceny. Bez tego Zed/GPUI ustawiał kursor buforem
-GPU, którego nie dało się pokazać — kursor był niewidoczny albo „zamrożony”
-na poprzednim kształcie.
+Client cursors with `dmabuf` are supported: Selene imports the buffer via EGL into
+an FBO, does a readback (`GpuRenderer::dmabuf_to_rgba`) and only then does such an image reach
+the hardware plane or the scene. Without that, Zed/GPUI set the cursor with a GPU buffer
+that could not be shown — the cursor was invisible or "frozen"
+at the previous shape.
 
-**Cache kontekstu readback.** Wcześniej każde wywołanie `dmabuf_to_rgba`
-tworzyło nowy `GpuRenderer`, czyli nowy kontekst EGL — synchronicznie w wątku
-protokołu. Kliknięcie zmienia kształt kursora (strzałka ↔ I-beam), więc sesja
-potrafiła się zaciąć na kilkadziesiąt ms przy każdym kliknięciu. Renderer jest
-teraz trzymany w `thread_local` i rośnie tylko wtedy, gdy trafi się większy
-obraz; wynik jest przycinany do rozmiaru kursora.
+**Readback context cache.** Previously every `dmabuf_to_rgba` call
+created a new `GpuRenderer`, i.e. a new EGL context — synchronously on the protocol
+thread. A click changes the cursor shape (arrow ↔ I-beam), so the session
+could stall for tens of ms on every click. The renderer is now kept in a
+`thread_local` and only grows when a larger image shows up; the result is cropped
+to the cursor size.
 
-Kryterium na kolejny krok: klient GPU (Zed/Chrome) startuje natywnie na
-Waylandzie bez `LUNA_X11_APPS` — **spełnione dla Zed** (patrz pkt 6).
+Criterion for the next step: a GPU client (Zed/Chrome) starts natively on
+Wayland without `LUNA_X11_APPS` — **met for Zed** (see item 6).
 
-### ETAP 3 — pełny GPU dla `Scene` (ścieżki, tekst, clip)
+### STAGE 3 — full GPU for `Scene` (paths, text, clip)
 
-**Status: ✅ podstawy działają** (obrazy, prostokąty, zaokrąglenia, obwódki,
-okręgi, clip prostokątny/zaokrąglony, **tekst z atlasu glifów**, **batchowanie
-kolejnych kształtów i glifów**; wektory przez warstwy CPU; backend GPU jest
-preferowany domyślnie w `libluna-platform`, z fallbackiem do CPU).
+**Status: ✅ the basics work** (images, rectangles, rounded corners, borders,
+circles, rectangular/rounded clip, **text from a glyph atlas**, **batching of
+consecutive shapes and glyphs**; vectors through CPU layers; the GPU backend is
+preferred by default in `libluna-platform`, with a CPU fallback).
 
-Pozostało:
-1. **Clip stencil** dla wielu zaokrąglonych clipów jednocześnie (dziś ostatni).
-2. Kryterium: te same scenariusze co `render_bench`, p95 ≤ 8 ms przy 2560×1440,
-   pamięć ≤ +20%, fallback CPU gdy brak EGL.
+Remaining:
+1. **Stencil clip** for multiple rounded clips at once (today: the last one).
+2. Criterion: the same scenarios as `render_bench`, p95 ≤ 8 ms at 2560×1440,
+   memory ≤ +20%, CPU fallback when EGL is missing.
 
-Zrobione: **ścieżki natywnie** (`StrokeLine`, `StrokePolyline`, `FillPolygon`).
-Odcinki idą jako kapsułki SDF (`mode 5` w `FS_SHAPE`), więc zaokrąglone końce
-dają dokładnie round-join. Wielokąty są triangulowane ear clippingiem, a shader
-trójkątów liczy odległość **tylko do krawędzi obrysu** (przekątne dostają
-`(0,0,-1e6)`), dzięki czemu AA jest na brzegu, bez jasnych szwów w środku.
-Wielokąt niejednoznaczny/self-intersecting wraca do warstwy CPU (`tiny-skia`).
-Wymuszenie starej ścieżki: `LUNA_GPU_CPU_PATHS=1`. Testy: `tessellate_*` oraz
+Done: **paths natively** (`StrokeLine`, `StrokePolyline`, `FillPolygon`).
+Segments go as SDF capsules (`mode 5` in `FS_SHAPE`), so rounded ends
+give exactly round joins. Polygons are triangulated with ear clipping, and the
+triangle shader computes the distance **only to the outline edges** (diagonals get
+`(0,0,-1e6)`), so AA is on the border, without bright seams inside.
+An ambiguous/self-intersecting polygon falls back to a CPU layer (`tiny-skia`).
+Forcing the old path: `LUNA_GPU_CPU_PATHS=1`. Tests: `tessellate_*` and
 `gpu_draws_filled_polygon` / `gpu_draws_stroke_line`.
 
-Zrobione: **atlas glifów i batchowanie tekstu** — `TextEngine::glyph` daje krycie +
-metryki; `GpuRenderer` utrzymuje osobne, wielostronicowe atlasy:
-- glify zwykłe: jednokanałowe **R8** (`GL_R8`/`GL_RED` przy `GL_EXT_texture_rg`,
-  w przeciwnym razie `GL_ALPHA` — zawsze 1 bajt/teksel),
-- glify kolorowe (emoji): **RGBA8** (`raster.rgba` z FreeType, premnożone).
+Done: **glyph atlas and text batching** — `TextEngine::glyph` gives coverage +
+metrics; `GpuRenderer` keeps separate, multi-page atlases:
+- regular glyphs: single-channel **R8** (`GL_R8`/`GL_RED` with `GL_EXT_texture_rg`,
+  otherwise `GL_ALPHA` — always 1 byte/texel),
+- color glyphs (emoji): **RGBA8** (`raster.rgba` from FreeType, premultiplied).
 
-Klucz cache to tożsamość fontu (ścieżka/rozmiar pliku), `glyph_id`, fizyczny rozmiar
-(px×2) i flagi rasteryzacji (bold/italic/kolor/hinting). Strony mają 1 px paddingu,
-są zerowane przy tworzeniu, filtrowane `GL_NEAREST` i zwalniane przy `reload_fonts`
-oraz po pełnym zapełnieniu (z domknięciem bieżącego batcha przed usunięciem tekstur).
+The cache key is the font identity (path/file size), `glyph_id`, physical size
+(px×2) and rasterization flags (bold/italic/color/hinting). Pages have 1 px of padding,
+are zeroed on creation, filtered with `GL_NEAREST` and released on `reload_fonts`
+and after filling up (closing the current batch before deleting textures).
 
-Kolejne glify (i kolejne kształty SDF) trafiają do dynamicznego VBO jako quady z
-per-wierzchołkowym kolorem, clipem i UV — cały run tekstu to **jeden draw call**
-(zamiast jednego na glif). `advance` liczymy z dokładnego rozmiaru, więc napisy nie
-rozjeżdżają się względem `measure`. `GpuRenderer::stats()` / `total_stats()` zwracają
-liczniki: draw calls, batche, glify, trafienia/pudła cache, uploady tekstur, czas
-przetwarzania sceny i readbacku; `LUNA_GPU_STATS=1` wypisuje podsumowanie co 60 klatek.
+Consecutive glyphs (and consecutive SDF shapes) go into a dynamic VBO as quads with
+per-vertex color, clip and UV — a whole text run is **one draw call**
+(instead of one per glyph). We compute `advance` from the exact size, so strings do not
+drift relative to `measure`. `GpuRenderer::stats()` / `total_stats()` return
+counters: draw calls, batches, glyphs, cache hits/misses, texture uploads, scene
+processing and readback time; `LUNA_GPU_STATS=1` prints a summary every 60 frames.
 
-Zrobione: **clip zaokrąglony na GPU**. Uniform `round` pakował `(x, y, szerokość,
-promień)`, a shader czytał z tego `(szerokość, wysokość)` i promień — czyli
-odrzucał całe okno, bo „wysokość” clipu była równa promieniowi. Objaw: GPU rysował
-tapetę i pasek SSD, ale **żadnej treści okna** (także `dmabuf`). Promień ma teraz
-własny uniform `round_r`, a rozmiar clipu idzie w `zw`; pilnuje tego test
-`gpu_draws_shm_image` oraz `window_content_is_visible_in_render` w Selene.
+Done: **rounded clip on the GPU**. The `round` uniform packed `(x, y, width,
+radius)`, and the shader read `(width, height)` and the radius from it — i.e. it
+rejected the whole window, because the clip's "height" was equal to the radius. Symptom: the GPU drew
+the wallpaper and the SSD bar, but **no window content** (including `dmabuf`). The radius now has its
+own `round_r` uniform, and the clip size goes in `zw`; the test
+`gpu_draws_shm_image` and `window_content_is_visible_in_render` in Selene guard this.
 
-### ETAP 4 — wyjście zero-copy (DRM/Mesa)
+### STAGE 4 — zero-copy output (DRM/Mesa)
 
-1. [x] **Zero-copy przez eksport EGL** (`SELENE_ZEROCOPY`, domyślnie włączone przy GPU):
-   `GpuRenderer` renderuje do **dwóch** celów (ping-pong), klatka idzie przez
+1. [x] **Zero-copy via EGL export** (`SELENE_ZEROCOPY`, enabled by default with the GPU):
+   `GpuRenderer` renders to **two** targets (ping-pong), the frame goes through
    `eglCreateImage(EGL_GL_TEXTURE_2D_KHR)` → `EGL_MESA_image_dma_buf_export` →
-   `PRIME_FD_TO_HANDLE` → `AddFB2WithModifiers` → page-flip. W trybie skanoutu
-   `draw` **nie robi readbacku** (`scanout_only`); zrzuty ekranu wołają jawne
-   `readback_full()`. Każde wyjście osobno może spaść do readbacku, gdy sterownik
-   odrzuci bufor — zero-copy nigdy nie psuje obrazu.
-2. **Wynik na NVIDIA 610 (GTX 1660 SUPER), zmierzony:** eksport `dmabuf` działa
-   (`ABGR8888`, modyfikator block-linear `0x030000000e08013/14`), `PRIME` działa,
-   ale `AddFB2WithModifiers` zwraca **EINVAL** dla każdego rozmiaru (64×48,
-   256×256, 1920×1080). Deklarowanie bufora jako **liniowego** (`flags=0`,
-   `modifier=0`) kernel przyjmuje, ale to pułapka: import tego samego bufora
-   z `modifier=0` daje czarny/śmieciowy obraz (pamięć jest kafelkowana), więc
-   taka „zero-copy” wyświetliłaby śmieci. Dlatego fallback idzie **do readbacku**.
-   Test `drm::tests::exported_dmabuf_becomes_a_framebuffer` pilnuje, że eksport
-   i `PRIME` działają, i raportuje, czy `AddFB2` przyjął modyfikator.
-3. [–] **Zero-copy na NVIDIA — badaństwo zakończone, niewykonalne przez `dmabuf`.**
-   Na tej maszynie (GTX 1660 SUPER, sterownik 615.78.08) sprawdzone:
-   - host **ma** GBM: `libgbm`, `libnvidia-egl-gbm.so`, `gbm/nvidia-drm_gbm.so`
-     (`selene/drm: GBM (zero-copy NVIDIA): tak`),
-   - `gbm_bo_create(LINEAR | RENDERING)` → `EINVAL`; działa tylko
-     `SCANOUT | LINEAR` (modyfikator 0, stride = szerokość × 4),
-   - taki bufor **nie nadaje się na cel renderu** (`FBO niekompletne`),
-   - `glEGLImageTargetTexture2DOES` na nim → `GL_INVALID_OPERATION` (także gdy
-     EGL jest zainicjalizowany na platformie GBM, `EGL_PLATFORM_GBM_KHR`),
-     czyli sterownik nie pozwala GL **dotknąć** liniowego bufora.
-   Wniosek: na NVIDIA zero-copy przez `dmabuf` jest niewykonalne (kafelkowany
-   bufor z EGL odrzuca `nvidia-drm`, a liniowego nie przyjmuje GL). Zostaje
-   świadomy fallback: **render na GPU + jeden readback do CPU** — bez utraty
-   poprawności obrazu. Ponowna próba ma sens tylko przez `EGLStream` (ścieżka
-   zastrzeżona) albo po zmianie zachowania sterownika.
-4. [x] **Readback tylko z regionu uszkodzenia** (platforma/nested): `Renderer::draw_damage`
-   + `Scene::damage_bounds` (konserwatywny prostokąt różnicy scen, tekst mierzony
-   silnikiem tekstu). `GpuRenderer` czyta z FBO tylko ten prostokąt, a
-   `libluna-platform` kopiuje potem **tylko ten region** do `wl_shm` i aktualizuje
-   `last_frame` lokalnie. Pomiar: pulpit 1,66 ms → **0,48 ms** przy damage 320×160
-   (readback 1,08 → 0,22 ms). Zmiana rozmiaru, skali albo **tła** (poza sceną)
-   wymusza pełną klatkę — inaczej zostałby stary obraz.
-5. [x] **Readback tylko z regionu uszkodzenia w ścieżce DRM**: `present_region`
-   kopiuje wyłącznie prostokąt damage (a nie całe 8 MB). Ponieważ bufor `back`
-   był prezentowany **dwa** flipy temu, do kopii idzie suma damage z bieżącej
-i poprzedniej klatki. Scena z widocznym `dmabuf` wymusza pełną klatkę — klient
-   może narysować nową treść do tego samego bufora, więc różnica scen po `Arc`
-   byłaby fałszywie zerowa. Kryterium: przy animacji panelu odczyt ≤ 10% klatki.
-   Testy: `drm::tests::present_region_*`.
+   `PRIME_FD_TO_HANDLE` → `AddFB2WithModifiers` → page-flip. In scanout mode
+   `draw` **does not read back** (`scanout_only`); screenshots call an explicit
+   `readback_full()`. Each output can individually fall back to readback when the driver
+   rejects the buffer — zero-copy never corrupts the image.
+2. **Result on NVIDIA 610 (GTX 1660 SUPER), measured:** `dmabuf` export works
+   (`ABGR8888`, block-linear modifier `0x030000000e08013/14`), `PRIME` works,
+   but `AddFB2WithModifiers` returns **EINVAL** for every size (64×48,
+   256×256, 1920×1080). Declaring the buffer as **linear** (`flags=0`,
+   `modifier=0`) is accepted by the kernel, but that is a trap: importing the same buffer
+   with `modifier=0` yields a black/garbage image (the memory is tiled), so
+   such "zero-copy" would display garbage. Therefore the fallback goes **to readback**.
+   The test `drm::tests::exported_dmabuf_becomes_a_framebuffer` verifies that export
+   and `PRIME` work, and reports whether `AddFB2` accepted the modifier.
+3. [–] **Zero-copy on NVIDIA — research finished, not feasible via `dmabuf`.**
+   On this machine (GTX 1660 SUPER, driver 615.78.08) we checked:
+   - the host **does** have GBM: `libgbm`, `libnvidia-egl-gbm.so`, `gbm/nvidia-drm_gbm.so`
+     (`selene/drm: GBM (zero-copy NVIDIA): yes`),
+   - `gbm_bo_create(LINEAR | RENDERING)` → `EINVAL`; only
+     `SCANOUT | LINEAR` works (modifier 0, stride = width × 4),
+   - such a buffer **is not usable as a render target** (`FBO incomplete`),
+   - `glEGLImageTargetTexture2DOES` on it → `GL_INVALID_OPERATION` (even when
+     EGL is initialized on the GBM platform, `EGL_PLATFORM_GBM_KHR`),
+     i.e. the driver does not let GL **touch** a linear buffer.
+   Conclusion: on NVIDIA zero-copy via `dmabuf` is not feasible (a tiled
+   buffer from EGL is rejected by `nvidia-drm`, and a linear one is not accepted by GL). What remains
+   is a deliberate fallback: **render on the GPU + one readback to the CPU** — without losing
+   image correctness. Retrying only makes sense via `EGLStream` (a proprietary path)
+   or after the driver's behavior changes.
+4. [x] **Readback only from the damage region** (platform/nested): `Renderer::draw_damage`
+   + `Scene::damage_bounds` (a conservative rectangle of the scene difference, text measured
+   by the text engine). `GpuRenderer` reads only that rectangle from the FBO, and
+   `libluna-platform` then copies **only that region** into `wl_shm` and updates
+   `last_frame` locally. Measurement: desktop 1.66 ms → **0.48 ms** with 320×160 damage
+   (readback 1.08 → 0.22 ms). Changing the size, scale or **background** (outside the scene)
+   forces a full frame — otherwise the old image would remain.
+5. [x] **Readback only from the damage region in the DRM path**: `present_region`
+   copies only the damage rectangle (and not the whole 8 MB). Because the `back` buffer
+   was presented **two** flips ago, the copy uses the sum of the damage from the current
+   and the previous frame. A scene with a visible `dmabuf` forces a full frame — the client
+   can draw new content into the same buffer, so the scene difference by `Arc`
+   would be falsely zero. Criterion: during panel animation, reading ≤ 10% of the frame.
+   Tests: `drm::tests::present_region_*`.
 
-**Pacing (zrobione):** czekanie na flipy stoi **przed prezentacją**, a nie na
-początku iteracji: scena i readback bieżącej klatki liczą się w trakcie skanowania
-poprzedniej, więc opóźnienie renderu nie przepada jako cały vblank (wcześniej
-przy 60 Hz YouTube spadał z 60 do 30 klatek). Po `FLIP_COMPLETE` wątek wyjścia
-budzi pętlę główną (`present_wake`), która natychmiast wysyła klientom
-`wl_buffer.release` i `wl_callback.done` — bez czekania na ruch myszy.
+**Pacing (done):** waiting for flips happens **before presentation**, not at the
+start of the iteration: the scene and readback of the current frame are computed while the
+previous one is being scanned out, so render latency is not lost as a whole vblank (previously
+at 60 Hz YouTube dropped from 60 to 30 frames). After `FLIP_COMPLETE` the output thread wakes
+the main loop (`present_wake`), which immediately sends clients
+`wl_buffer.release` and `wl_callback.done` — without waiting for mouse movement.
 
-**Spójność buforów przy damage (zrobione):** `DrmOutput::force_full_frames`
-wymusza kopię **całej** klatki po zdarzeniach, które psują historię damage:
-po `present_dmabuf` (zero-copy zmienia framebuffer CRTC), po nieudanym flipie
-i po zmianie trybu/wybudzeniu. Bez tego przeglądarka rysująca mały fragment
-(pasek postępu wideo) dostawała go na starym tle — kwadratowe artefakty i
-mruganie wokół odtwarzacza. Framebuffery `dmabuf` są zwalniane wyłącznie po
-`FLIP_COMPLETE` (`flip_pending == false`): wcześniejsze `RMFB`/`GEM_CLOSE`
-kazało kernelowi skanować zwolnioną pamięć.
+**Buffer consistency under damage (done):** `DrmOutput::force_full_frames`
+forces a copy of the **entire** frame after events that break the damage history:
+after `present_dmabuf` (zero-copy changes the CRTC framebuffer), after a failed flip
+and after a mode change/wakeup. Without this, a browser drawing a small fragment
+(video progress bar) got it on the old background — square artifacts and
+flicker around the player. `dmabuf` framebuffers are freed only after
+`FLIP_COMPLETE` (`flip_pending == false`): an earlier `RMFB`/`GEM_CLOSE`
+made the kernel scan freed memory.
 
-**Kontekst EGL per monitor (zrobione):** `Gl::bind()` przed każdym `draw`
-— bez tego drugi monitor rysował w obiekty pierwszego (migotanie i treść w złym
-rozmiarze); pilnuje tego `gpu::tests::two_renderers_keep_their_own_context`.
+**Per-monitor EGL context (done):** `Gl::bind()` before every `draw`
+— without it the second monitor drew into the first one's objects (flicker and content at the wrong
+size); `gpu::tests::two_renderers_keep_their_own_context` guards this.
 
-## 4. Ryzyka i zasady
+## 4. Risks and rules
 
-- **Zawsze fallback CPU.** Brak `libEGL`, brak kontekstu, brak formatu dmabuf →
-  log i dotychczasowa ścieżka. Sesja nie może umrzeć z powodu GPU.
-- **Nie zgadujemy formatów dmabuf.** Lista z EGL, inaczej `failed`.
-- **Nie trzymamy mapowań shm na stałe.** Cache tekstur per `wl_buffer`, usuwany
-  przy `release`; inaczej wyciek pamięci przy dużych oknach.
-- **Readback to nie porażka.** 1,09 ms na 1080p (NVIDIA) jest tańsze niż
-  przekomplikowanie wyjścia; zero-copy dopiero, gdy platforma je oferuje.
-- **Pomiary przed i po** tym samym narzędziem (`render_bench` + `gpu_probe`),
-  inaczej „przyspieszenie” jest anegdotą.
+- **Always a CPU fallback.** No `libEGL`, no context, no dmabuf format →
+  log and the existing path. The session must never die because of the GPU.
+- **We do not guess dmabuf formats.** The list comes from EGL, otherwise `failed`.
+- **We do not keep shm mappings around.** Texture cache per `wl_buffer`, removed
+  on `release`; otherwise a memory leak with large windows.
+- **Readback is not a failure.** 1.09 ms at 1080p (NVIDIA) is cheaper than
+  overcomplicating the output; zero-copy only when the platform offers it.
+- **Measurements before and after** with the same tool (`render_bench` + `gpu_probe`),
+  otherwise "speedup" is an anecdote.
 
-## 5. Kolejność prac (konkret)
+## 5. Order of work (concrete)
 
-1. [x] Sonda EGL + benchmark (`gpu_probe`), potwierdzenie dmabuf/fence.
-2. [x] `GpuRenderer` (etap 1) — `LUNA_GPU=1`/`SELENE_GPU=1`, fallback CPU, pomiar
-   12,6 → 1,6 ms na scenie pulpitu.
-3. [x] `zwp_linux_dmabuf_v1` v3 (etap 2): formaty jednoplanowe + modyfikatory,
-   `create_immed`/`create`, cache `EGLImage`, release przy następnym commicie.
-4. [x] Test z realnym klientem GPU (Zed w osobnej instancji) — dmabuf `XR24`
-   z modyfikatorem NVIDII zaimportowany i wyświetlony.
-5. [x] Kompozycja GPU w trybie DRM (kontekst per monitor, render sekwencyjny,
-   readback do dumb buffera, zrzuty z aktywnego backendu).
-6. [x] Atlas glifów: tekst bez warstw CPU (render pulpitu 0,40 ms; readback 1,08 ms).
-7. [x] Ścieżki natywnie (ikony, kursor): kapsułki SDF + ear clipping z AA na
-   obrysie; `LUNA_GPU_CPU_PATHS=1` wraca do warstwy CPU.
-8. [x] Readback z damage w platformie/nested (pulpit 1,66 → 0,48 ms przy 320×160).
-8a. [x] Damage w prezentacji DRM (`present_region`, suma dwóch klatek).
-9. [~] Zero-copy DRM: ścieżka eksportu EGL gotowa i domyślnie włączona z fallbackiem;
-   na NVIDIA 610 `AddFB2WithModifiers` odrzuca modyfikator EGL (EINVAL) → readback.
-   Detekcja GBM gotowa (`libluna_render::gbm`); alokacja BO po instalacji
-   `nvidia-dkms` z `libnvidia-egl-gbm` + `gbm/nvidia-drm_gbm.so`.
-10. [x] Formaty wieloplanowe (NV12/NV21/YUV420/YV12) — negocjacja i wszystkie
-    plany przekazywane do EGL (konwersja YUV zależy od sterownika).
-11. [ ] Fence (`EGL_KHR_fence_sync`) zamiast synchronicznego readbacku oraz
-    dmabuf dla `wlr-layer-shell`.
+1. [x] EGL probe + benchmark (`gpu_probe`), confirming dmabuf/fence.
+2. [x] `GpuRenderer` (stage 1) — `LUNA_GPU=1`/`SELENE_GPU=1`, CPU fallback, measured
+   12.6 → 1.6 ms on the desktop scene.
+3. [x] `zwp_linux_dmabuf_v1` v3 (stage 2): single-plane formats + modifiers,
+   `create_immed`/`create`, `EGLImage` cache, release on the next commit.
+4. [x] Test with a real GPU client (Zed in a separate instance) — a `dmabuf` `XR24`
+   with NVIDIA's modifier imported and displayed.
+5. [x] GPU compositing in DRM mode (per-monitor context, sequential render,
+   readback to the dumb buffer, screenshots from the active backend).
+6. [x] Glyph atlas: text without CPU layers (desktop render 0.40 ms; readback 1.08 ms).
+7. [x] Paths natively (icons, cursor): SDF capsules + ear clipping with AA on
+   the outline; `LUNA_GPU_CPU_PATHS=1` goes back to the CPU layer.
+8. [x] Damage readback in the platform/nested path (desktop 1.66 → 0.48 ms at 320×160).
+8a. [x] Damage in DRM presentation (`present_region`, sum of two frames).
+9. [~] Zero-copy DRM: the EGL export path is ready and enabled by default with a fallback;
+   on NVIDIA 610 `AddFB2WithModifiers` rejects the EGL modifier (EINVAL) → readback.
+   GBM detection is ready (`libluna_render::gbm`); BO allocation after installing
+   `nvidia-dkms` with `libnvidia-egl-gbm` + `gbm/nvidia-drm_gbm.so`.
+10. [x] Multi-plane formats (NV12/NV21/YUV420/YV12) — negotiation and all
+    planes passed to EGL (YUV conversion depends on the driver).
+11. [ ] Fence (`EGL_KHR_fence_sync`) instead of synchronous readback and
+    dmabuf for `wlr-layer-shell`.

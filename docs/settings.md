@@ -1,421 +1,420 @@
-# Luna Settings — centrum ustawień środowiska i systemu
+# Luna Settings — environment and system settings hub
 
-Cel: **jedna aplikacja** `luna-settings` (odpowiednik GNOME Settings / KDE System Settings),
-a nie tylko strona ikon. Ma obejmować zarówno ustawienia **środowiska** (wygląd, powłoka,
-powiadomienia, skróty), jak i **systemu** (monitory, dźwięk, sieć, Bluetooth, zasilanie,
-język, użytkownicy, sterowniki).
+Goal: **one application**, `luna-settings` (the equivalent of GNOME Settings / KDE System Settings),
+not just an icon page. It should cover both **environment** settings (appearance, shell,
+notifications, shortcuts) and **system** settings (monitors, sound, network, Bluetooth, power,
+language, users, drivers).
 
-## Interfejs
+## Interface
 
-- Działa `apps/luna-settings` na libLunie (`NavList`, `PreferencesPage`, `ActionRow`,
-  `Switch`, `Slider`, `ViewSwitcher`, `Button`, `HeaderBar`, a od przebudowy także
-  `IconTile`, `PageHeader`, `ColorSwatches` i `AppearanceTile`).
-- **Pasek tytułu** jest zunifikowany z ciałem okna (jak w macOS), używa
-  **standardowych kontrolek okna z libLuny** po prawej i ma po lewej nazwę programu
-  z ikoną księżyca. Nad treścią znajduje się pasek narzędzi: strzałka wstecz (na
-  podstronach), pigułka z ikoną i tytułem zakładki, przycisk wyszukiwania oraz Info.
-- **Sidebar** zawiera wyszukiwarkę u góry, wiersz konta użytkownika (skrót do
-  **Użytkownicy**) oraz pogrupowaną nawigację z ikonami i zaokrągloną, akcentowaną
-  pozycją wybraną.
-- Treść strony nie ma już dużego nagłówka — tytuł zakładki jest w pasku narzędzi,
-  a karty zaczynają się od razu pod belką z mniejszymi marginesami.
-- **Karty** grupują wiersze o zróżnicowanej wysokości (np. karty wyboru motywu).
-- **Wszystkie strony** mają spójną kartę hero nad treścią: Wygląd, Ekrany, Dźwięk,
-  Sieć, Bluetooth, Urządzenia wejścia, Przestrzenie robocze, Ekran logowania, Ekran
-  blokady, Domyślne aplikacje, Skróty, Użytkownicy, Pamięć, Powiadomienia,
-  Prywatność i bezpieczeństwo, Język i region, Dostępność, Zasilanie, Drukarki,
-  System i O aplikacji.
-- **Wydajność**: tło glassmorphism jest liczone raz do cache'owanego obrazu (zamiast
-  60 kół na klatkę), poświaty hero też są obrazami z cache, a strona „Wygląd i ikony”
-  nie skanuje katalogów ikon ani plików motywu w każdej klatce — dane są cache'owane
-  w `SettingsApp` i odświeżane przy zmianie lub co 1–2 s. Pętla zdarzeń nie buduje
-  listy grup strony dla pustych klatek ani dla samego ruchu kursora.
-- Sekcje sidebaru: **Wygląd i ikony**, **Pulpit i panel** (tapeta, pulpit, panel;
-  podstrony ekranu logowania, blokady, przestrzenie robocze i domyślne aplikacje),
-  **Ekrany**, **Dźwięk**, **Sieć**, **Bluetooth**, **Urządzenia wejścia**,
-  **Powiadomienia**, **Zasilanie**, **Pamięć**, **Prywatność i bezpieczeństwo**,
-  **Użytkownicy**, **Język i region**, **Dostępność**, **System** (z podstronami
-  drukarek, domyślnych aplikacji i „O Lunie”).
-- **Wygląd i ikony** ma nowy układ: karty **Motyw systemowy** (Jasny / Ciemny /
-  Automatyczny z podglądem mini-okna), **Kolor akcentu**, **Styl interfejsu**, **Podgląd**,
-  **Komponenty motywu**, a niżej **Czcionki**, **Ikony**, **Kursor** i **Okna**.
-- Szczegóły techniczne (ścieżki konfiguracji, backendy, ograniczenia) nie zaśmiecają
-  treści stron — są w panelu **Info** (przycisk w nagłówku okna, `BottomSheet`).
-- Wejście: Quick Panel na pasku (ikona koła zębatego), wpis `.desktop`, `scripts/install.sh`.
-- Podglądy headless: `cargo run --manifest-path apps/luna-settings/Cargo.toml --bin preview` →
-  `docs/images/luna-settings-*.png` (w tym `luna-settings-language-picker.png`).
-- Kolejne kroki: kolejne aplikacje i widgety libLuny.
+- `apps/luna-settings` runs on libLuna (`NavList`, `PreferencesPage`, `ActionRow`,
+  `Switch`, `Slider`, `ViewSwitcher`, `Button`, `HeaderBar`, and since the redesign also
+  `IconTile`, `PageHeader`, `ColorSwatches` and `AppearanceTile`).
+- The **title bar** is unified with the window body (like macOS), uses
+  **libLuna's standard window controls** on the right, and shows the program name
+  with a moon icon on the left. Above the content there is a toolbar: back arrow (on
+  subpages), a pill with the tab icon and title, a search button and Info.
+- The **sidebar** has a search box at the top, a user account row (shortcut to
+  **Users**) and grouped navigation with icons and a rounded, accented
+  selected item.
+- The page content no longer has a big heading — the tab title lives in the toolbar,
+  and cards start right below the bar with smaller margins.
+- **Cards** group rows of varying height (e.g. theme selection cards).
+- **All pages** share a consistent hero card above the content: Appearance, Displays, Sound,
+  Network, Bluetooth, Input devices, Workspaces, Login screen, Lock
+  screen, Default apps, Shortcuts, Users, Memory, Notifications,
+  Privacy & security, Language & region, Accessibility, Power, Printers,
+  System and About.
+- **Performance**: the glassmorphism background is computed once into a cached image (instead of
+  60 circles per frame), hero glows are cached images as well, and the "Appearance & icons" page
+  does not scan icon directories or theme files on every frame — the data is cached
+  in `SettingsApp` and refreshed on change or every 1–2 s. The event loop does not build
+  the page group list for empty frames or for cursor movement alone.
+- Sidebar sections: **Appearance & icons**, **Desktop & panel** (wallpaper, desktop, panel;
+  subpages for the login screen, lock screen, workspaces and default apps),
+  **Displays**, **Sound**, **Network**, **Bluetooth**, **Input devices**,
+  **Notifications**, **Power**, **Memory**, **Privacy & security**,
+  **Users**, **Language & region**, **Accessibility**, **System** (with subpages for
+  printers, default apps and "About Luna").
+- **Appearance & icons** has a new layout: **System theme** (Light / Dark /
+  Automatic with a mini-window preview), **Accent color**, **Interface style**, **Preview**,
+  **Theme components** cards, and below them **Fonts**, **Icons**, **Cursor** and **Windows**.
+- Technical details (config paths, backends, limitations) do not clutter
+  the page content — they live in the **Info** panel (button in the window header, `BottomSheet`).
+- Entry points: Quick Panel on the panel (gear icon), `.desktop` entry, `scripts/install.sh`.
+- Headless previews: `cargo run --manifest-path apps/luna-settings/Cargo.toml --bin preview` →
+  `docs/images/luna-settings-*.png` (including `luna-settings-language-picker.png`).
+- Next steps: more libLuna applications and widgets.
 
-## Aplikacja
+## Application
 
-- `apps/luna-settings` (bin + logika w libce) oraz `de/session/eu.luna.Settings.desktop`.
-- **Nazwa w tytule okna i nagłówku pochodzi z systemu** (`/etc/os-release`,
-  `NAME` → `PRETTY_NAME` → `ID`), np. „Ustawienia — Pagan Linux”. Nie ma zaszytej
-  nazwy „Luna Settings”; ta sama zasada działa na PaganOS, Pagix i innych systemach.
-- **Instalator podstawia nazwę systemu do wpisu `.desktop`** (launcher), np.
-  `Pagan Linux Settings` / `Ustawienia — Pagan Linux`. Źródłowy plik w repo
-  pozostaje neutralny, więc działa na każdej dystrybucji.
-- UI na `libluna-widgets`: `NavList` (grupy z separatorami, akcentowana pozycja,
-  własna wysokość wiersza), `PreferencesPage`/`PreferencesGroup` (wiersze o różnej
-  wysokości), `ActionRow` (element wiodący), `IconTile`, `PageHeader`, `ColorSwatches`,
-  `AppearanceTile`, `Switch`, `Slider`, `ViewSwitcher`, `Button`, `HeaderBar` (standardowe
-  kontrolki okna libLuny), `Toast`, `BottomSheet`.
-- Ten sam podział co w panelu: **model** (`SettingsApp`, `Page`, dane strony) oddzielony
-  od rysowania (`PaintCtx`). Dzięki temu strony mają testy i podglądy headless.
-- Wejścia: Quick Panel na pasku (ikona koła zębatego), wpis w launcherze
-  (`eu.luna.Settings.desktop`) i bezpośrednio `luna-settings`.
-- Ustawienia stosują się od razu, o ile backend to umożliwia. **Język** przełącza
-  działające aplikacje Luny bez restartu (patrz „Język — przełączanie na żywo”).
+- `apps/luna-settings` (bin + logic in the library) and `de/session/eu.luna.Settings.desktop`.
+- **The name in the window title and header comes from the system** (`/etc/os-release`,
+  `NAME` → `PRETTY_NAME` → `ID`), e.g. “Settings — Pagan Linux”. There is no hardcoded
+  "Luna Settings" name; the same rule applies on PaganOS, Pagix and other systems.
+- **The installer substitutes the system name into the `.desktop` entry** (launcher), e.g.
+  `Pagan Linux Settings` / `Settings — Pagan Linux`. The source file in the repo
+  stays neutral, so it works on any distribution.
+- UI on `libluna-widgets`: `NavList` (groups with separators, accented item,
+  custom row height), `PreferencesPage`/`PreferencesGroup` (rows of varying
+  height), `ActionRow` (leading element), `IconTile`, `PageHeader`, `ColorSwatches`,
+  `AppearanceTile`, `Switch`, `Slider`, `ViewSwitcher`, `Button`, `HeaderBar` (standard
+  libLuna window controls), `Toast`, `BottomSheet`.
+- The same split as in the panel: the **model** (`SettingsApp`, `Page`, page data) is separated
+  from drawing (`PaintCtx`). Thanks to that, pages have tests and headless previews.
+- Entry points: Quick Panel on the panel (gear icon), launcher entry
+  (`eu.luna.Settings.desktop`) and `luna-settings` directly.
+- Settings apply immediately, as long as the backend supports it. The **language** switches
+  running Luna applications without a restart (see "Language — live switching").
 
-## Strony i kolejność
+## Pages and order
 
-| Strona | Zakres | Backend / zależność | Stan |
+| Page | Scope | Backend / dependency | Status |
 |---|---|---|---|
-| **O systemie** | host, kernel, architektura, użytkownik, wersje Luny/Selene | `/proc`, `/etc/os-release` | ✅ |
-| **Wygląd i ikony** | karty jasny/ciemny/auto, akcent, styl z pliku, podgląd, komponenty motywu, czcionki, **ikony** (dołączony Luna-Icons, styl wektorowy i zewnętrzne zestawy freedesktop), kursor i okna | `ThemeSettings`, `theme_file`, `~/.config/luna/icons.conf`, `~/.config/luna/cursor.conf`, `~/.config/luna/window.conf` | ✅ |
-| **Pulpit i panel** | **tapeta pulpitu** (miniatury + wybór PNG z dysku, zmiana bez wylogowania), ikony pulpitu, panel (pozycja/wygląd/tray) oraz odnośniki do ekranu logowania, blokady, przestrzeni roboczych i domyślnych aplikacji | `~/.config/luna/wallpaper.conf`, `desktop.conf`, `panel.conf`, `greeter.conf`, `lock.conf`, `workspaces.conf` | ✅ |
-| **Ekran logowania** | tapety PNG w **siatce 3×N z miniaturami**, kafel **„Więcej tapet”** (źródła: Obrazy, Tapety systemowe, katalog domowy, **Zaskocz mnie**, przeglądanie dysku), tryb/akcent, zegar greetera; **szkic zmian + „Zastosuj zmiany” + formularz hasła administratora** (`sudo`) | `/etc/luna/greeter.conf`, `luna-greeter-config` | ✅ |
-| **Ekran blokady** | tryb/akcent, zegar, tapeta pulpitu lub jednolite tło oraz **automatyczna blokada po bezczynności** | `~/.config/luna/lock.conf`, `~/.config/luna/idle.conf`, `luna-lock` (bez roota) | ✅ |
-| **Język i region** | wyszukiwany wybór języka, locale (`locale -a`/`SUPPORTED`) i strefy (`zone.tab`/`timedatectl`); zapis `locale.conf` + `region.conf`; język działa **na żywo** we wszystkich aplikacjach Luny; przełącznik NTP | `libluna-i18n`, `luna-i18n`, `libluna-platform` (`AppConfig::poll`), sesja (`LC_TIME`, `TZ`), `timedatectl` | ✅ |
-| **Powiadomienia** | DND, pozycja toastów w jednym z czterech rogów, **przycisk „Wyślij test”** (D-Bus), status daemona | `~/.config/luna/notifications.conf`, `luna-shell` | ✅ |
-| **Przestrzenie robocze** | liczba (na żywo przez `luna-control workspace-count`) i nazwy; panel, pulpit oraz podgląd `Super+Tab` aktualizują się od razu; opcjonalne **przełączanie dolnymi rogami** i **podgląd w lewym górnym rogu obszaru roboczego** (to samo co `Super+Tab`); róg działa po **0,5 s przytrzymania**, a rosnąca **poświata w narożniku** pokazuje odliczanie (wjazd po drodze do launchera nic nie otwiera) | `~/.config/luna/workspaces.conf`, Selene (`ext_workspace_v1`, `luna-control workspace-corner` / `workspace-overview-corner`) | ✅ |
-| **Sieć** | Wi‑Fi: skanowanie, łączenie (także z hasłem i sieci ukryte), włączanie/wyłączanie radia, zapisane sieci („Automatyczne łączenie”, „Zapomnij”); przewodowe: DHCP lub statyczny IPv4 z bramą i DNS; flaga połączenia taryfowanego; **VPN**: lista profili, łączenie/rozłączanie, import `.ovpn`/`.conf` | NetworkManager (D-Bus, warstwa `luna::network` i `luna::vpn`); `nmcli` **tylko** do importu pliku | ✅ |
-| **Dźwięk** | głośność, wyciszenie, wybór **wyjścia** i **wejścia** (lista urządzeń PipeWire) oraz **10-pasmowy korektor** z przedwzmacniaczem i krzywymi (Płaski/Bas/Wokal/Rock/Soprany); stan korektora i głośność są wspólne z panelem | `wpctl` / PipeWire, wtyczka LADSPA `luna-eq`, `~/.config/luna/equalizer.conf` | ✅ |
-| **Ekrany** | **graficzny układ monitorów** (przeciąganie prostokątów z przyciąganiem do krawędzi, „rozmieść automatycznie”, klik wybiera ekran), lista złączy z rozdzielczością, pozycją i liczbą trybów, wybór **rozdzielczości** i **odświeżania** (przełączany **na żywo**, zapisywany per monitor), **barwa ekranu** (night light — gamma LUT, na żywo), jasność oraz **profile kolorów ICC** przypisywane ekranom | Selene (migawka `luna-monitors`, tryby z modesetu, `luna-control output-mode`), `~/.config/luna/displays.conf`, `/sys/class/backlight`, **colord** (D-Bus) | ✅ |
-| **Zasilanie** | bateria, **wybór profilu zasilania** (oszczędzanie/zbalansowany/wydajny), **wygaszanie ekranu** i **usypianie po bezczynności** (oraz „blokuj przy wygaszeniu”) | `power-profiles-daemon` (D-Bus), `/sys`, `~/.config/luna/idle.conf`, Selene | ✅ |
-| **Użytkownicy** | lista lokalnych kont, bieżące konto, rola (administrator/zwykły), katalog i powłoka; **dodawanie kont** i **zmiana hasła** przez formularz z hasłem administratora; **sesje innych użytkowników** z przełączaniem | `/etc/passwd`, `/etc/group`, pomocnik `luna-accounts` (`sudo`), logind (D-Bus) | ✅ |
-| **Dostępność** | **skala tekstu** (100/125/150 %), **wysoki kontrast**, **ograniczenie animacji** — nakładane przez motyw, więc działają w całym środowisku | `~/.config/luna/accessibility.conf`, `ThemeSettings::resolve_themed` | ✅ |
-| **Domyślne aplikacje** | przeglądarka, poczta, menedżer plików, obrazy, wideo, muzyka, PDF, edytor — wybór z zainstalowanych wpisów `.desktop`; zapis przez `xdg-mime` (`mimeapps.list`) | `xdg-mime`, `$XDG_DATA_DIRS/applications`, `~/.config/mimeapps.list` | ✅ |
-| **Bluetooth** | adapter (włącz/wyłącz), skanowanie, lista urządzeń z RSSI, parowanie, łączenie/rozłączanie i usuwanie | BlueZ (D-Bus, `org.bluez`) | ✅ |
-| **Klawiatura i mysz** | opóźnienie i szybkość powtarzania klawiszy, naturalne przewijanie (na żywo przez `luna-control input …`); tap-to-click, gesty i akceleracja — jasno oznaczone jako „w trakcie rozwoju” | `~/.config/luna/input.conf`, wejście Selene | ◐ |
-| **Skróty klawiszowe** | **profil Luna** (Super+…) i 19 akcji pulpitu (okna, kafle, podgląd, przestrzenie, zrzut, wylogowanie) z **nagrywaniem kombinacji**; zmiana działa **bez wylogowania** (`mtime` pliku) | `~/.config/luna/shortcuts.conf`, `libluna-core::shortcuts`, Selene | ✅ |
-| **Aplikacje** | domyślne aplikacje, autostart, uprawnienia/portale | `xdg-mime`, XDG autostart | ⏳ |
-| **Pakiety ikon** | wybór **zainstalowanych** zestawów freedesktop działa (globalnie); pobieranie/instalacja nowych i usuwanie — kolejny krok | `~/.config/luna/icons.conf`, katalogi `icons` | ◐ |
-| **Prywatność i blokada** | czas bezczynności, keyring/polkit (wygląd blokady już jest) | `ext_session_lock`, `luna-keyring` | ◐ |
-| **Drukarki** | lista kolejek CUPS ze stanem i adresem IPP, drukarka domyślna, włączanie/wyłączanie, usuwanie oraz dodawanie drukarki sieciowej (driverless IPP) | CUPS (`lpstat`, `lpadmin` przez `pkexec`) | ✅ |
-| **Sterowniki i aktualizacje** | status sprzętu, aktualizacje systemu | backend dystrybucji (PaganOS/Arch) — **nie** uniwersalny manager | ⏳ |
+| **About** | host, kernel, architecture, user, Luna/Selene versions | `/proc`, `/etc/os-release` | ✅ |
+| **Appearance & icons** | light/dark/auto cards, accent, style from file, preview, theme components, fonts, **icons** (bundled Luna-Icons, vector style and external freedesktop sets), cursor and windows | `ThemeSettings`, `theme_file`, `~/.config/luna/icons.conf`, `~/.config/luna/cursor.conf`, `~/.config/luna/window.conf` | ✅ |
+| **Desktop & panel** | **desktop wallpaper** (thumbnails + picking a PNG from disk, change without logging out), desktop icons, panel (position/appearance/tray) and links to the login screen, lock screen, workspaces and default apps | `~/.config/luna/wallpaper.conf`, `desktop.conf`, `panel.conf`, `greeter.conf`, `lock.conf`, `workspaces.conf` | ✅ |
+| **Login screen** | PNG wallpapers in a **3×N grid with thumbnails**, a **“More wallpapers”** tile (sources: Pictures, System wallpapers, home directory, **Surprise me**, browse disk), mode/accent, greeter clock; **draft changes + “Apply changes” + administrator password form** (`sudo`) | `/etc/luna/greeter.conf`, `luna-greeter-config` | ✅ |
+| **Lock screen** | mode/accent, clock, desktop wallpaper or solid background, and **automatic idle lock** | `~/.config/luna/lock.conf`, `~/.config/luna/idle.conf`, `luna-lock` (no root) | ✅ |
+| **Language & region** | searchable language picker, locales (`locale -a`/`SUPPORTED`) and time zones (`zone.tab`/`timedatectl`); saves `locale.conf` + `region.conf`; the language works **live** in all Luna applications; NTP switch | `libluna-i18n`, `luna-i18n`, `libluna-platform` (`AppConfig::poll`), session (`LC_TIME`, `TZ`), `timedatectl` | ✅ |
+| **Notifications** | DND, toast position in one of the four corners, **“Send test” button** (D-Bus), daemon status | `~/.config/luna/notifications.conf`, `luna-shell` | ✅ |
+| **Workspaces** | count (live via `luna-control workspace-count`) and names; the panel, desktop and `Super+Tab` overview update immediately; optional **switching via the bottom corners** and **overview in the top-left corner of the workspace area** (the same as `Super+Tab`); the corner triggers after a **0.5 s hold**, and a growing **corner glow** shows the countdown (passing through on the way to the launcher opens nothing) | `~/.config/luna/workspaces.conf`, Selene (`ext_workspace_v1`, `luna-control workspace-corner` / `workspace-overview-corner`) | ✅ |
+| **Network** | Wi‑Fi: scanning, connecting (including with a password and hidden networks), enabling/disabling the radio, saved networks (“Auto-connect”, “Forget”); wired: DHCP or static IPv4 with gateway and DNS; metered-connection flag; **VPN**: profile list, connect/disconnect, `.ovpn`/`.conf` import | NetworkManager (D-Bus, the `luna::network` and `luna::vpn` layers); `nmcli` **only** for file import | ✅ |
+| **Sound** | volume, mute, choosing the **output** and **input** (PipeWire device list) and a **10-band equalizer** with preamp and curves (Flat/Bass/Vocal/Rock/Treble); equalizer state and volume are shared with the panel | `wpctl` / PipeWire, LADSPA plugin `luna-eq`, `~/.config/luna/equalizer.conf` | ✅ |
+| **Displays** | **graphical monitor layout** (drag rectangles with edge snapping, “arrange automatically”, click selects a monitor), connector list with resolution, position and mode count, choosing **resolution** and **refresh rate** (switched **live**, saved per monitor), **night light** (gamma LUT, live), brightness and **ICC color profiles** assigned to monitors | Selene (`luna-monitors` snapshot, modes from modeset, `luna-control output-mode`), `~/.config/luna/displays.conf`, `/sys/class/backlight`, **colord** (D-Bus) | ✅ |
+| **Power** | battery, **power profile selection** (power saver/balanced/performance), **screen blanking** and **suspend after idle** (plus “lock on blank”) | `power-profiles-daemon` (D-Bus), `/sys`, `~/.config/luna/idle.conf`, Selene | ✅ |
+| **Users** | list of local accounts, current account, role (administrator/standard), home directory and shell; **adding accounts** and **changing passwords** through a form with the administrator password; **other users' sessions** with switching | `/etc/passwd`, `/etc/group`, helper `luna-accounts` (`sudo`), logind (D-Bus) | ✅ |
+| **Accessibility** | **text scale** (100/125/150 %), **high contrast**, **reduced motion** — applied by the theme, so they work across the whole environment | `~/.config/luna/accessibility.conf`, `ThemeSettings::resolve_themed` | ✅ |
+| **Default apps** | browser, mail, file manager, images, video, music, PDF, editor — chosen from installed `.desktop` entries; saved via `xdg-mime` (`mimeapps.list`) | `xdg-mime`, `$XDG_DATA_DIRS/applications`, `~/.config/mimeapps.list` | ✅ |
+| **Bluetooth** | adapter (on/off), scanning, device list with RSSI, pairing, connecting/disconnecting and removing | BlueZ (D-Bus, `org.bluez`) | ✅ |
+| **Keyboard & mouse** | key repeat delay and rate, natural scrolling (live via `luna-control input …`); tap-to-click, gestures and acceleration — clearly marked as “work in progress” | `~/.config/luna/input.conf`, Selene input | ◐ |
+| **Keyboard shortcuts** | the **Luna profile** (Super+…) and 19 desktop actions (windows, tiling, overview, workspaces, screenshot, logout) with **key combination recording**; changes apply **without logging out** (file `mtime`) | `~/.config/luna/shortcuts.conf`, `libluna-core::shortcuts`, Selene | ✅ |
+| **Applications** | default apps, autostart, permissions/portals | `xdg-mime`, XDG autostart | ⏳ |
+| **Icon packs** | choosing **installed** freedesktop sets works (globally); downloading/installing new ones and removing them is the next step | `~/.config/luna/icons.conf`, `icons` directories | ◐ |
+| **Privacy & lock** | idle timeout, keyring/polkit (the lock look already exists) | `ext_session_lock`, `luna-keyring` | ◐ |
+| **Printers** | CUPS queue list with status and IPP address, default printer, enabling/disabling, removing, and adding a network printer (driverless IPP) | CUPS (`lpstat`, `lpadmin` via `pkexec`) | ✅ |
+| **Drivers & updates** | hardware status, system updates | distribution backend (PaganOS/Arch) — **not** a universal manager | ⏳ |
 
-Legenda: ✅ działa, ◐ tylko odczyt/częściowo, ⏳ zaplanowane.
+Legend: ✅ works, ◐ read-only/partial, ⏳ planned.
 
-## Konta użytkowników
+## User accounts
 
-- Strona **Użytkownicy** czyta `/etc/passwd` i `/etc/group` (bez procesów): login,
-  pełna nazwa, rola (`wheel`/`sudo`/`admin`), katalog domowy i powłoka.
-- **Dodaj konto** i **Zmień hasło** otwierają modal: nowe hasło + powtórzenie +
-  hasło administratora. Walidacja (login, nazwa, długość hasła) odbywa się także
-  po stronie roota.
-- Zmiany wykonuje pomocnik `bin/luna-accounts`: Ustawienia najpierw robią
-  `sudo -S -v` (uwierzytelnienie hasłem administratora), a potem uruchamiają
-  pomocnika przez `sudo -n` — `useradd -m -s /bin/bash` + `chpasswd` (nowe konto)
-  albo `chpasswd` (zmiana hasła). **Hasła idą wyłącznie przez stdin** — nigdy jako
-  argumenty, więc nie widać ich w `ps`; pomocnik dostaje tylko nowe hasło, także
-  wtedy, gdy `sudo` ma już ważny „timestamp”.
-- Gdy ustawienie hasła nowego konta się nie uda, konto jest usuwane
-  (`userdel -r`), żeby nie zostało konto bez hasła.
-- Wymagania: `sudo` w systemie i zainstalowany pomocnik
-  (`sudo ./scripts/install.sh --only luna`). Bez niego strona pokazuje komunikat.
+- The **Users** page reads `/etc/passwd` and `/etc/group` (no processes): login,
+  full name, role (`wheel`/`sudo`/`admin`), home directory and shell.
+- **Add account** and **Change password** open a modal: new password + confirmation +
+  administrator password. Validation (login, name, password length) also happens
+  on the root side.
+- Changes are performed by the `bin/luna-accounts` helper: Settings first run
+  `sudo -S -v` (administrator password authentication) and then launch the
+  helper via `sudo -n` — `useradd -m -s /bin/bash` + `chpasswd` (new account)
+  or `chpasswd` (password change). **Passwords only go through stdin** — never as
+  arguments, so they are not visible in `ps`; the helper only receives the new password, even
+  when `sudo` already has a valid timestamp.
+- If setting the new account's password fails, the account is removed
+  (`userdel -r`) so that no account without a password is left behind.
+- Requirements: `sudo` on the system and the helper installed
+  (`sudo ./scripts/install.sh --only luna`). Without it, the page shows a message.
 
 ## Bluetooth (BlueZ, D-Bus)
 
-- Warstwa `luna::bluetooth` czyta `ObjectManager.GetManagedObjects` i pokazuje adaptery
-  (`Adapter1`) oraz urządzenia (`Device1`) z nazwą, adresem, RSSI, stanem
-  sparowania/połączenia i zaufaniem.
-- Akcje: `Powered`, `StartDiscovery`/`StopDiscovery`, `Pair`, `Connect`,
-  `Disconnect`, `RemoveDevice` — wszystko przez `org.bluez`.
-- Parowanie rejestruje tymczasowego agenta `NoInputNoOutput` (tylko na czas operacji),
-  więc działa dla słuchawek/klawiatur typu „Just Works”. Urządzenia wymagające
-  PIN-u lub passkeya pokazują czytelny błąd (planowany agent z promptem).
-- Strona odświeża migawkę co 2 s (w tle), więc lista urządzeń rośnie podczas skanu.
+- The `luna::bluetooth` layer reads `ObjectManager.GetManagedObjects` and shows adapters
+  (`Adapter1`) and devices (`Device1`) with name, address, RSSI, pairing/connection
+  state and trust.
+- Actions: `Powered`, `StartDiscovery`/`StopDiscovery`, `Pair`, `Connect`,
+  `Disconnect`, `RemoveDevice` — all via `org.bluez`.
+- Pairing registers a temporary `NoInputNoOutput` agent (only for the duration of the operation),
+  so it works for "Just Works" headphones/keyboards. Devices that require
+  a PIN or passkey show a clear error (a prompting agent is planned).
+- The page refreshes its snapshot every 2 s (in the background), so the device list grows during a scan.
 
 ## VPN (NetworkManager)
 
-- Lista profili `type=vpn|wireguard` z `Settings.ListConnections`, stan aktywności
-  z `ActiveConnections`; `connect`/`disconnect`/`remove` idą po D-Busie.
-- Import pliku (`.ovpn`, `.conf`) robi `nmcli connection import` — to jedyne miejsce
-  z CLI, bo NetworkManager nie ma metody D-Bus importu pliku.
+- The list of `type=vpn|wireguard` profiles from `Settings.ListConnections`, activity state
+  from `ActiveConnections`; `connect`/`disconnect`/`remove` go over D-Bus.
+- File import (`.ovpn`, `.conf`) is done by `nmcli connection import` — the only place
+  with a CLI, because NetworkManager has no D-Bus method for importing a file.
 
-## Drukarki (CUPS)
+## Printers (CUPS)
 
-- Odczyt: `lpstat -p -d` + `lpstat -v` (nazwa, stan, URI, drukarka domyślna).
-- Zmiany: `pkexec lpadmin`/`cupsenable`/`cupsdisable` — polkit pokazuje autoryzację
-  (agent `luna-polkit`). Dodawanie używa modelu `everywhere` (driverless IPP),
-  a nazwa drukarki jest wyliczana z adresu (`ipp://biuro.local:631/…` → `biuro.local`).
+- Reading: `lpstat -p -d` + `lpstat -v` (name, state, URI, default printer).
+- Changes: `pkexec lpadmin`/`cupsenable`/`cupsdisable` — polkit shows the authorization dialog
+  (agent `luna-polkit`). Adding uses the `everywhere` model (driverless IPP),
+  and the printer name is derived from the address (`ipp://biuro.local:631/…` → `biuro.local`).
 
-## Dostępność
+## Accessibility
 
 - `~/.config/luna/accessibility.conf`: `text_scale` (100/125/150 %),
   `high_contrast`, `reduce_motion`.
-- `ThemeSettings::resolve_themed` nakłada je **po** motywie i stylu, więc ta sama
-  konfiguracja działa w Ustawieniach, Plikach, Terminalu, powłoce i greeterze.
-  Skala zwiększa typografię i wysokości kontrolek; wysoki kontrast podmienia paletę
-  (akcent użytkownika zostaje). `reduce_motion` wyłącza animacje toastów.
-- Lupa i klawiatura ekranowa są oznaczone jako planowane (poza zakresem bety).
+- `ThemeSettings::resolve_themed` applies them **after** the theme and style, so the same
+  configuration works in Settings, Files, Terminal, the shell and the greeter.
+  The scale increases typography and control heights; high contrast replaces the palette
+  (the user's accent is kept). `reduce_motion` disables toast animations.
+- The magnifier and on-screen keyboard are marked as planned (out of beta scope).
 
-## Sesje i profile kolorów
+## Sessions and color profiles
 
-- **Sesje** (`luna::sessions`): `logind.Manager.ListSessions` + właściwości
-  `Type`/`Active`; „Przełącz” woła `ActivateSession` (logind może poprosić o zgodę).
-- **Profile kolorów** (`luna::colors`): `colord.GetDevices/GetProfiles`;
-  przypisanie idzie przez `pkexec colormgr device-add-profile`, import pliku ICC
-  przez `pkexec colormgr import-profile`. Brak colorda to „usługa niedostępna”,
-  nie błąd strony.
+- **Sessions** (`luna::sessions`): `logind.Manager.ListSessions` + the `Type`/`Active`
+  properties; “Switch” calls `ActivateSession` (logind may ask for consent).
+- **Color profiles** (`luna::colors`): `colord.GetDevices/GetProfiles`;
+  assignment goes through `pkexec colormgr device-add-profile`, ICC file import
+  through `pkexec colormgr import-profile`. A missing colord is a “service unavailable”,
+  not a page error.
 
-## Domyślne aplikacje
+## Default applications
 
-- Warstwa `luna::default_apps` czyta wpisy `.desktop` z `$XDG_DATA_HOME/applications`
-  i `$XDG_DATA_DIRS/applications` (pierwszy katalog wygrywa, `NoDisplay`/`Hidden`
-  są pomijane) oraz pyta `xdg-mime query default` o bieżące skojarzenia.
-- Kategorie (przeglądarka, poczta, pliki, obrazy, wideo, muzyka, PDF, tekst) są
-  filtrowane po `MimeType` wpisu i kategorii `.desktop` (`WebBrowser`,
-  `FileManager`, `ImageViewer`…). Zapis: `xdg-mime default <id> <mime…>`,
-  czyli standardowy `~/.config/mimeapps.list` — bez własnej bazy i bez roota.
-- Brak `xdg-mime` jest pokazywany jako czytelny komunikat, a nie błąd strony.
+- The `luna::default_apps` layer reads `.desktop` entries from `$XDG_DATA_HOME/applications`
+  and `$XDG_DATA_DIRS/applications` (the first directory wins, `NoDisplay`/`Hidden`
+  are skipped) and asks `xdg-mime query default` for the current associations.
+- Categories (browser, mail, files, images, video, music, PDF, text) are
+  filtered by the entry's `MimeType` and the `.desktop` category (`WebBrowser`,
+  `FileManager`, `ImageViewer`…). Saving: `xdg-mime default <id> <mime…>`,
+  i.e. the standard `~/.config/mimeapps.list` — no custom database and no root.
+- A missing `xdg-mime` shows a clear message rather than a page error.
 
-## Skróty klawiszowe
+## Keyboard shortcuts
 
-- Plik `~/.config/luna/shortcuts.conf` (`profil` + `akcja = kombinacja`, np.
-  `close-window = Super+Q`). Selene czyta go z cache po `mtime` przy każdym
-  klawiszu, więc zmiana działa natychmiast, bez wylogowania.
-- **Profil Luna** — jedyny wbudowany zestaw (`Super+…`); ręczna zmiana jednej
-  kombinacji oznacza profil jako `custom`, a „Przywróć domyślne” wraca do Luny.
-- Akcje: zamykanie/minimalizacja/maksymalizacja/przywracanie, pełny ekran, kafle
-  w lewo/prawo, podgląd, przełączanie okien, 8 przestrzeni (z Shift — przenoszenie
-  okna), zrzut ekranu i wylogowanie.
-- Nagrywanie w Ustawieniach wymaga Super, Ctrl lub Alt (sam klawisz nie wystarcza),
-  Esc anuluje, a `Alt+Tab`/`Alt+F4` są odrzucane jako zarezerwowane dla kompozytora.
-  Konflikt powoduje **zamianę** kombinacji między akcjami (z komunikatem).
-- Esc na stronie (bez otwartego modalu) **nie zamyka Ustawień** — okno ma
-  `escape_to_exit(false)`; Esc zamyka tylko panele, pickery i formularze.
+- The file `~/.config/luna/shortcuts.conf` (`profile` + `action = combination`, e.g.
+  `close-window = Super+Q`). Selene reads it from cache based on `mtime` on every
+  key press, so a change takes effect immediately, without logging out.
+- **Luna profile** — the only built-in set (`Super+…`); manually changing one
+  combination marks the profile as `custom`, and “Restore defaults” goes back to Luna.
+- Actions: close/minimize/maximize/restore, fullscreen, tile
+  left/right, overview, window switching, 8 workspaces (with Shift — move the
+  window), screenshot and logout.
+- Recording in Settings requires Super, Ctrl or Alt (a bare key is not enough),
+  Esc cancels, and `Alt+Tab`/`Alt+F4` are rejected as reserved for the compositor.
+  A conflict causes a **swap** of combinations between actions (with a message).
+- Esc on a page (with no modal open) **does not close Settings** — the window has
+  `escape_to_exit(false)`; Esc only closes panels, pickers and forms.
 
-## Bezczynność: wygaszanie, blokada, usypianie
+## Idle: blanking, locking, suspend
 
-- Jeden zegar bezczynności liczy czas od ostatniego **dowolnego** wejścia
-  (klawiatura, mysz, kółko, dotyk). Selene zeruje go także wtedy, gdy aplikacja
-  ma fokus wyłączny.
-- Trzy niezależne progi w `~/.config/luna/idle.conf` (0 = nigdy):
-  `screen_off` (domyślnie 300 s), `lock` (domyślnie 0), `suspend` (domyślnie 0).
-  `lock_on_blank = true` dokłada blokadę do wygaszenia.
-- **Wygaszenie** to czarna klatka i schowany kursor (także sprzętowy); pierwsze
-  zdarzenie wejścia natychmiast przywraca obraz. Selene nie renderuje wtedy
-  sceny, więc CPU/GPU odpoczywają — sprzętowe DPMS/backlight jest osobnym krokiem.
-- **Blokada** uruchamia `luna-lock` (overlay `wlr-layer-shell`, hasło przez PAM).
-- **Usypianie** woła `systemctl suspend` (logind); przed snem uruchamiana jest blokada.
-- Zmiany działają **bez wylogowania**: Ustawienia zapisują plik i wysyłają
-  `luna-control idle-reload`; Selene przelicza progi i budzi się najpóźniej co 1 s.
-- Progi wybiera się z listy (nigdy / 1 / 5 / 10 / 20 / 30 / 60 min) — bez wpisywania liczb.
+- A single idle timer counts time since the last **any** input
+  (keyboard, mouse, wheel, touch). Selene also resets it when an application
+  has exclusive focus.
+- Three independent thresholds in `~/.config/luna/idle.conf` (0 = never):
+  `screen_off` (default 300 s), `lock` (default 0), `suspend` (default 0).
+  `lock_on_blank = true` also locks when the screen blanks.
+- **Blanking** is a black frame with a hidden cursor (including the hardware cursor); the first
+  input event restores the image immediately. Selene does not render the
+  scene at that point, so CPU/GPU rest — hardware DPMS/backlight is a separate step.
+- **Locking** launches `luna-lock` (a `wlr-layer-shell` overlay, password via PAM).
+- **Suspend** calls `systemctl suspend` (logind); the lock is started before sleeping.
+- Changes apply **without logging out**: Settings writes the file and sends
+  `luna-control idle-reload`; Selene recalculates the thresholds and wakes up at most every 1 s.
+- Thresholds are chosen from a list (never / 1 / 5 / 10 / 20 / 30 / 60 min) — no typing numbers.
 
-## Korektor (dźwięk)
+## Equalizer (audio)
 
-- **Wtyczka** `apps/luna-eq` → `lib/luna/libluna-eq.so` (LADSPA, 10 pasm oktawowych
-  31 Hz … 16 kHz + przedwzmacniacz). Jest samodzielna (bez libLuny), per-kanał.
-- **Dlaczego LADSPA, a nie plugin `builtin`**: `filter-chain` domyślnie ładuje
-  `libspa-filter-graph-plugin-builtin.so`, który w części systemów nie startuje
-  (zależność `libsndfile` → brakujące symbole LAME). Ścieżka LADSPA używa
-  `libspa-filter-graph-plugin-ladspa.so` i nie ma tej zależności.
-- **Backend** `luna::equalizer` (Ustawienia i panel korzystają z tych samych funkcji):
-  generuje prywatny plik `~/.config/pipewire/luna-equalizer.conf` (nie rusza
-  wspólnego `filter-chain.conf.d`), uruchamia `pipewire -c luna-equalizer.conf`
-  przez `setsid`, czeka na węzeł `luna_eq_sink` i ustawia go jako **domyślne wyjście**.
-  Sprzętowe wyjście trafia do `playback.props.node.target`, więc WirePlumber sam
-  podłącza łańcuch do karty.
-- **Spójność z panelem**: panel czyta głośność/wyciszenie domyślnego wyjścia
-  (`wpctl @DEFAULT_AUDIO_SINK@`). Po włączeniu korektora domyślnym wyjściem jest
-  `luna_eq_sink`, a jego głośność jest kopiowana z karty — suwak w panelu i w
-  Ustawieniach steruje tym samym.
-- **Wyjście zmieniane przy włączonym korektorze** przepina łańcuch na nowe
-  urządzenie (restart łańcucha, bez restartu PipeWire).
-- **Zmiana pasm** jest wysyłana po ustabilizowaniu suwaka (~0,7 s) — kontrolki
-  LADSPA nie są wystawione jako parametry węzła, więc nowe wartości wymagają
-  restartu łańcucha; to krótka przerwa w dźwięku, nie w całym systemie.
-- **CLI**: `luna-eq start|stop|status|preset <nazwa>|band <0-9> <dB>`.
-  Sesja (`luna-session`) woła `luna-eq start`, więc korektor wraca po zalogowaniu.
-- **Wymagania instalacji**: `sudo ./scripts/install.sh --only luna` instaluje
-  `bin/luna-eq` i `lib/luna/libluna-eq.so`. Bez wtyczki strona pokazuje jasny
-  komunikat „Wtyczka luna-eq nie jest zainstalowana”.
+- The **plugin** `apps/luna-eq` → `lib/luna/libluna-eq.so` (LADSPA, 10 octave bands
+  31 Hz … 16 kHz + preamp). It is standalone (no libLuna), per channel.
+- **Why LADSPA and not a `builtin` plugin**: `filter-chain` loads
+  `libspa-filter-graph-plugin-builtin.so` by default, which fails to start on some systems
+  (`libsndfile` dependency → missing LAME symbols). The LADSPA path uses
+  `libspa-filter-graph-plugin-ladspa.so` and does not have that dependency.
+- The **backend** `luna::equalizer` (Settings and the panel use the same functions):
+  generates a private file `~/.config/pipewire/luna-equalizer.conf` (it does not touch the
+  shared `filter-chain.conf.d`), starts `pipewire -c luna-equalizer.conf`
+  via `setsid`, waits for the `luna_eq_sink` node and sets it as the **default output**.
+  The hardware output goes to `playback.props.node.target`, so WirePlumber connects the chain
+  to the card by itself.
+- **Consistency with the panel**: the panel reads the volume/mute of the default output
+  (`wpctl @DEFAULT_AUDIO_SINK@`). With the equalizer enabled, the default output is
+  `luna_eq_sink` and its volume is copied from the card — the slider in the panel and in
+  Settings controls the same thing.
+- **Changing the output while the equalizer is enabled** rewires the chain to the new
+  device (chain restart, no PipeWire restart).
+- **Band changes** are sent once the slider settles (~0.7 s) — LADSPA controls
+  are not exposed as node parameters, so new values require a
+  chain restart; that is a short audio gap, not a whole-system one.
+- **CLI**: `luna-eq start|stop|status|preset <name>|band <0-9> <dB>`.
+  The session (`luna-session`) calls `luna-eq start`, so the equalizer comes back after login.
+- **Installation requirements**: `sudo ./scripts/install.sh --only luna` installs
+  `bin/luna-eq` and `lib/luna/libluna-eq.so`. Without the plugin, the page shows a clear
+  message: “The luna-eq plugin is not installed”.
 
-### Ważne ograniczenia
+### Important limitations
 
-- **Ekran logowania** czyta konfigurację systemową `/etc/luna/greeter.conf`, bo greeter
-  działa jako osobny użytkownik. Ustawienia zapisują ją przez `luna-greeter-config
-  write` pod `sudo -S` (formularz hasła administratora w aplikacji; hasło idzie
-  przez stdin), a wybór trafia również do greetera startującego z tej samej maszyny.
-  Tapety spoza katalogów systemowych (np. z katalogu domowego 0700) pomocnik
-  kopiuje do `/var/lib/luna/wallpapers/`, żeby konto `greeter` mogło je odczytać.
-  Język greetera pochodzi z systemowego `LANG` (ekran przed logowaniem nie zna
-  jeszcze wyboru użytkownika); po zalogowaniu sesja eksportuje `LANGUAGE`
-  z `locale.conf`.
-- **Ekran blokady** to ustawienie **użytkownika** (`~/.config/luna/lock.conf`).
-  `luna-lock` działa w jego sesji, więc zmiany nie wymagają roota — inaczej niż
-  systemowy greeter. **Strefa czasowa** działa per sesja (`TZ`), a przycisk
-  „Zastosuj w systemie” woła `pkexec timedatectl set-timezone` (polkit).
-- **Monitory** nie mogą być w pełni ustawiane, dopóki Selene nie dostanie protokołu
-  zarządzania wyjściami (`zwlr_output_manager_v1`) albo poleceń w `luna-control`.
-  Do tego czasu strona jest tylko do odczytu.
-- **Sterowniki** są zależne od dystrybucji. Robimy interfejs backendu (np. PaganOS/pacman),
-  a nie „uniwersalny instalator sterowników”.
-- **Język** jest wspólny dla całego środowiska i działa **bez restartu** aplikacji:
-  aplikacje rejestrują w generycznym haku `AppConfig::poll` domknięcie wołające
-  `LunaI18n::poll_config()` na własnej (współdzielonej) instancji albo zgodnościowy
-  `luna_i18n::refresh_from_config()`. Hak sprawdza mtime `~/.config/luna/locale.conf`,
-  przeładowuje katalogi `luna-i18n`, ustawia `LANGUAGE` w procesie i prosi o odrysowanie
-  okna. Aplikacje, które cache'ują napisy (sidebar `luna-files`, nawigacja Ustawień,
-  tytuł okna), odświeżają je po wykryciu nowego języka. Nowo uruchamiane procesy
-  dziedziczą `LANGUAGE` z sesji. Silnik `libluna-i18n` jest czysto instancyjny — libLuna
-  nie ma w sobie polityki tłumaczeń.
-  Locale i strefa czasowa są per sesja (`LC_TIME`, `TZ`) — zadziałają po przelogowaniu.
-- **Sieć** ma własną, cienką warstwę `luna::network` (D-Bus), z której korzystają
-  **zarówno Ustawienia, jak i panel** (lista sieci, stan radia, łączenie). `Snapshot` z urządzeniami, punktami
-  dostępowymi, zapisanymi profilami i konfiguracją IPv4 jest odświeżany w wątku tła
-  (`Monitor`), więc klatka UI nigdy nie czeka na magistralę. Hasła trafiają do
-  NetworkManagera w słowniku `a{sa{sv}}` — nigdy przez `argv`. Statyczny IPv4 jest
-  zapisywany przez `address-data`/`dns-data` (NM ≥ 1.54), a starsze pola `addresses`
-  i `dns` są nadal odczytywane. Nowy profil przewodowy przy aktywnym interfejsie
-  powstaje przez `AddAndActivateConnection` (uprawnienie `network-control`), więc
-  łączenie nie wymaga hasła; **zmiana** zapisanego profilu systemowego wymaga
-  autoryzacji administracyjnej (polkit; komunikat w aplikacji jest wtedy jasny).
-  Sieci WEP i 802.1X są rozpoznawane, ale oznaczone jako nieobsługiwane.
-- **Układ monitorów** jest zapisywany w `displays.conf` (`output <złącze> position = x,y`)
-  i stosowany przez Selene **na żywo** (`luna-control output-position`): zmienia się
-  model wyjść i geometria wysyłana klientom, bez modesetu. Przeciąganie w Ustawieniach
-  przyciąga krawędzie (tolerancja 24 px logiczne), a „rozmieść automatycznie” układa
-  ekrany poziomo. Brak pozycji dla nowego monitora dokłada go po prawej stronie.
-- **Ekrany**: lista pochodzi z dwóch źródeł — migawki `$XDG_RUNTIME_DIR/luna-monitors`,
-  którą Selene zapisuje po modesecie (nazwy, geometria, pełna lista trybów z Hz),
-  oraz `sysfs` (`/sys/class/drm/*/modes`) jako zapas, gdy kompozytor nie działa.
-  Wybór rozdzielczości/odświeżania idzie do Selene jako `luna-control output-mode`:
-  wątek wyjścia tworzy nowe bufory i framebuffery, przepina CRTC, zwalnia stare
-  framebuffery i odbudowuje renderery (także GPU), więc nowy tryb działa **od razu**.
-  Wybór jest zapisywany w `~/.config/luna/displays.conf` i przy starcie wybierany
-  przez `pick_mode` (pasuje rozdzielczość + Hz; bez zgodnego trybu wracamy do
-  natywnego). Night light idzie przez `luna-control night-light` (gamma LUT) i po
-  zmianie trybu jest wgrywany ponownie, bo modeset zeruje tablicę.
-- **Tapeta pulpitu** jest ustawieniem użytkownika (`~/.config/luna/wallpaper.conf`).
-  Selene obserwuje mtime pliku i ścieżki obrazu (`wallpaper_stamp`), więc podmiana
-  działa **bez wylogowania**; wybór z dysku nie wymaga uprawnień administratora
-  (inaczej niż tapeta ekranu logowania, która trafia do `/etc/luna/greeter.conf`).
-- **Wybór tapety** (`Ekran logowania` → „Wybierz z dysku”, `Wygląd` → tapeta pulpitu)
-  pokazuje **siatkę miniatur 3 w rzędzie** (prawdziwe podglądy PNG, cache 384×216).
-  Pierwszy kafel to **„Więcej tapet”**: Obrazy, Tapety systemowe domyślne
-  (`/usr/share/wallpapers`, `/usr/share/backgrounds`), katalog domowy, **„Zaskocz
-  mnie”** (losowa tapeta z bieżącego katalogu, od razu zastosowana) oraz
-  **„Przeglądaj dysk…”**, który przełącza na listę plików. Kafel przełącznika obok
-  nazwy folderu wraca do siatki; strzałki/Enter obsługują wybór z klawiatury.
-  Dla **pulpitu** kliknięcie kafla daje **podgląd na żywo** (zapis
-  `wallpaper.conf`, Selene podmienia tło od razu); **„Anuluj”/Esc przywraca**
-  poprzednią tapetę, a „Wybierz” zostawia nową. Ekran logowania zostaje przy
-  szkicu, bo jego plik wymaga uprawnień administratora.
-- **Powiadomienia**: pozycja jest liczona w obszarze powierzchni „chrome” powłoki
-  (pasek + launcher). Górne rogi są dokładnie na ekranie; dla dolnych potrzebna będzie
-  osobna powierzchnia overlay na cały ekran (kolejny krok).
-  Usługa D-Bus deklaruje teraz `body-markup`, `icon-static` i `sound`; znaczniki HTML
-  są sprowadzane do czystego tekstu, a hint `image-path`/`desktop-entry` wybiera ikonę
-  toasta. Powłoka co sekundę odczytuje też plik DND, więc przełącznik w Ustawieniach
-  działa bez restartu sesji.
-- **Przestrzenie robocze**: nazwy i liczba działają od razu (`luna-control
-  workspace-name` / `workspace-count`); Selene dodaje i usuwa uchwyty
-  `ext_workspace_v1` (z wymaganym `done`), więc panel oraz podgląd `Super+Tab` nie
-  wymagają wylogowania. Liczba jest współdzielona z wątkiem wyjścia i wchodzi do
-  sygnatury klatki — pulpit nie zostaje przy starej liczbie kropek. Opcja
-  `workspace-corner` włącza przełączanie dolnymi rogami, a
-  `workspace-overview-corner` otwiera podgląd (Super+Tab) w lewym górnym rogu
-  obszaru roboczego — poniżej panelu, żeby nie kolidować z jego menu.
-- **Ikony zewnętrzne**: zestawy muszą być w formacie freedesktop w
-  `/usr/share/icons`, `~/.local/share/icons` lub `~/.icons` (z `index.theme`).
-  libLuna czyta z nich pliki **PNG i SVG** (SVG jest rasteryzowane przez
-  `resvg`; gdy brak obu, zostaje fallback wektorowy). Wybór jest globalny:
-  launcher, taskbar, pliki i Ustawienia
-  rysują ten sam zestaw; kontrolki UI (strzałki, „×”) pozostają wektorowe.
-  W repo jest gotowy pakiet **Luna-Icons** (`assets/icons/Luna-Icons`, regeneracja:
-  `make icons`), instalowany do `share/icons/Luna-Icons` — PNG 16–512 px
-  i skalowalne SVG.
-  Dodatkowo Ustawienia zapisują motyw do **GTK 3/4** (`settings.ini`), **GNOME**
-  (`gsettings`), **KDE** (`kdeglobals`) i **Qt** (`qt5ct`/`qt6ct`), więc nowe
-  aplikacje tych toolkitów też go użyją. Poprzedni motyw GTK jest zapamiętywany
-  (`gtk_previous`) i przywracany po powrocie do ikon Luny.
-- **Styl pastelowy**: domyślne ikony wektorowe Luny są wypełnione i wielokolorowe,
-  ale każda rodzina ma własny, stały odcień: katalogi i pliki — maślany/błękitny,
-  terminal — miętowy, ustawienia — perłowy, multimedia — różowy/liliowy, a stan
-  (Wi‑Fi, bateria, głośność) — zielony/fioletowy. Kształty są znaczące: kartka ma
-  zagięty róg i linie tekstu, terminal okno z promptem, aparat obiektyw, a koperta
-  klapkę. Kontrolki interfejsu (menu, lupka, strzałki, „×”, „+”) celowo zostają
-  jednokolorowe, żeby nie rozstrajać paska i przycisków. `Monochrome` wyłącza
-  kolory i rysuje cały zestaw kolorem tekstu.
+- The **login screen** reads the system configuration `/etc/luna/greeter.conf`, because the greeter
+  runs as a separate user. Settings write it via `luna-greeter-config
+  write` under `sudo -S` (an administrator password form in the application; the password goes
+  through stdin), and the choice also reaches the greeter starting on the same machine.
+  Wallpapers outside the system directories (e.g. from a 0700 home directory) are copied by the
+  helper to `/var/lib/luna/wallpapers/` so that the `greeter` account can read them.
+  The greeter language comes from the system `LANG` (the pre-login screen does not know
+  the user's choice yet); after login the session exports `LANGUAGE`
+  from `locale.conf`.
+- The **lock screen** is a **user** setting (`~/.config/luna/lock.conf`).
+  `luna-lock` runs in the user's session, so changes do not require root — unlike
+  the system greeter. The **time zone** works per session (`TZ`), and the
+  “Apply system-wide” button calls `pkexec timedatectl set-timezone` (polkit).
+- **Monitors** cannot be fully configured until Selene gets an output management
+  protocol (`zwlr_output_manager_v1`) or commands in `luna-control`.
+  Until then the page is read-only.
+- **Drivers** are distribution-dependent. We build a backend interface (e.g. PaganOS/pacman),
+  not a “universal driver installer”.
+- **Language** is shared across the whole environment and works **without restarting** applications:
+  applications register a closure in the generic `AppConfig::poll` hook that calls
+  `LunaI18n::poll_config()` on their own (shared) instance or, for compatibility,
+  `luna_i18n::refresh_from_config()`. The hook checks the `mtime` of `~/.config/luna/locale.conf`,
+  reloads the `luna-i18n` catalogs, sets `LANGUAGE` in the process and requests a window
+  redraw. Applications that cache strings (the `luna-files` sidebar, Settings navigation,
+  the window title) refresh them after detecting a new language. Newly started processes
+  inherit `LANGUAGE` from the session. The `libluna-i18n` engine is purely instance-based — libLuna
+  has no translation policy of its own.
+  Locale and time zone are per session (`LC_TIME`, `TZ`) — they take effect after logging out and back in.
+- **Network** has its own thin `luna::network` layer (D-Bus), used by
+  **both Settings and the panel** (network list, radio state, connecting). The `Snapshot` with devices, access
+  points, saved profiles and IPv4 configuration is refreshed in a background thread
+  (`Monitor`), so a UI frame never waits on the bus. Passwords go to
+  NetworkManager in an `a{sa{sv}}` dictionary — never via `argv`. Static IPv4 is
+  written via `address-data`/`dns-data` (NM ≥ 1.54), and the older `addresses`
+  and `dns` fields are still read. A new wired profile on an active interface is
+  created via `AddAndActivateConnection` (the `network-control` permission), so
+  connecting does not require a password; **modifying** a saved system profile requires
+  administrative authorization (polkit; the message in the application is clear then).
+  WEP and 802.1X networks are recognized but marked as unsupported.
+- The **monitor layout** is saved in `displays.conf` (`output <connector> position = x,y`)
+  and applied by Selene **live** (`luna-control output-position`): the output model
+  and the geometry sent to clients change, without a modeset. Dragging in Settings
+  snaps edges (logical tolerance 24 px), and “arrange automatically” lays monitors out
+  horizontally. If a new monitor has no position, it is added on the right side.
+- **Displays**: the list comes from two sources — the `$XDG_RUNTIME_DIR/luna-monitors` snapshot
+  that Selene writes after a modeset (names, geometry, full mode list with Hz),
+  and `sysfs` (`/sys/class/drm/*/modes`) as a fallback when the compositor is not running.
+  The resolution/refresh choice goes to Selene as `luna-control output-mode`:
+  the output thread creates new buffers and framebuffers, switches the CRTC, frees the old
+  framebuffers and rebuilds the renderers (GPU too), so the new mode works **immediately**.
+  The choice is saved in `~/.config/luna/displays.conf` and selected at startup
+  by `pick_mode` (matching resolution + Hz; with no matching mode we fall back to
+  the native one). Night light goes through `luna-control night-light` (gamma LUT) and after
+  a mode change is uploaded again, because a modeset zeroes the table.
+- The **desktop wallpaper** is a user setting (`~/.config/luna/wallpaper.conf`).
+  Selene watches the file `mtime` and the image path (`wallpaper_stamp`), so changing it
+  works **without logging out**; picking a file from disk does not require administrator privileges
+  (unlike the login screen wallpaper, which ends up in `/etc/luna/greeter.conf`).
+- The **wallpaper picker** (`Login screen` → “Choose from disk”, `Appearance` → desktop wallpaper)
+  shows a **grid of thumbnails, 3 per row** (real PNG previews, cached at 384×216).
+  The first tile is **“More wallpapers”**: Pictures, System wallpapers default
+  (`/usr/share/wallpapers`, `/usr/share/backgrounds`), home directory, **“Surprise
+  me”** (a random wallpaper from the current directory, applied right away) and
+  **“Browse disk…”**, which switches to a file list. The toggle tile next to the
+  folder name returns to the grid; arrows/Enter handle keyboard selection.
+  For the **desktop**, clicking a tile gives a **live preview** (writes
+  `wallpaper.conf`, Selene swaps the background right away); **“Cancel”/Esc restores**
+  the previous wallpaper, and “Select” keeps the new one. The login screen stays a
+  draft, because its file requires administrator privileges.
+- **Notifications**: the position is computed within the shell's “chrome” surface
+  (panel + launcher). The top corners sit exactly on screen; for the bottom ones we will need
+  a separate full-screen overlay surface (next step).
+  The D-Bus service now declares `body-markup`, `icon-static` and `sound`; HTML markup
+  is reduced to plain text, and the `image-path`/`desktop-entry` hint picks the toast
+  icon. The shell also reads the DND file every second, so the switch in Settings
+  works without restarting the session.
+- **Workspaces**: names and count work immediately (`luna-control
+  workspace-name` / `workspace-count`); Selene adds and removes `ext_workspace_v1`
+  handles (with the required `done`), so the panel and the `Super+Tab` overview do not
+  require logging out. The count is shared with the output thread and is part of the
+  frame signature — the desktop does not get stuck with the old dot count. The
+  `workspace-corner` option enables switching via the bottom corners, and
+  `workspace-overview-corner` opens the overview (Super+Tab) in the top-left corner
+  of the workspace area — below the panel, so it does not collide with its menu.
+- **External icons**: sets must be in freedesktop format in
+  `/usr/share/icons`, `~/.local/share/icons` or `~/.icons` (with `index.theme`).
+  libLuna reads **PNG and SVG** files from them (SVG is rasterized with
+  `resvg`; when neither is available, the vector fallback remains). The choice is global:
+  the launcher, taskbar, files and Settings draw the same set; UI controls
+  (arrows, “×”) stay vector.
+  The repo ships a ready **Luna-Icons** pack (`assets/icons/Luna-Icons`, regenerate with
+  `make icons`), installed to `share/icons/Luna-Icons` — PNG 16–512 px
+  plus scalable SVG.
+  In addition, Settings write the theme to **GTK 3/4** (`settings.ini`), **GNOME**
+  (`gsettings`), **KDE** (`kdeglobals`) and **Qt** (`qt5ct`/`qt6ct`), so new
+  applications using those toolkits use it too. The previous GTK theme is remembered
+  (`gtk_previous`) and restored when switching back to Luna icons.
+- **Pastel style**: Luna's default vector icons are filled and multicolored,
+  but each family has its own fixed tint: directories and files — creamy/light blue,
+  terminal — mint, settings — pearl, multimedia — pink/lilac, and state
+  (Wi‑Fi, battery, volume) — green/violet. The shapes are meaningful: a page has a
+  folded corner and text lines, a terminal a window with a prompt, a camera a lens, and an envelope
+  a flap. Interface controls (menu, magnifier, arrows, “×”, “+”) deliberately stay
+  single-color so they do not clash with the panel and buttons. `Monochrome` disables
+  the colors and draws the whole set in the text color.
 
-## Style z plików (`*.theme`)
+## Styles from files (`*.theme`)
 
-- Styl jest nakładany przez `ThemeSettings::resolve_themed` i platforma używa go do
-  **całego** `frame.theme`: tło okna, panel, karty, kontrolki, promienie, odstępy,
-  typografia i metryki. Wcześniej `App::redraw` wołał tylko `resolve()` (tryb + akcent),
-  więc wybór stylu nie zmieniał interfejsu.
-- Rozwiązany motyw jest cache'owany (`App::theme_cache`), bo czytanie katalogów stylów
-  na każdej klatce byłoby zbyt kosztowne. Zmiana w Ustawieniach unieważnia cache.
-- Styl może nadpisać akcent (`colors.accent` albo `accent = …`); jeśli akcent ma
-  zawsze wygrywać z wyborem użytkownika, nie ustawiaj go w pliku stylu.
-- Ręczna edycja pliku `.theme` w trakcie działania aplikacji jest widoczna po
-  ponownym wybraniu stylu (albo restarcie); mtime pliku nie jest obserwowany.
+- The style is applied by `ThemeSettings::resolve_themed`, and the platform uses it for
+  the **entire** `frame.theme`: window background, panel, cards, controls, radii, spacing,
+  typography and metrics. Previously `App::redraw` only called `resolve()` (mode + accent),
+  so choosing a style did not change the interface.
+- The resolved theme is cached (`App::theme_cache`), because reading the style directories
+  on every frame would be too expensive. A change in Settings invalidates the cache.
+- A style can override the accent (`colors.accent` or `accent = …`); if the accent should
+  always win over the user's choice, do not set it in the style file.
+- Manually editing a `.theme` file while the application is running becomes visible after
+  selecting the style again (or after a restart); the file `mtime` is not watched.
 
-## Wzorzec backendów
+## Backend pattern
 
-- Każda strona ma własny model danych i funkcje `load`/`apply`; rysowanie nie woła
-  shelli i nie czyta `/sys` w pętli klatki.
-- Preferujemy D-Bus/portale/`/sys`; polecenia systemowe dostają timeouty i czytelne błędy.
-- Wspólny moduł konfiguracji w `~/.config/luna/` (`libluna-core::config`):
+- Each page has its own data model and `load`/`apply` functions; drawing does not call
+  shells and does not read `/sys` in the frame loop.
+- We prefer D-Bus/portals/`/sys`; system commands get timeouts and clear errors.
+- A shared configuration module in `~/.config/luna/` (`libluna-core::config`):
   `theme.conf`, `locale.conf`, `region.conf`, `icons.conf`, `lock.conf`,
-  `notifications.conf`, `workspaces.conf`, `input.conf`. Powłoka, locker i ustawienia
-  czytają ten sam format `klucz = wartość`.
+  `notifications.conf`, `workspaces.conf`, `input.conf`. The shell, locker and settings
+  read the same `key = value` format.
 
-## Język — przełączanie na żywo
+## Language — live switching
 
-- Wybór języka w Ustawieniach zapisuje `~/.config/luna/locale.conf` (`language = pl|en|de|…`).
-- Każdy proces na libLunie sprawdza mtime tego pliku przy przebudzeniu pętli
-  (`libluna-platform::refresh_appearance`). Po zmianie: `set_locale(preferred_locale())`,
-  ponowne `load_catalogs_from_dirs()` i `std::env::set_var("LANGUAGE", …)`.
-- Katalogi `i18n/<kod>.lang` są wbudowane w binarki; dodatkowe można dołożyć do
-  `/usr/share/luna/i18n`, `~/.local/share/luna/i18n` lub `~/.config/luna/i18n`.
-- Aplikacje, które trzymają gotowe napisy w modelu (sidebar plików, nawigacja Ustawień,
-  tytuł okna), wykrywają zmianę `locale()` i przebudowują te elementy; `Frame::set_title`
-  pozwala zaktualizować tytuł `xdg_toplevel` bez restartu.
-- Język jest wspólny dla powłoki, launchera, popupów, OSD, powiadomień, `luna-lock`,
-  `luna-polkit`, `luna-files`, greetera i Ustawień. Locale (`LC_TIME`) i `TZ` ustawia
-  sesja przy logowaniu — zmiana tych pól wymaga przelogowania.
-- **Cała sesja**: `save_preferred_locale` zapisuje `~/.config/environment.d/00-luna-locale.conf`
-  (`LANGUAGE`, a gdy locale jest wygenerowane — także `LANG`), woła
-  `dbus-update-activation-environment --systemd` i `systemctl --user import-environment`.
-  Dzięki temu nowe programy spoza Luny startują w wybranym języku; już działające
-  trzeba uruchomić ponownie (tak samo w GNOME/KDE). `luna-session` robi to także
-  przy logowaniu.
-- **Brakujące locale** (`pl_PL`, `en_US`, `de_DE`, `C.UTF-8`) są generowane bez roota
-  przez `localedef` do `~/.local/share/locale`, a sesja dostaje `LOCPATH`. Dzięki temu
-  np. niemiecki działa też w aplikacjach Qt/GTK na systemie, gdzie wygenerowano tylko
-  polski i angielski.
-- **Po aktualizacji** upewnij się, że w `PATH` nie ma starszej kopii powłoki
-  (np. `/usr/local/bin/luna-shell` przed nowszym `/usr/bin/luna-shell`). Stara
-  powłoka nie zna mechanizmu odświeżania i język nie zmieni się w panelu/launcherze,
-  dopóki nie zostanie podmieniona i zrestartowana.
+- Choosing a language in Settings writes `~/.config/luna/locale.conf` (`language = pl|en|de|…`).
+- Every process on libLuna checks the file `mtime` when the loop wakes up
+  (`libluna-platform::refresh_appearance`). On change: `set_locale(preferred_locale())`,
+  `load_catalogs_from_dirs()` again and `std::env::set_var("LANGUAGE", …)`.
+- The `i18n/<code>.lang` catalogs are built into the binaries; additional ones can be placed in
+  `/usr/share/luna/i18n`, `~/.local/share/luna/i18n` or `~/.config/luna/i18n`.
+- Applications that keep ready-made strings in their model (the files sidebar, Settings navigation,
+  the window title) detect a `locale()` change and rebuild those elements; `Frame::set_title`
+  lets you update the `xdg_toplevel` title without a restart.
+- The language is shared by the shell, launcher, popups, OSD, notifications, `luna-lock`,
+  `luna-polkit`, `luna-files`, the greeter and Settings. Locale (`LC_TIME`) and `TZ` are set by
+  the session at login — changing those fields requires logging out and back in.
+- **The whole session**: `save_preferred_locale` writes `~/.config/environment.d/00-luna-locale.conf`
+  (`LANGUAGE`, and `LANG` too when the locale is generated), calls
+  `dbus-update-activation-environment --systemd` and `systemctl --user import-environment`.
+  As a result, new programs outside Luna start in the chosen language; already running ones
+  have to be restarted (the same as in GNOME/KDE). `luna-session` does this at login as well.
+- **Missing locales** (`pl_PL`, `en_US`, `de_DE`, `C.UTF-8`) are generated without root
+  by `localedef` into `~/.local/share/locale`, and the session gets `LOCPATH`. This way,
+  e.g. German also works in Qt/GTK applications on a system where only Polish and English
+  were generated.
+- **After an update**, make sure there is no older copy of the shell in `PATH`
+  (e.g. `/usr/local/bin/luna-shell` ahead of the newer `/usr/bin/luna-shell`). An old
+  shell does not know the refresh mechanism and the language will not change in the panel/launcher
+  until it is replaced and restarted.
 
-## Powiadomienia — stan obecny
+## Notifications — current state
 
-- **Nie ma osobnego procesu-daemona.** `luna-shell` rejestruje usługę
-  `org.freedesktop.Notifications` na magistrali sesyjnej (`dbus_notifications.rs`),
-  więc to ona jest daemonem powiadomień.
-- Aplikacje (`libnotify`, `notify-send`, Firefox, menedżery plików) wołają standardowy
-  D-Bus; powłoka zamienia żądanie na toast i wpis w centrum powiadomień.
-- Jeśli nazwę trzyma inny daemon (np. `dunst`/`mako` w innej sesji), `NotificationsBus::spawn`
-  zwraca `None` i Luna nic nie przejmuje. Jeśli nazwę trzyma **stary `luna-shell`**,
-  nowa instancja przejmuje ją (`ReplaceExisting`); powłoka ponawia też rejestrację
-  co 5 s, gdy nazwa nie ma właściciela albo połączenie z magistralą zostało zerwane.
-- Strona **Powiadomienia** pokazuje realnego właściciela usługi i jego wersję
-  (`GetServerInformation`), a nie statyczny napis „luna-shell”.
-- Obsługiwane: `actions`, `body`, `body-markup`, `icon-static`, `sound`, `persistence`
-  (`expire_timeout = 0`), `replaces_id` (zastąpienie istniejącego wpisu) i
-  `CloseNotification` (powód 3). Powłoka wysyła `ActionInvoked` i `NotificationClosed`;
-  wygaśnięcie to powód 1, klik użytkownika — 2.
-- Treść `body-markup` jest sprowadzana do czystego tekstu (renderer libLuny nie rysuje
-  HTML), a hint `image-path`/`desktop-entry` lub `app_icon` wybiera ikonę toasta.
-- Pozostałe ograniczenia: `image_data` i `sound-name` nie są jeszcze rysowane/odtwarzane;
-  przy `LUNA_PANELS=all` nazwę przejmuje tylko pierwsza instancja powłoki, a historia
-  żyje w jej procesie. Aplikacje spakowane w Flatpak/Snap wymagają działającego
-  `xdg-desktop-portal` (on przekazuje powiadomienia do `org.freedesktop.Notifications`).
-- Dalej: jeśli powiadomienia mają działać niezależnie od powłoki i spójnie na wielu
-  monitorach — wydzielić `luna-notifyd`: jeden właściciel usługi, historia i DND w jednym
-  miejscu, a powłoki subskrybują zdarzenia i rysują toasty/centrum.
+- **There is no separate daemon process.** `luna-shell` registers the
+  `org.freedesktop.Notifications` service on the session bus (`dbus_notifications.rs`),
+  so it is the notification daemon.
+- Applications (`libnotify`, `notify-send`, Firefox, file managers) call the standard
+  D-Bus; the shell turns the request into a toast and an entry in the notification center.
+- If another daemon holds the name (e.g. `dunst`/`mako` in another session), `NotificationsBus::spawn`
+  returns `None` and Luna does not take over anything. If an **old `luna-shell`** holds the name,
+  the new instance takes it over (`ReplaceExisting`); the shell also retries registration
+  every 5 s when the name has no owner or the bus connection was dropped.
+- The **Notifications** page shows the real service owner and its version
+  (`GetServerInformation`), not a static “luna-shell” string.
+- Supported: `actions`, `body`, `body-markup`, `icon-static`, `sound`, `persistence`
+  (`expire_timeout = 0`), `replaces_id` (replacing an existing entry) and
+  `CloseNotification` (reason 3). The shell sends `ActionInvoked` and `NotificationClosed`;
+  expiry is reason 1, a user click is 2.
+- `body-markup` content is reduced to plain text (libLuna's renderer does not draw
+  HTML), and the `image-path`/`desktop-entry` hint or `app_icon` picks the toast icon.
+- Remaining limitations: `image_data` and `sound-name` are not drawn/played yet;
+  with `LUNA_PANELS=all` only the first shell instance takes the name, and the history
+  lives in its process. Applications packaged as Flatpak/Snap require a working
+  `xdg-desktop-portal` (it forwards notifications to `org.freedesktop.Notifications`).
+- Next: if notifications are to work independently of the shell and consistently across multiple
+  monitors — extract `luna-notifyd`: a single service owner, history and DND in one
+  place, with shells subscribing to events and drawing toasts/center.

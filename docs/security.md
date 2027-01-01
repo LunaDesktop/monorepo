@@ -1,27 +1,27 @@
-# Luna Security — monitor, zgody i egzekwowanie polityk
+# Luna Security — monitor, consent and policy enforcement
 
-`luna-security` to daemon i narzędzie CLI, które odpowiada na pytanie:
-**która aplikacja właśnie używa mikrofonu/kamery i gdzie wysyła dane?**
+`luna-security` is a daemon and CLI tool that answers the question:
+**which application is currently using the microphone/camera and where is it sending data?**
 
-Daemon jest jednocześnie **strażnikiem uprawnień** (warstwa „Mjolnir”):
-`deny` nie jest już tylko wpisem w dzienniku — odbiera aplikacji dostęp do
-zasobu. Szczegóły backendów opisuje sekcja „Egzekwowanie”.
+The daemon is also a **privilege guard** (the "Mjolnir" layer):
+`deny` is no longer just a log entry — it takes away the application's access to the
+resource. The backends are described in detail in the "Enforcement" section.
 
-## Co monitoruje
+## What it monitors
 
-| Sygnał | Źródło |
+| Signal | Source |
 | --- | --- |
-| mikrofon | strumienie PipeWire `Stream/Input/Audio`, bezpośrednie `open("/dev/snd/pcm*c")` |
-| kamera | strumienie PipeWire `Stream/Input/Video`, `open("/dev/video*")`, `/dev/media*` |
-| sieć | publiczne adresy z `/proc/net/tcp{,6}`, `udp{,6}` powiązane z deskryptorami procesu |
-| aplikacja | pliki `.desktop` (`luna::apps`) po nazwie `Exec`, fallback `comm`/`exe` |
+| microphone | PipeWire streams `Stream/Input/Audio`, direct `open("/dev/snd/pcm*c")` |
+| camera | PipeWire streams `Stream/Input/Video`, `open("/dev/video*")`, `/dev/media*` |
+| network | public addresses from `/proc/net/tcp{,6}`, `udp{,6}` tied to process descriptors |
+| application | `.desktop` files (`luna::apps`) by `Exec` name, fallback `comm`/`exe` |
 
-Loopback i sieci prywatne (`10/8`, `172.16/12`, `192.168/16`, `169.254/16`,
-`fc00::/7`, `fe80::/10`) **nie** wywołują zgody. Systemowe narzędzia CLI
-(`curl`, `git`, `pacman`, `ssh`, …) nie dostają modala — ich ruch trafia tylko
-do dziennika.
+Loopback and private networks (`10/8`, `172.16/12`, `192.168/16`, `169.254/16`,
+`fc00::/7`, `fe80::/10`) **do not** trigger consent. System CLI tools
+(`curl`, `git`, `pacman`, `ssh`, …) get no modal — their traffic only goes
+to the log.
 
-## Komendy
+## Commands
 
 ```sh
 luna-security                      # daemon (także: luna-security daemon)
@@ -36,8 +36,8 @@ luna-security scan                 # jednorazowy skan, bez zapisu
 luna-security set-enabled on|off   # systemowy włącznik (wymaga roota)
 ```
 
-`<app>` może być nazwą pliku `.desktop` (`firefox`), nazwą wyświetlaną
-(`Firefox`) albo binarką (`google-chrome-stable`). Przykłady:
+`<app>` can be a `.desktop` file name (`firefox`), a display name
+(`Firefox`) or a binary (`google-chrome-stable`). Examples:
 
 ```sh
 luna-security allow firefox                  # sieć
@@ -46,36 +46,36 @@ luna-security deny com.play0ad.zeroad all
 luna-security reset firefox
 ```
 
-## Panel i powiadomienia
+## Panel and notifications
 
-- Ikony **mikrofonu / kamery** pojawiają się na pasku, gdy aplikacja faktycznie
-  ich używa. Ikona sieci pojawia się tylko przy **alercie** (prośba lub odmowa),
-  a nie przy każdym dozwolonym połączeniu.
-- Czerwona kropka = oczekująca prośba albo aktywność z polityką `deny`.
-- Gdy aplikacja bez decyzji łączy się z publicznym adresem lub chce użyć
-  mikrofonu/kamery, powłoka pokazuje **powiadomienie „Luna Security”**:
-  - **Zezwól** — zgoda tylko na bieżącą aktywność (nie zapisuje polityki),
-  - **Odmów** — odmowa tylko na bieżącą aktywność (aktywność nadal jest widoczna jako alert),
-  - **Zapamiętaj dla tej aplikacji** — przełącznik; gdy jest włączony, wybór
-    Zezwól/Odmów zostaje zapisany w `~/.config/luna/security.conf`.
-- Powiadomienie jest przypięte (nie wygasa samo) i znika po podjęciu decyzji
-  albo gdy aplikacja przestanie być aktywna. Kliknięcie w tło toasta nie zamyka go.
-- Decyzje „tylko teraz” działają do zakończenia aktywności aplikacji (albo do
-  restartu daemona); trwałe trafiają do `~/.config/luna/security.conf`.
+- **Microphone / camera** icons appear on the panel when an application is actually
+  using them. The network icon appears only on an **alert** (a request or a denial),
+  not on every allowed connection.
+- A red dot = a pending request or activity with a `deny` policy.
+- When an application without a decision connects to a public address or wants to use the
+  microphone/camera, the shell shows a **"Luna Security" notification**:
+  - **Allow** — consent for the current activity only (does not save a policy),
+  - **Deny** — denial for the current activity only (the activity is still visible as an alert),
+  - **Remember for this app** — a toggle; when enabled, the Allow/Deny choice
+    is saved to `~/.config/luna/security.conf`.
+- The notification is pinned (it does not expire on its own) and disappears once a decision is made
+  or when the application is no longer active. Clicking the toast background does not close it.
+- "Just now" decisions last until the application's activity ends (or until the
+  daemon restarts); permanent ones go to `~/.config/luna/security.conf`.
 
-## Pliki
+## Files
 
-| Ścieżka | Rola |
+| Path | Role |
 | --- | --- |
-| `~/.config/luna/security.conf` | trwała polityka `allow`/`deny` (+ `freeze_on_ask`) |
-| `/etc/luna/security.enabled` | systemowy włącznik (`1`/`0`; brak = włączony) |
-| `$XDG_RUNTIME_DIR/luna-security/state` | migawka dla powłoki (TSV) |
-| `$XDG_RUNTIME_DIR/luna-security/decision` | decyzje z powiadomienia/CLI do przetworzenia |
-| `$XDG_RUNTIME_DIR/luna-security/ready` | PID działającego daemona |
-| `$XDG_RUNTIME_DIR/luna-security/frozen` | PID-y w `SIGSTOP` (odporność na restart) |
-| `~/.local/state/luna/security.log` | dziennik zdarzeń i decyzji |
+| `~/.config/luna/security.conf` | permanent `allow`/`deny` policy (+ `freeze_on_ask`) |
+| `/etc/luna/security.enabled` | system switch (`1`/`0`; absent = enabled) |
+| `$XDG_RUNTIME_DIR/luna-security/state` | snapshot for the shell (TSV) |
+| `$XDG_RUNTIME_DIR/luna-security/decision` | decisions from the notification/CLI to be processed |
+| `$XDG_RUNTIME_DIR/luna-security/ready` | PID of the running daemon |
+| `$XDG_RUNTIME_DIR/luna-security/frozen` | PIDs in `SIGSTOP` (restart resilience) |
+| `~/.local/state/luna/security.log` | log of events and decisions |
 
-Format `security.conf`:
+Format of `security.conf`:
 
 ```text
 allow=firefox:network,mic
@@ -84,17 +84,17 @@ deny=com.play0ad.zeroad:network
 freeze_on_ask=true
 ```
 
-`freeze_on_ask` (opcjonalny) wstrzymuje proces (`SIGSTOP`) w momencie
-pojawienia się prośby o mikrofon/kamerę i wznawia go (`SIGCONT`) natychmiast po
-decyzji. Składniki Luny i narzędzia tła nigdy nie są zamrażane.
+`freeze_on_ask` (optional) suspends the process (`SIGSTOP`) the moment
+a microphone/camera request appears and resumes it (`SIGCONT`) immediately after
+the decision. Luna components and background tools are never frozen.
 
-`state` jest listą linii TSV (`activity` / `prompt`) — łatwo ją czytać i testować
-bez D-Busa.
+`state` is a list of TSV lines (`activity` / `prompt`) — easy to read and test
+without D-Bus.
 
-## Uruchamianie w sesji
+## Running in a session
 
-`luna-session` startuje `luna-security` w tle obok `luna-keyring` i `luna-polkit`.
-Do ręcznego testu:
+`luna-session` starts `luna-security` in the background alongside `luna-keyring` and `luna-polkit`.
+For a manual test:
 
 ```sh
 XDG_RUNTIME_DIR=/tmp/luna-sec/rt \
@@ -103,30 +103,30 @@ XDG_STATE_HOME=/tmp/luna-sec/state \
 luna-security daemon
 ```
 
-## Egzekwowanie
+## Enforcement
 
-- **Sieć** — PID-y aplikacji z `deny` trafiają do cgroup v2 `luna-security-deny`,
-a reguła `nftables` (`socket cgroupv2 … drop`) odrzuca ich ruch wychodzący.
-Wymaga `CAP_NET_ADMIN`, `nft` i cgroup v2; bez nich daemon loguje
-`enforce network fallback` i pozostaje monitorem (bez wywracania procesu).
-- **Mikrofon/kamera** — aktywny strumień wejściowy PipeWire jest niszczony
-(`pw-cli destroy`) i wyciszany (`wpctl set-mute`). Bezpośrednie otwarcie
-`/dev/video*` lub `/dev/snd/pcm*c` mimo `deny` kończy się `SIGKILL`
-(w trybie `freeze_on_ask` — wstrzymaniem).
-- **Restart** — PID-y wstrzymane przez daemona są zapisywane w
-`$XDG_RUNTIME_DIR/luna-security/frozen`; start i zamknięcie daemona zawsze
-wysyłają `SIGCONT`, więc awaria nie zostawia procesów w `SIGSTOP`.
+- **Network** — PIDs of applications with `deny` go into the cgroup v2 `luna-security-deny`,
+and an `nftables` rule (`socket cgroupv2 … drop`) drops their outgoing traffic.
+Requires `CAP_NET_ADMIN`, `nft` and cgroup v2; without them the daemon logs
+`enforce network fallback` and stays a monitor (without crashing the process).
+- **Microphone/camera** — an active PipeWire input stream is destroyed
+(`pw-cli destroy`) and muted (`wpctl set-mute`). Opening
+`/dev/video*` or `/dev/snd/pcm*c` directly despite `deny` ends in `SIGKILL`
+(in `freeze_on_ask` mode — in suspension).
+- **Restart** — PIDs suspended by the daemon are recorded in
+`$XDG_RUNTIME_DIR/luna-security/frozen`; daemon start and shutdown always
+send `SIGCONT`, so a crash never leaves processes in `SIGSTOP`.
 
-## Prywatność i ograniczenia
+## Privacy and limitations
 
-- Daemon czyta **metadane** (`/proc`, `pw-dump`), nie treść pakietów ani dźwięk.
-- `deny` blokuje zasób tylko, gdy daemon ma wymagane uprawnienia systemowe;
-w przeciwnym razie działa jak dotąd (alert + dziennik) — stan widać w
+- The daemon reads **metadata** (`/proc`, `pw-dump`), not packet contents or audio.
+- `deny` blocks a resource only when the daemon has the required system privileges;
+otherwise it works as before (alert + log) — the state is visible in
 `luna-security status`.
-- PipeWire pokazuje strumienie tylko klientów, którzy zgłosili `application.process.id`;
-gdy go brak, dopasowujemy po `application.name`.
-- Aplikacje mogą otwierać urządzenia przez zewnętrzne usługi (np. portal).
-Wtedy widzimy strumień PipeWire, a nie deskryptor aplikacji — to zamierzone.
-- Przełącznik **Prywatność → Monitor prywatności** w Ustawieniach (oraz
-`set-enabled`) zmienia `/etc/luna/security.enabled` i wymaga hasła administratora.
-Po wyłączeniu daemon pozostaje bezczynny, czyści stan i zdejmuje egzekwowanie.
+- PipeWire shows streams only for clients that reported `application.process.id`;
+when it is missing, we match by `application.name`.
+- Applications can open devices through external services (e.g. a portal).
+Then we see a PipeWire stream, not the application's descriptor — this is intentional.
+- The **Privacy and Security → Privacy monitor** switch in Settings (and
+`set-enabled`) changes `/etc/luna/security.enabled` and requires the administrator password.
+When disabled, the daemon stays idle, clears state and drops enforcement.

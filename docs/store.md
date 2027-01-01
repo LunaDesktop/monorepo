@@ -1,76 +1,77 @@
-# Luna Store — sklep i aktualizacje
+# Luna Store — store and updates
 
-`luna-store` to sklep z oprogramowaniem środowiska Luna zbudowany na **libLunie**
-(bez GTK/Qt). Pokazuje aplikacje z natywnych menedżerów pakietów i Flatpaka,
-pozwala instalować, usuwać i aktualizować — a lista źródeł pochodzi z **pliku
-konfiguracji**, nie z kodu.
+`luna-store` is the software store of the Luna environment, built on **libLuna**
+(no GTK/Qt). It shows applications from native package managers and Flatpak and
+lets you install, remove and update them — while the list of sources comes from
+a **configuration file**, not from code.
 
-![Luna Store — polecane](images/luna-store-preview.png)
+![Luna Store — featured](images/luna-store-preview.png)
 
-![Luna Store — wyniki wyszukiwania](images/luna-store-search.png)
+![Luna Store — search results](images/luna-store-search.png)
 
-![Luna Store — aktualizacje](images/luna-store-updates.png)
+![Luna Store — updates](images/luna-store-updates.png)
 
-![Luna Store — panel szczegółów](images/luna-store-details.png)
+![Luna Store — details panel](images/luna-store-details.png)
 
-![Luna Store — status operacji w tle](images/luna-store-status.png)
+![Luna Store — background operation status](images/luna-store-status.png)
 
-![Luna Store — menu ☰](images/luna-store-menu.png)
+![Luna Store — ☰ menu](images/luna-store-menu.png)
 
-![Luna Store — widok listy](images/luna-store-list.png)
+![Luna Store — list view](images/luna-store-list.png)
 
-Headerbar jest zbudowany jak w **Luna Files**: przełącznik paska bocznego
-(`Ctrl+B`), **Wstecz/Dalej** (`Alt+←`/`Alt+→`, przyciski myszy też działają),
-pole wyszukiwania na całą szerokość, przełącznik **siatka/lista**
-oraz menu ☰ (nawigacja, odświeżanie `Ctrl+R`, otwarcie `repositories.conf`,
-informacje o wersji).
+The headerbar is built like in **Luna Files**: sidebar toggle (`Ctrl+B`),
+**Back/Forward** (`Alt+←`/`Alt+→`, mouse buttons work too), a full-width search
+field, a **grid/list** toggle and the ☰ menu (navigation, refresh `Ctrl+R`, open
+`repositories.conf`, version info).
 
-Karty i wiersze mają kafelkowe ikony źródła, dwuliniowe opisy oraz pigułki stanu
-(**Dostępny** / **Zainstalowane** / **Aktualizacja**). Nagłówek strony używa dużej
-typografii z kafelkową ikoną, a panel szczegółów porządkuje opis i metadane
-w oddzielnej sekcji. Strona **Status** składa się z grup w stylu ustawień libLuny
-(`PreferencesGroup`): bieżąca operacja, źródła, ostatnie operacje i dziennik.
+Cards and rows have tile icons for the source, two-line descriptions and state
+pills (**Available** / **Installed** / **Update**). The page header uses large
+typography with a tile icon, and the details panel puts the description and
+metadata in a separate section. The **Status** page consists of groups in
+libLuna settings style (`PreferencesGroup`): current operation, sources, recent
+operations and the log.
 
-## Uruchamianie na konkretnym pakiecie
+## Launching on a specific package
 
-Menu PPM launchera (**Odinstaluj**) uruchamia Sklep z argumentem pakietu:
+The launcher context menu (**Uninstall**) starts the Store with a package
+argument:
 
 ```sh
 luna-store --package org.gnome.Nautilus   # albo -p / --package=<id>
 luna-store --search firefox               # albo -s / --search=<fraza>
 ```
 
-Sklep czeka, aż katalogi się wczytają, dopasowuje nazwę `.desktop` do
-identyfikatora pakietu (m.in. ostatni segment po kropce, np. `nautilus`),
-otwiera panel szczegółów i — jeśli pakietu nie ma — pokazuje wyszukiwanie
-z komunikatem „Nie znaleziono pakietu”.
+The Store waits until the catalogs load, matches the `.desktop` name to the
+package id (including the last segment after the dot, e.g. `nautilus`), opens
+the details panel and — if the package is missing — shows search with the
+message “Package not found”.
 
-## Co jest w środku
+## What's inside
 
-| Warstwa | Plik | Rola |
+| Layer | File | Role |
 | --- | --- | --- |
-| model | `apps/luna-store/src/model.rs` | pakiet, źródło, porównywanie wersji |
-| konfiguracja | `config.rs` | parser `repositories.conf` + wykrywanie backendów |
-| backendy | `backends.rs` | pacman, pag, apt, dnf, emerge, Flatpak, `custom` |
-| cache | `cache.rs` | katalogi TSV w `$XDG_CACHE_HOME/luna/store` |
-| praca w tle | `worker.rs` | wątki + kanały `mpsc`, brak blokowania UI |
-| stan / UI | `app.rs`, `ui.rs` | scalanie danych, karty, wyszukiwanie, panel szczegółów |
+| model | `apps/luna-store/src/model.rs` | package, source, version comparison |
+| configuration | `config.rs` | `repositories.conf` parser + backend detection |
+| backends | `backends.rs` | pacman, pag, apt, dnf, emerge, Flatpak, `custom` |
+| cache | `cache.rs` | TSV catalogs in `$XDG_CACHE_HOME/luna/store` |
+| background work | `worker.rs` | threads + `mpsc` channels, no UI blocking |
+| state / UI | `app.rs`, `ui.rs` | data merging, cards, search, details panel |
 
-## Plik repozytoriów
+## Repository file
 
-Kolejność wyszukiwania:
+Lookup order:
 
 1. `$LUNA_STORE_CONFIG`
 2. `~/.config/luna/store/repositories.conf`
 3. `/etc/luna/store/repositories.conf`
 4. `$XDG_DATA_HOME/luna/store/repositories.conf` (`~/.local/share/...`)
-5. `/usr/share/luna/store/repositories.conf` (lub katalog z `$XDG_DATA_DIRS`)
-6. konfiguracja wbudowana w binarkę
+5. `/usr/share/luna/store/repositories.conf` (or a directory from `$XDG_DATA_DIRS`)
+6. configuration embedded in the binary
 
-Jeśli żadnego pliku nie ma, sklep zapisuje domyślny `repositories.conf`
-w `~/.config/luna/store/`, żeby można go było od razu edytować.
+If none of these files exists, the store writes a default `repositories.conf` to
+`~/.config/luna/store/` so it can be edited right away.
 
-Format jest celowo prosty (INI/TOML-podobny):
+The format is intentionally simple (INI/TOML-like):
 
 ```ini
 [store]
@@ -92,38 +93,40 @@ remote = flathub
 enabled = auto
 ```
 
-`enabled = auto` włącza źródło tylko wtedy, gdy program backendu jest w `PATH`
-(albo istnieje `probe`). Jeden plik działa więc na Archu, PaganOS, Debianie,
-Fedorze i Gentoo — bez ręcznego przełączania.
+`enabled = auto` enables a source only when the backend program is in `PATH`
+(or a `probe` exists). A single file therefore works on Arch, PaganOS, Debian,
+Fedora and Gentoo — without manual switching.
 
-Domyślnie zdefiniowane są:
+These are defined by default:
 
-| Backend | Program | Katalog | Instalacja |
+| Backend | Program | Catalog | Installation |
 | --- | --- | --- | --- |
 | `pacman` | `pacman` | `pacman -Sl` | `pkexec pacman -S` |
-| `pag` | `pag` | JSON w `/var/cache/pag/repos` | `pkexec pag install` |
+| `pag` | `pag` | JSON in `/var/cache/pag/repos` | `pkexec pag install` |
 | `apt` | `apt-get` | `apt-cache search .` | `pkexec apt-get install` |
 | `dnf` | `dnf` | `dnf list --available` | `pkexec dnf install` |
-| `emerge` | `emerge` | `md5-cache` w `/var/db/repos` | `pkexec emerge` |
+| `emerge` | `emerge` | `md5-cache` in `/var/db/repos` | `pkexec emerge` |
 | `flatpak` | `flatpak` | `flatpak remote-ls` | `flatpak install` (polkit) |
 
-Aktualizacje: `pacman -Qu`, `apt list --upgradable`, `dnf list --upgrades`,
-`emerge -puDN @world`, porównanie JSON-ów `pag`, `flatpak remote-ls --updates`.
+Updates: `pacman -Qu`, `apt list --upgradable`, `dnf list --upgrades`,
+`emerge -puDN @world`, comparison of `pag` JSON files,
+`flatpak remote-ls --updates`.
 
-„Odśwież” ponownie czyta **lokalne** indeksy (i cache Flatpaka). Odświeżenie
-metadanych repozytoriów systemowych bywa operacją roota — robi je `apt-get update`
-(dodawane przed `apt-get upgrade`), `pacman -Syu`/`pag update`, `dnf upgrade`
-i `flatpak update`. Dla Gentoo warto okresowo uruchomić `emerge --sync`.
+“Refresh” re-reads the **local** indexes (and the Flatpak cache). Refreshing
+system repository metadata is often a root operation — it is done by
+`apt-get update` (added before `apt-get upgrade`), `pacman -Syu`/`pag update`,
+`dnf upgrade` and `flatpak update`. For Gentoo it is worth running `emerge --sync`
+periodically.
 
-Daemon aktualizacji (`luna-store-update`, patrz niżej) może dodatkowo raz na
-`metadata_refresh_hours` odświeżyć indeksy bez pytania o hasło — wyłącznie gdy
-dostępne są `pkexec`, reguła polkit `49-luna-store.rules` i użytkownik należy do
-grupy `wheel`/`sudo`. Używa wtedy dokładnie: `pag sync`, `apt-get update`,
-`pacman -Sy`, `dnf makecache` lub `emerge --sync`.
+The update daemon (`luna-store-update`, see below) can additionally refresh the
+indexes once every `metadata_refresh_hours` without asking for a password — only
+when `pkexec` is available, the polkit rule `49-luna-store.rules` exists and the
+user belongs to the `wheel`/`sudo` group. It then uses exactly: `pag sync`,
+`apt-get update`, `pacman -Sy`, `dnf makecache` or `emerge --sync`.
 
-## Własny menedżer (dowolna dystrybucja)
+## Custom package manager (any distribution)
 
-Wystarczy `backend = custom` i polecenia. Dane katalogu są w TSV:
+Just `backend = custom` and the commands. Catalog data is in TSV:
 
 ```ini
 [repository.void]
@@ -139,56 +142,57 @@ remove_cmd = pkexec xbps-remove -y {package}
 update_all_cmd = pkexec xbps-install -Su
 ```
 
-Format wyjścia:
+Output format:
 
-- `catalog_cmd`: `identyfikator<TAB>nazwa<TAB>wersja<TAB>opis`
-- `installed_cmd`: `identyfikator<TAB>wersja`
-- `updates_cmd`: `identyfikator<TAB>nowa_wersja`
+- `catalog_cmd`: `id<TAB>name<TAB>version<TAB>description`
+- `installed_cmd`: `id<TAB>version`
+- `updates_cmd`: `id<TAB>new_version`
 
-Placeholdery `{package}` i `{remote}` są podstawiane bez powłoki. Jeśli polecenie
-wymaga powłoki, użyj jawnie `sh -c '…'` — plik konfiguracji jest zaufany.
+The `{package}` and `{remote}` placeholders are substituted without a shell. If
+a command needs a shell, use `sh -c '…'` explicitly — the configuration file is
+trusted.
 
-## Zaznaczanie i instalacja wielu pakietów
+## Selecting and installing multiple packages
 
-- Przycisk ✓ w headerbarze włącza **tryb zaznaczania**: kliknięcie karty
-  (poza przyciskiem akcji) zaznacza ją lub odznacza, zamiast otwierać
-  szczegóły. `Ctrl+A` zaznacza wszystko widoczne, `Esc` wychodzi z trybu.
-- Na dole pojawia się pasek z liczbą zaznaczonych i przyciskiem
-  **„Zainstaluj wszystkie (N)”** oraz „Odznacz wszystko”. Pakiety już
-  zainstalowane bez aktualizacji są pomijane, a zaznaczone aktualizacje
-  są aktualizowane.
-- Cała seria idzie **jednym wątkiem, po kolei** (menedżery pakietów blokują
-  własną bazę), z jednym hasłem w oknie autoryzacji. Po zakończeniu lista
-  i przyciski są odblokowane, a tryb zaznaczania zamyka się sam.
-- Nieudane hasło wraca do formularza dla całej serii; błąd pojedynczego
-  pakietu nie blokuje pozostałych.
+- The ✓ button in the headerbar enables **selection mode**: clicking a card
+  (outside the action button) selects or deselects it instead of opening the
+  details. `Ctrl+A` selects everything visible, `Esc` leaves the mode.
+- A bar appears at the bottom with the number of selected packages, an
+  **“Install all (N)”** button and “Deselect all”. Packages that are already
+  installed without an update are skipped, and selected updates are updated.
+- The whole batch runs **in a single thread, one after another** (package
+  managers lock their own database), with one password in the authorization
+  window. When it finishes, the list and buttons are unlocked and selection mode
+  closes itself.
+- A wrong password returns to the form for the whole batch; a failure of a
+  single package does not block the others.
 
-## Aktualizacje w tle i strona „Status”
+## Background updates and the “Status” page
 
-- **Aktualizuj wszystko** najpierw pyta o potwierdzenie („Zaktualizowanych zostanie N pakietów…”),
-  a dopiero potem uruchamia menedżer przez `pkexec` — polkit pokazuje okno hasła.
-- Jeśli `pkexec` nie ma bitu setuid (zdarza się w obrazach systemu; przy
-  `privilege = auto`) Sklep **nie kończy się kodem 127**, tylko prosi o hasło
-  we własnym oknie i przekazuje je do `sudo -S` przez `stdin` (nigdy przez
-  `argv` ani dziennik). Błędne hasło wraca do formularza z komunikatem, bez
-  zamykania okna. Jawny `privilege = pkexec` nie jest podmieniany po cichu —
-  błąd trafia do dziennika na stronie „Status”.
-- Sklep cyklicznie — co `refresh_minutes` minut (domyślnie 60) — sprawdza
-  w tle aktualizacje: odpytuje status każdego aktywnego źródła, a katalogi
-  odświeża tylko wtedy, gdy cache jest starszy niż ten interwał. Sync jest
-  pomijany w trakcie instalacji/aktualizacji i gdy otwarte jest okno hasła.
-  Ręczne odświeżenie (przycisk w headerbarze) resetuje licznik.
+- **Update all** first asks for confirmation (“N packages will be updated…”),
+  and only then starts the manager via `pkexec` — polkit shows the password
+  window.
+- If `pkexec` has no setuid bit (this happens in system images; with
+  `privilege = auto`) the Store **does not exit with code 127**, but asks for
+  the password in its own window and passes it to `sudo -S` via `stdin` (never
+  via `argv` or the log). A wrong password returns to the form with a message,
+  without closing the window. An explicit `privilege = pkexec` is not silently
+  replaced — the error goes to the log on the “Status” page.
+- The Store periodically — every `refresh_minutes` minutes (60 by default) —
+  checks for updates in the background: it queries the status of every active
+  source, and refreshes the catalogs only when the cache is older than that
+  interval. Sync is skipped during installation/update and while the password
+  window is open. A manual refresh (headerbar button) resets the counter.
 
-### Daemon systemd (`luna-store-update`)
+### systemd daemon (`luna-store-update`)
 
-Gdy Sklep jest zamknięty, o nowe aktualizacje dba `luna-store-update` — lekka
-binarka bez okna, instalowana razem z komponentem `store`. Działa jako
-**timer użytkownika systemd** (`luna-store-update.timer` + jednorazowa usługa
-`luna-store-update.service`): pierwsze sprawdzenie ~2 minuty po zalogowaniu,
-potem co godzinę (`OnUnitActiveSec=60min`, losowe opóźnienie do 5 min).
-`luna-session` przy logowaniu wykonuje
-`systemctl --user enable --now luna-store-update.timer`; można też uruchomić
-ręcznie:
+When the Store is closed, `luna-store-update` takes care of new updates — a
+lightweight windowless binary installed together with the `store` component. It
+runs as a **systemd user timer** (`luna-store-update.timer` + one-shot
+`luna-store-update.service`): the first check ~2 minutes after login, then every
+hour (`OnUnitActiveSec=60min`, random delay up to 5 min). `luna-session` runs
+`systemctl --user enable --now luna-store-update.timer` at login; you can also
+start it manually:
 
 ```bash
 systemctl --user start luna-store-update.service   # jedno sprawdzenie teraz
@@ -197,97 +201,100 @@ journalctl --user -u luna-store-update.service
 luna-store-update --no-notify --json             # diagnostyka bez powiadomienia
 ```
 
-Co robi jeden przebieg:
+What a single run does:
 
-1. opcjonalnie odświeża metadane repozytoriów (`metadata_refresh_hours`),
-2. odświeża katalogi w cache, jeśli są puste lub starsze niż `refresh_minutes`,
-3. odpytuje `status` (zainstalowane + aktualizacje) każdego aktywnego źródła,
-4. zapisuje wyniki do `$XDG_CACHE_HOME/luna/store/updates-state.json`,
-5. gdy liczba aktualizacji wzrosła od ostatniego powiadomienia — wysyła
-   powiadomienie systemowe „Dostępne aktualizacje” (`org.freedesktop.Notifications`).
+1. optionally refreshes repository metadata (`metadata_refresh_hours`),
+2. refreshes catalogs in the cache if they are empty or older than
+   `refresh_minutes`,
+3. queries `status` (installed + updates) of every active source,
+4. saves the results to `$XDG_CACHE_HOME/luna/store/updates-state.json`,
+5. when the number of updates has grown since the last notification — sends a
+   system notification “Updates available” (`org.freedesktop.Notifications`).
 
-Sklep i daemon współdzielą `notified-updates` w cache, więc to samo powiadomienie
-nie pojawi się dwa razy (raz z daemona, raz z otwartego Sklepu). Powiadomienie ma
-hint `luna-page=updates` i `desktop-entry=eu.luna.Store.desktop`; kliknięcie
-uruchamia `luna-store --updates` (albo aktywuje istniejące okno Sklepu). Otwarty
-Sklep co 5 sekund sprawdza czas modyfikacji `updates-state.json` i natychmiast
-dokłada świeże aktualizacje do listy i licznika na pasku bocznym — nie czekając
-na wolne odpowiedzi menedżerów pakietów.
-- Po instalacji/usunięciu/aktualizacji Sklep wysyła **powiadomienie systemowe**
+The Store and the daemon share `notified-updates` in the cache, so the same
+notification does not appear twice (once from the daemon, once from the open
+Store). The notification has the hints `luna-page=updates` and
+`desktop-entry=eu.luna.Store.desktop`; clicking it launches
+`luna-store --updates` (or activates an existing Store window). The open Store
+checks the modification time of `updates-state.json` every 5 seconds and
+immediately adds fresh updates to the list and to the sidebar counter — without
+waiting for slow package manager responses.
+- After install/remove/update the Store sends a **system notification**
   (`org.freedesktop.Notifications`, hint `desktop-entry = eu.luna.Store.desktop`).
-  Błąd jest powiadomieniem trwałym. Gdy pojawią się nowe aktualizacje, przychodzi
-  jedno powiadomienie na wzrost ich liczby (bez powtarzania przy odświeżaniu
-  ani po ponownym uruchomieniu Sklepu — licznik jest zapisany w cache).
-  Kliknięcie powiadomienia otwiera Sklep, a jeśli okno już jest — aktywuje je
-  (bez drugiej instancji).
-- Każda instalacja/aktualizacja/usunięcie jest strumieniowane do wspólnego
-  dziennika `$XDG_CACHE_HOME/luna/store/operations.log`, więc widać postęp
-  **na żywo**, a `pkexec`/menedżer pakietów dokańcza pracę nawet po zamknięciu
-  okna sklepu (proces nie jest przywiązany do wątku UI).
-- Strona **Status** (sidebar, menu ☰): bieżąca operacja z licznikiem czasu,
-  stan źródeł (liczby pakietów, błędy), historia ostatnich operacji oraz ogon
-  dziennika. Po ponownym uruchomieniu sklepu dziennik i historia zostają.
-- Dla PaganOS „aktualizuj wszystko” używa `pag upgrade -y` (a nie `pag update`,
-  które tylko odświeża indeksy).
+  An error is a persistent notification. When new updates appear, one
+  notification arrives per increase in their count (without repeating on refresh
+  or after restarting the Store — the counter is saved in the cache). Clicking
+  the notification opens the Store, and if a window already exists — activates
+  it (no second instance).
+- Every install/update/remove is streamed to a shared log
+  `$XDG_CACHE_HOME/luna/store/operations.log`, so progress is visible **live**,
+  and `pkexec`/the package manager finishes the work even after the store window
+  is closed (the process is not tied to the UI thread).
+- The **Status** page (sidebar, ☰ menu): the current operation with a time
+  counter, source state (package counts, errors), history of recent operations
+  and the tail of the log. After restarting the store, the log and history
+  remain.
+- For PaganOS, “update all” uses `pag upgrade -y` (not `pag update`, which only
+  refreshes the indexes).
 
-## Szybkość i płynność
+## Speed and smoothness
 
-- **Cache**: katalogi są zapisywane jako TSV i wczytywane przy starcie, więc
-  pierwsza klatka nie czeka na `apt-cache` ani Flatpaka.
-- **Wątki**: katalog, stan instalacji i każda operacja idą do osobnego wątku;
-  UI odświeża się co ~80 ms, gdy coś trwa.
-- **Wirtualizacja**: rysowane są tylko widoczne karty, więc 100 000 pakietów
-  nie spowalnia przewijania.
-- **Filtrowanie w pamięci**: wyszukiwanie korzysta z jednego znormalizowanego
-  napisu (`id + nazwa + opis`), bez ponownego odpytywania menedżerów.
-- **Wyszukiwanie jest globalne**: pole w headerbarze przeszukuje **wszystkie**
-  źródła, także gdy jesteś na stronie „Polecane” (wcześniej filtr działał tylko
-  w obrębie bieżącej strony). Wyniki mają tytuł „Wyniki wyszukiwania”, a trafienia
-  w nazwę/ID są wyżej niż te w opisie. `Enter` chowa edycję, `Esc` czyści pole,
-  a kliknięcie poza polem zdejmuje fokus; zmiana strony czyści zapytanie.
-  Skrót `/` (oraz `Ctrl+F`) od razu ustawia fokus w wyszukiwarce.
-- **Leniwe opisy**: pacman/dnf dociągają opis wybranego pakietu dopiero po
-  otwarciu szczegółów.
-- **Panel szczegółów**: kliknięcie karty (poza przyciskiem) wysuwa BottomSheet
-  z ikoną źródła, identyfikatorem, opisem, wersją i akcjami. Animacja panelu
-  i powiadomień jest postępowana w `App::tick` (wcześniej panel był „otwarty”,
-  ale niewidoczny, bo animacja stała na zerze).
+- **Cache**: catalogs are saved as TSV and loaded at startup, so the first frame
+  does not wait for `apt-cache` or Flatpak.
+- **Threads**: the catalog, install state and every operation go to a separate
+  thread; the UI refreshes every ~80 ms while something is in progress.
+- **Virtualization**: only visible cards are drawn, so 100,000 packages do not
+  slow down scrolling.
+- **In-memory filtering**: search uses a single normalized string
+  (`id + name + description`), without re-querying the managers.
+- **Search is global**: the headerbar field searches **all** sources, also when
+  you are on the “Featured” page (previously the filter worked only within the
+  current page). Results are titled “Search results”, and matches in the
+  name/ID rank higher than those in the description. `Enter` hides the edit,
+  `Esc` clears the field, and clicking outside the field removes focus; changing
+  the page clears the query. The `/` shortcut (and `Ctrl+F`) puts focus in the
+  search box right away.
+- **Lazy descriptions**: pacman/dnf fetch the description of the selected
+  package only after opening the details.
+- **Details panel**: clicking a card (outside the button) slides out a
+  BottomSheet with the source icon, id, description, version and actions. The
+  panel and notification animation is stepped in `App::tick` (previously the
+  panel was “open” but invisible, because the animation stayed at zero).
 
-## Bezpieczeństwo
+## Security
 
-- Nazwy pakietów są walidowane (bez spacji, `;`, `|`, wiodącego `-`).
-- Polecenia budowane są jako `argv` (`Command::new`), nie przez powłokę.
-- Operacje systemowe **zawsze wymagają autoryzacji**: `privilege = auto` używa
-  `pkexec` (okno hasła rysuje agent polkit Luny, `luna-polkit`), a `pkexec`
-  szukamy także w `/usr/sbin`, `/sbin` i `/usr/local/sbin` — nie tylko w `PATH`
-  odziedziczonym po sesji. `pkexec` wybieramy **tylko wtedy, gdy jest setuid
-  root**; inaczej (komunikat „pkexec must be setuid root”, kod 127) Sklep pyta
-  o hasło i używa `sudo -S`. Gdy nie ma żadnego działającego narzędzia,
-  pokazuje jasny błąd zamiast po cichu uruchamiać menedżer bez uprawnień.
-  Flatpak systemowy sam wywołuje polkit; instalacja użytkownika
-  (`installation = user`) nie wymaga hasła.
-- Usunięcie pakietu wymaga potwierdzenia w panelu szczegółów.
+- Package names are validated (no spaces, `;`, `|`, leading `-`).
+- Commands are built as `argv` (`Command::new`), not through a shell.
+- System operations **always require authorization**: `privilege = auto` uses
+  `pkexec` (the password window is drawn by Luna's polkit agent, `luna-polkit`),
+  and `pkexec` is also looked up in `/usr/sbin`, `/sbin` and `/usr/local/sbin` —
+  not only in the `PATH` inherited from the session. `pkexec` is chosen **only
+  when it is setuid root**; otherwise (message “pkexec must be setuid root”,
+  code 127) the Store asks for a password and uses `sudo -S`. When no working
+  tool is available, it shows a clear error instead of silently running the
+  manager without privileges. System Flatpak invokes polkit itself; a user
+  installation (`installation = user`) does not require a password.
+- Removing a package requires confirmation in the details panel.
 
-## Instalacja
+## Installation
 
-Bez roota (najprościej, od razu działa w sesji użytkownika):
+Without root (simplest, works right away in the user session):
 
 ```bash
 ./scripts/install.sh --user --only store
 ~/.local/bin/luna-store
 ```
 
-Instalator kładzie `~/.local/bin/luna-store`, `~/.local/bin/luna-store-update`
-(daemon sprawdzania aktualizacji), wpis
-`~/.local/share/applications/eu.luna.Store.desktop`, domyślny
-`~/.local/share/luna/store/repositories.conf` oraz jednostki systemd --user
-`luna-store-update.service` i `luna-store-update.timer`
-(`~/.local/share/systemd/user/`). Przy instalacji `--user` próbuje od razu
-włączyć timer; przy systemowej robi to `luna-session` przy logowaniu
-(`systemctl --user enable --now luna-store-update.timer`).
-Sklep pojawi się też w launcherze Luny.
+The installer places `~/.local/bin/luna-store`, `~/.local/bin/luna-store-update`
+(the update-checking daemon), the `~/.local/share/applications/eu.luna.Store.desktop`
+entry, the default `~/.local/share/luna/store/repositories.conf` and the
+systemd --user units `luna-store-update.service` and `luna-store-update.timer`
+(`~/.local/share/systemd/user/`). With `--user` it tries to enable the timer
+right away; with a system installation `luna-session` does it at login
+(`systemctl --user enable --now luna-store-update.timer`). The Store will also
+appear in Luna's launcher.
 
-Systemowo:
+System-wide:
 
 ```bash
 sudo ./scripts/install.sh --prefix /usr --only store
@@ -295,14 +302,14 @@ sudo ./scripts/install.sh --prefix /usr --only store
 sudo ./scripts/deps.sh --components store --build   # zależności (m.in. dbus)
 ```
 
-Można też przez `make`:
+Or via `make`:
 
 ```bash
 make install-store-user     # ~/.local
 make install-store          # /usr/local (wymaga uprawnień)
 ```
 
-## Uruchamianie i testy
+## Running and tests
 
 ```bash
 cargo run --manifest-path apps/luna-store/Cargo.toml

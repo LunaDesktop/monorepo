@@ -1,14 +1,14 @@
-# Gry i Steam pod Luną
+# Games and Steam on Luna
 
-Luna uruchamia gry natywnie oraz przez **Steam Flatpak** i **Lutris**. Ich poprawne
-działanie zależy od dwóch rzeczy poza samym kompozytorem: uprawnień do urządzeń
-wejściowych oraz działającego portalu XDG (Flatpak używa go do uruchamiania gier).
+Luna runs games natively and through **Steam Flatpak** and **Lutris**. Their
+correct operation depends on two things beyond the compositor itself: permissions
+for input devices and a working XDG portal (Flatpak uses it to launch games).
 
-## 0. Wdrożenie poprawek systemowych
+## 0. Deploying the system fixes
 
-Sesja Luny uruchamia `/usr/local/bin/selene` (systemowy), a nie wersję z
-`~/.local/bin`, więc sama instalacja użytkownika nie wystarczy. Po aktualizacji
-repozytorium wykonaj:
+The Luna session starts `/usr/local/bin/selene` (the system one), not the version
+from `~/.local/bin`, so a user-only installation is not enough. After updating
+the repository, run:
 
 ```sh
 sudo ./scripts/install.sh --only selene --no-build   # nowy kompozytor
@@ -17,90 +17,90 @@ sudo ./scripts/install-input-rules.sh                # /dev/uinput + pady
 sudo pag install gnome-desktop-44.5                  # backend portali
 ```
 
-Następnie **wyloguj się i zaloguj ponownie**. Dopiero nowa sesja uruchomi nowy
-kompozytor i portal.
+Then **log out and log back in**. Only the new session will start the new
+compositor and portal.
 
-## 1. „Missing permissions for input devices”
+## 1. “Missing permissions for input devices”
 
-Steam Flatpak sprawdza, czy ma prawo odczytu i zapisu do `/dev/uinput`. Na świeżym
-systemie węzeł wygląda tak:
+Steam Flatpak checks whether it has read and write permission to `/dev/uinput`.
+On a fresh system the node looks like this:
 
 ```text
 crw------- 1 root root 10, 223 /dev/uinput
 ```
 
-Sandbox Flatpaka (`--device=all`, który Steam ma domyślnie) widzi urządzenie, ale
-**hostowe uprawnienia nadal obowiązują**, więc zapis się nie udaje. Steam Input
-(wirtualny pad) nie działa, a przy starcie pojawia się ostrzeżenie.
+The Flatpak sandbox (`--device=all`, which Steam has by default) sees the
+device, but **the host permissions still apply**, so the write fails. Steam Input
+(virtual gamepad) does not work, and a warning appears at startup.
 
-Naprawa — reguła w `de/udev/60-luna-input.rules`:
+Fix — a rule in `de/udev/60-luna-input.rules`:
 
 ```sh
 sudo ./scripts/install-input-rules.sh
 ```
 
-Skrypt:
-- instaluje `/etc/udev/rules.d/60-luna-input.rules`,
-- ładuje `uinput` i przeładowuje reguły,
-- nadaje `/dev/uinput` grupę `input`, tryb `0660` oraz ACL aktywnej sesji (`uaccess`),
-- dodaje dostęp do kontrolerów Valve (USB `28de`, `hidraw`).
+The script:
+- installs `/etc/udev/rules.d/60-luna-input.rules`,
+- loads `uinput` and reloads the rules,
+- gives `/dev/uinput` the `input` group, mode `0660` and the active session ACL (`uaccess`),
+- adds access to Valve controllers (USB `28de`, `hidraw`).
 
-Po instalacji sprawdź:
+After installation, check:
 
 ```sh
 ls -l /dev/uinput
 # crw-rw----+ 1 root input ... /dev/uinput
 ```
 
-Użytkownik powinien też należeć do grupy `input` (fallback, gdy ACL z logind nie
-działa):
+The user should also belong to the `input` group (a fallback when the logind ACL
+does not work):
 
 ```sh
 sudo usermod -aG input "$USER"
 ```
 
-Po zmianie grupy **wyloguj się i zaloguj ponownie**.
+After changing the group, **log out and log back in**.
 
-## 2. Flatpak nie uruchamia się / „portal timed out”
+## 2. Flatpak does not start / “portal timed out”
 
-W logu sesji (`~/.local/state/luna/session.log`) może pojawić się:
+In the session log (`~/.local/state/luna/session.log`) you may see:
 
 ```text
 luna-session: xdg-desktop-portal: backend GTK niekompletny
   (libgnome-desktop-3.so.20 => not found) — pomijam portal
 ```
 
-Wtedy `xdg-desktop-portal` nie działa, a Flatpak (w tym Steam) czeka na
-`org.freedesktop.portal.Flatpak` i kończy się przekroczeniem czasu. To nie jest
-błąd Luny — brakuje biblioteki wymaganej przez `xdg-desktop-portal-gtk`.
+In that case `xdg-desktop-portal` does not work, and Flatpak (including Steam)
+waits for `org.freedesktop.portal.Flatpak` and ends with a timeout. This is not a
+Luna bug — a library required by `xdg-desktop-portal-gtk` is missing.
 
-Naprawa (Pagan Linux):
+Fix (Pagan Linux):
 
 ```sh
 sudo pag install gnome-desktop-44.5
 ldd /usr/lib/xdg-desktop-portal-gtk | grep "not found"   # pusto = OK
 ```
 
-Następnie wyloguj się i zaloguj ponownie — `luna-session` sam uruchomi portal,
-gdy backend jest kompletny. Weryfikacja:
+Then log out and log back in — `luna-session` starts the portal by itself once
+the backend is complete. Verification:
 
 ```sh
 pgrep -af xdg-desktop-portal
 ```
 
-Na innych dystrybucjach zainstaluj pakiet dostarczający `libgnome-desktop-3.so.20`
-(np. `gnome-desktop3` / `libgnome-desktop-3-20`).
+On other distributions, install the package that provides
+`libgnome-desktop-3.so.20` (e.g. `gnome-desktop3` / `libgnome-desktop-3-20`).
 
-## 3. Uprawnienia Flatpaka
+## 3. Flatpak permissions
 
-Steam Flatpak ma już `devices=all`:
+Steam Flatpak already has `devices=all`:
 
 ```sh
 flatpak info --show-permissions com.valvesoftware.Steam | grep devices
 # devices=all;
 ```
 
-Jeśli korzystasz z innej instalacji bez tej pozycji:
+If you use another installation without this entry:
 
 ```sh
 flatpak override --user --device=input com.valvesoftware.Steam
@@ -108,17 +108,17 @@ flatpak override --user --device=input com.valvesoftware.Steam
 flatpak override --user --device=all com.valvesoftware.Steam
 ```
 
-## 4. Uszkodzona aktualizacja Steam
+## 4. Broken Steam update
 
-W `~/.var/app/com.valvesoftware.Steam/.local/share/Steam/logs/console-linux.txt`
-może pojawić się:
+In `~/.var/app/com.valvesoftware.Steam/.local/share/Steam/logs/console-linux.txt`
+you may see:
 
 ```text
 Error: Failed to unzip package (.../bins_codecs_ubuntu12.zip)
 Fatal error: Failed to load steamui.so
 ```
 
-To przerwane pobranie aktualizacji. Pomaga:
+This is an interrupted update download. The following helps:
 
 ```sh
 flatpak update com.valvesoftware.Steam
@@ -126,14 +126,14 @@ flatpak update com.valvesoftware.Steam
 rm -f ~/.var/app/com.valvesoftware.Steam/.local/share/Steam/package/*.zip
 ```
 
-## 5. Mysz i pady w grach
+## 5. Mouse and gamepads in games
 
-Selene ogłasza `zwp_relative_pointer_v1` (surowy ruch myszy dla mouselooku) i
-poprawnie realizuje „implicit grab” przycisków. Blokada kursora
-(`zwp_pointer_constraints_v1`) jest nadal w planach — patrz
+Selene announces `zwp_relative_pointer_v1` (raw mouse movement for mouselook)
+and correctly performs the buttons' “implicit grab”. Pointer locking
+(`zwp_pointer_constraints_v1`) is still planned — see
 [`docs/compositor.md`](compositor.md).
 
-## Szybka diagnostyka
+## Quick diagnostics
 
 ```sh
 # urządzenia

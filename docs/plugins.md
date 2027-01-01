@@ -1,48 +1,48 @@
-# Wtyczki Luna Editor — dokumentacja dla twórców
+# Luna Editor Plugins — Developer Documentation
 
-Edytor **nie zawiera wtyczek na stałe**. Wtyczka to osobny program instalowany
-z zewnątrz (np. z GitHuba) do katalogu użytkownika. Dzięki temu można ją napisać
-w dowolnym języku i rozwijać bez przebudowywania Edytora.
+The editor **does not ship plugins built in**. A plugin is a separate program
+installed from the outside (e.g. from GitHub) into the user's directory. This
+lets you write it in any language and develop it without rebuilding the Editor.
 
-Pierwsza oficjalna wtyczka to **AI Writer** — agent AI do pisania, redakcji,
-tłumaczenia i streszczania tekstu (Gemini, OpenAI, Claude, DeepSeek, OpenRouter,
-Mistral, Groq, Ollama). Repozytorium:
+The first official plugin is **AI Writer** — an AI agent for writing, editing,
+translating and summarizing text (Gemini, OpenAI, Claude, DeepSeek, OpenRouter,
+Mistral, Groq, Ollama). Repository:
 <https://github.com/LunaDesktop/luna-editor-ai-writer>.
 
-![Menedżer wtyczek w Luna Editor](images/luna-editor-plugins.png)
+![Plugin manager in Luna Editor](images/luna-editor-plugins.png)
 
-## Instalacja
+## Installation
 
-W Edytorze otwórz **menu ☰ → Plugins…** i wklej adres:
+In the Editor, open **menu ☰ → Plugins…** and paste the address:
 
 ```
 https://github.com/<owner>/<repo>
 ```
 
-Instalator:
+The installer:
 
-1. pobiera archiwum `main` (a jeśli nie istnieje — `master`) przez `curl` lub
-   `wget`, albo bezpośredni URL archiwum `.tar.gz`,
-2. rozpakowuje je `tar`-em,
-3. szuka pliku `plugin.conf` (do 3 poziomów katalogów),
-4. kopiuje katalog wtyczki do
+1. downloads the `main` archive (or `master` if it does not exist) via `curl`
+   or `wget`, or a direct `.tar.gz` archive URL,
+2. extracts it with `tar`,
+3. looks for the `plugin.conf` file (up to 3 directory levels),
+4. copies the plugin directory to
    `$XDG_DATA_HOME/luna/editor/plugins/<id>/`
-   (domyślnie `~/.local/share/luna/editor/plugins/<id>/`).
+   (by default `~/.local/share/luna/editor/plugins/<id>/`).
 
-Wymagane narzędzia systemowe: `curl` (lub `wget`) oraz `tar`.
+Required system tools: `curl` (or `wget`) and `tar`.
 
-Wtyczkę usuwa się przyciskiem **Remove** w menedżerze. Ustawienia (w tym klucze
-API) są przechowywane osobno w
-`$XDG_CONFIG_HOME/luna/editor/plugins/<id>.conf` z prawami `0600`.
+A plugin is removed with the **Remove** button in the manager. Settings
+(including API keys) are stored separately in
+`$XDG_CONFIG_HOME/luna/editor/plugins/<id>.conf` with `0600` permissions.
 
-Po instalacji polecenia wtyczki są dostępne także **w menu głównym Edytora**
-(sekcja z nazwą wtyczki), obok menedżera `Plugins…`.
+After installation, the plugin's commands are also available **in the Editor's
+main menu** (a section named after the plugin), next to the `Plugins…` manager.
 
-## Manifest `plugin.conf`
+## `plugin.conf` manifest
 
-Plik musi leżeć w katalogu głównym repozytorium (albo w podkatalogu — instalator
-znajdzie go do 3 poziomów). Format jest liniowy: `klucz = wartość`, komentarze
-zaczynają się od `#`.
+The file must be in the repository root (or in a subdirectory — the installer
+finds it up to 3 levels deep). The format is line-based: `key = value`,
+comments start with `#`.
 
 ```ini
 id = example
@@ -60,98 +60,100 @@ setting = tone|Ton wypowiedzi|select|neutralny,formalny,swobodny|neutralny
 setting = api_key|Klucz API|secret||
 ```
 
-### Klucze manifestu
+### Manifest keys
 
-| Klucz | Wymagany | Opis |
+| Key | Required | Description |
 |---|---|---|
-| `id` | tak | Unikalny identyfikator: litery, cyfry, `.`, `_`, `-` |
-| `name` | nie | Nazwa wyświetlana (domyślnie `id`) |
-| `version` | nie | Wersja widoczna w menedżerze |
-| `author` | nie | Autor |
-| `description` | nie | Opis w menedżerze |
-| `entry` | tak | Program względem katalogu wtyczki |
-| `interpreter` | nie | Np. `python3`, `node`, `sh`. Bez niego plik musi być wykonywalny |
-| `command` | tak (≥1) | Polecenie widoczne w UI (wymagane, chyba że wtyczka ma tylko `chat`) |
-| `chat` | nie | `chat = true` — wtyczka obsługuje panel czatu (patrz niżej) |
-| `setting` | nie | Pole konfiguracji |
+| `id` | yes | Unique identifier: letters, digits, `.`, `_`, `-` |
+| `name` | no | Display name (defaults to `id`) |
+| `version` | no | Version shown in the manager |
+| `author` | no | Author |
+| `description` | no | Description in the manager |
+| `entry` | yes | Program relative to the plugin directory |
+| `interpreter` | no | E.g. `python3`, `node`, `sh`. Without it the file must be executable |
+| `command` | yes (≥1) | Command visible in the UI (required unless the plugin only has `chat`) |
+| `chat` | no | `chat = true` — the plugin supports the chat panel (see below) |
+| `setting` | no | Configuration field |
 
-### `command = id|tytuł|prompt|kontekst|wyjście`
+### `command = id|title|prompt|context|output`
 
-| Pole | Wartości | Znaczenie |
+| Field | Values | Meaning |
 |---|---|---|
-| `id` | tekst | Trafia do `LUNA_PLUGIN_ACTION` |
-| `tytuł` | tekst | Etykieta przycisku (można użyć polskich znaków) |
-| `prompt` | `prompt` lub puste | `prompt` = najpierw zapytaj o instrukcję |
-| `kontekst` | `document`, `selection`, `none` | Co trafi na standardowe wejście |
-| `wyjście` | `insert`, `replace_selection`, `replace_document`, `append` | Co zrobić z wynikiem |
+| `id` | text | Passed as `LUNA_PLUGIN_ACTION` |
+| `title` | text | Button label (Polish characters are allowed) |
+| `prompt` | `prompt` or empty | `prompt` = ask for an instruction first |
+| `context` | `document`, `selection`, `none` | What goes to standard input |
+| `output` | `insert`, `replace_selection`, `replace_document`, `append` | What to do with the result |
 
-- `insert` — wstaw w miejscu kursora (zastępuje zaznaczenie),
-- `replace_selection` — zamień zaznaczenie; bez zaznaczenia wstaw w kursorze,
-- `replace_document` — zamień całą treść dokumentu,
-- `append` — dopisz na końcu dokumentu.
+- `insert` — insert at the cursor position (replaces the selection),
+- `replace_selection` — replace the selection; with no selection, insert at the cursor,
+- `replace_document` — replace the entire document content,
+- `append` — append at the end of the document.
 
-### `setting = klucz|etykieta|typ|opcje|domyślna`
+### `setting = key|label|type|options|default`
 
-| Typ | Opis |
+| Type | Description |
 |---|---|
-| `text` | Zwykłe pole tekstowe |
-| `secret` | Pole maskowane (np. klucz API) |
-| `select` | Lista wyboru; opcje oddzielone przecinkami |
-| `models` | Lista pobierana z wtyczki po kliknięciu (np. modele LLM); pokazywana w popupie z wyszukiwaniem |
+| `text` | Plain text field |
+| `secret` | Masked field (e.g. API key) |
+| `select` | Selection list; options separated by commas |
+| `models` | List fetched from the plugin on click (e.g. LLM models); shown in a popup with search |
 
-Dla typu `models` wtyczka dostaje akcję `__list_models__` i powinna wypisać
-identyfikatory modeli **jeden na linię** na standardowe wyjście. Edytor pokazuje
-je w popupie z filtrowaniem i przewijaniem; wybrany model trafia do zapisu
-ustawień.
+For the `models` type the plugin receives the `__list_models__` action and should
+print model identifiers **one per line** to standard output. The editor shows
+them in a popup with filtering and scrolling; the selected model is saved to the
+settings.
 
-Wartości trafiają do procesu jako zmienne `LUNA_SETTING_<KLUCZ>` (wielkie litery,
-znaki inne niż alfanumeryczne zamieniane na `_`). Przykład: `api_key` →
+Values are passed to the process as `LUNA_SETTING_<KEY>` variables (uppercase,
+non-alphanumeric characters replaced with `_`). Example: `api_key` →
 `LUNA_SETTING_API_KEY`.
 
-## Protokół uruchomienia
+## Launch protocol
 
-Edytor uruchamia program w katalogu wtyczki i przekazuje:
+The editor runs the program in the plugin directory and passes:
 
-| Zmienna | Znaczenie |
+| Variable | Meaning |
 |---|---|
-| `LUNA_PLUGIN_ID` | `id` wtyczki |
-| `LUNA_PLUGIN_ACTION` | `id` wybranego polecenia |
-| `LUNA_PLUGIN_INSTRUCTION` | Tekst wpisany w oknie polecenia (może być pusty) |
-| `LUNA_PLUGIN_PATH` | Ścieżka dokumentu (może być pusta dla nowego pliku) |
-| `LUNA_PLUGIN_LANGUAGE` | Język dokumentu, np. `Rust`, `Markdown`, `Plain` |
-| `LUNA_SETTING_*` | Wartości ustawień z manifestu i konfiguracji |
+| `LUNA_PLUGIN_ID` | plugin `id` |
+| `LUNA_PLUGIN_ACTION` | `id` of the selected command |
+| `LUNA_PLUGIN_INSTRUCTION` | Text entered in the command dialog (may be empty) |
+| `LUNA_PLUGIN_PATH` | Document path (may be empty for a new file) |
+| `LUNA_PLUGIN_LANGUAGE` | Document language, e.g. `Rust`, `Markdown`, `Plain` |
+| `LUNA_SETTING_*` | Setting values from the manifest and configuration |
 
-Dodatkowo, gdy użytkownik kliknie pole typu `models`, edytor uruchamia wtyczkę
-z `LUNA_PLUGIN_ACTION=__list_models__` (bez danych na stdin) i oczekuje listy
-modeli — po jednym na linię. To akcja zarezerwowana przez system wtyczek.
+Additionally, when the user clicks a `models` field, the editor runs the plugin
+with `LUNA_PLUGIN_ACTION=__list_models__` (with no data on stdin) and expects a
+list of models — one per line. This is an action reserved by the plugin system.
 
-**Standardowe wejście** zawiera kontekst wybrany w manifeście (cały dokument,
-zaznaczenie albo nic). Wtyczka powinna najpierw przeczytać stdin.
+**Standard input** contains the context selected in the manifest (the whole
+document, the selection, or nothing). The plugin should read stdin first.
 
-**Standardowe wyjście** to wynik — czysty tekst do wstawienia. Edytor ignoruje
-końcowe znaki nowej linii przy `insert`/`replace_selection`.
+**Standard output** is the result — plain text to insert. The editor ignores
+trailing newline characters for `insert`/`replace_selection`.
 
-**Standardowe wyjście błędów** i kod wyjścia ≠ 0 oznaczają błąd; jego treść
-zostanie pokazana użytkownikowi w oknie alertu.
+**Standard error** and a non-zero exit code mean an error; its content is
+shown to the user in an alert dialog.
 
-Wtyczki działają z uprawnieniami użytkownika. Nie ma piaskownicy — instaluj
-tylko zaufane repozytoria.
+Plugins run with the user's privileges. There is no sandbox — install only
+trusted repositories.
 
-## Panel czatu (agent)
+## Chat panel (agent)
 
-Wtyczka deklarująca `chat = true` dostaje w edytorze **panel czatu** (przycisk
-ikonki czatu w nagłówku, skrót `Ctrl+Shift+A`). Panel pokazuje się tylko wtedy,
-gdy taka wtyczka jest zainstalowana.
+A plugin declaring `chat = true` gets a **chat panel** in the editor (chat icon
+button in the header, shortcut `Ctrl+Shift+A`). The panel is shown only when
+such a plugin is installed.
 
-Panel ma własny **selektor modelu** (dla pola `setting = …|models|`) i zębatkę
-z ustawieniami wtyczki — konfiguracja jest dostępna bez menedżera Plugins….
-Lista modeli jest pobierana akcją `__list_models__` i filtrowana w popupie.
+The panel has its own **model selector** (for a `setting = …|models|` field) and
+a settings gear for the plugin — configuration is available without the
+`Plugins…` manager. The model list is fetched with the `__list_models__` action
+and filtered in the popup.
 
-Rozmowa to akcja zarezerwowana `__chat__`. Edytor wywołuje wtyczkę wielokrotnie
-(pętla agenta, domyślnie do 6 kroków): po każdej odpowiedzi z `tool_calls`
-wykonuje narzędzia, dokłada ich wyniki do historii i wywołuje wtyczkę ponownie.
+A conversation uses the reserved `__chat__` action. The editor calls the plugin
+repeatedly (agent loop, up to 6 steps by default): after each response with
+`tool_calls` it executes the tools, appends their results to the history and
+calls the plugin again.
 
-### Co dostaje wtyczka (stdin, JSON)
+### What the plugin receives (stdin, JSON)
 
 ```json
 {
@@ -177,15 +179,15 @@ wykonuje narzędzia, dokłada ich wyniki do historii i wywołuje wtyczkę ponown
 }
 ```
 
-- `workspace.files` — do 400 plików projektu (bez `target`, `node_modules`
-  i katalogów ukrytych);
-- `workspace.contents` — treść małych plików (do 24 kB każdy, łącznie 48 kB),
-  żeby model widział projekt od razu, bez dodatkowych wywołań;
-- `file` — aktywny dokument wraz z zaznaczeniem;
-- `messages` — cała historia rozmowy z rolami `user`, `assistant`, `tool`.
-  Wiadomości roli `note` (komunikaty edytora) nie są wysyłane.
+- `workspace.files` — up to 400 project files (excluding `target`,
+  `node_modules` and hidden directories);
+- `workspace.contents` — contents of small files (up to 24 kB each, 48 kB
+  total), so the model can see the project right away, without extra calls;
+- `file` — the active document together with the selection;
+- `messages` — the entire conversation history with `user`, `assistant`, `tool`
+  roles. Messages with the `note` role (editor messages) are not sent.
 
-### Co zwraca wtyczka (stdout, JSON)
+### What the plugin returns (stdout, JSON)
 
 ```json
 {
@@ -197,34 +199,36 @@ wykonuje narzędzia, dokłada ich wyniki do historii i wywołuje wtyczkę ponown
 }
 ```
 
-- `text` — pokazywane w panelu (może być puste przy samych narzędziach),
-- `tool_calls` — opcjonalne; gdy ich nie ma, odpowiedź jest finalna.
+- `text` — shown in the panel (may be empty when there are only tools),
+- `tool_calls` — optional; when they are absent, the response is final.
 
-Odpowiedź może być też czystym tekstem (bez JSON) — wtedy edytor traktuje ją
-jako odpowiedź końcową. Dlatego model można poprosić o JSON, ale zwykła
-odpowiedź nie psuje rozmowy.
+The response may also be plain text (without JSON) — the editor then treats it
+as the final answer. That is why the model can be asked for JSON, but a plain
+response does not break the conversation.
 
-### Narzędzia
+### Tools
 
-| Narzędzie | Argumenty | Działanie |
+| Tool | Arguments | Action |
 |---|---|---|
-| `read_file` | `path` | Treść pliku (do 48 kB) |
-| `list_dir` | `path` (puste = katalog projektu) | Lista wpisów katalogu |
-| `search` | `query`, `path` (opcjonalnie) | Do 20 trafień `ścieżka:linia: treść` |
-| `write_file` | `path`, `content` | Zapis całego pliku (tworzy katalogi) |
-| `create_file` | `path`, `content` | Jak wyżej, ale błąd gdy plik istnieje |
-| `delete_file` | `path` | Usuwa plik |
+| `read_file` | `path` | File contents (up to 48 kB) |
+| `list_dir` | `path` (empty = project directory) | List of directory entries |
+| `search` | `query`, `path` (optional) | Up to 20 matches `path:line: content` |
+| `write_file` | `path`, `content` | Write the whole file (creates directories) |
+| `create_file` | `path`, `content` | As above, but errors when the file exists |
+| `delete_file` | `path` | Deletes the file |
 
-Zasady bezpieczeństwa po stronie edytora:
+Safety rules on the editor side:
 
-- ścieżki muszą być **względne** i nie mogą wyjść poza katalog projektu
-  (`..` i ścieżki absolutne są odrzucane),
-- zapis do pliku otwartego w edytorze z **niezapisanymi zmianami** jest
-  odrzucany (wynik narzędzia zwraca błąd, więc model może zareagować),
-- po udanym zapisie edytor przeładowuje czyste bufory i odświeża drzewo plików,
-- `write_file` wymaga pełnej treści pliku — nie ma operacji „wstaw fragment”.
+- paths must be **relative** and cannot escape the project directory
+  (`..` and absolute paths are rejected),
+- writing to a file open in the editor with **unsaved changes** is rejected
+  (the tool result returns an error, so the model can react),
+- after a successful write the editor reloads clean buffers and refreshes the
+  file tree,
+- `write_file` requires the full file content — there is no "insert fragment"
+  operation.
 
-### Przykład minimalny (Python)
+### Minimal example (Python)
 
 ```python
 import json, os, sys
@@ -241,7 +245,7 @@ if os.environ.get("LUNA_PLUGIN_ACTION") == "__chat__":
         }))
 ```
 
-## Minimalny przykład (Python)
+## Minimal example (Python)
 
 `plugin.conf`:
 
@@ -265,7 +269,7 @@ action = os.environ.get("LUNA_PLUGIN_ACTION", "")
 print(f"Witaj! Akcja: {action}, znaków w dokumencie: {len(context)}")
 ```
 
-## Minimalny przykład (Shell)
+## Minimal example (Shell)
 
 ```ini
 id = upper
@@ -280,48 +284,47 @@ command = upper|Zamień na wielkie litery||selection|replace_selection
 tr '[:lower:]' '[:upper:]'
 ```
 
-Plik `upper.sh` musi być wykonywalny (`chmod +x`). Zamiast tego można ustawić
+The `upper.sh` file must be executable (`chmod +x`). Alternatively, you can set
 `interpreter = sh`.
 
-## Publikacja wtyczki na GitHubie
+## Publishing a plugin on GitHub
 
-1. Utwórz repozytorium z `plugin.conf` w katalogu głównym.
-2. Dodaj program wejściowy i (opcjonalnie) README.
-3. Użytkownik instaluje przez URL repozytorium. Domyślnie używane są gałęzie
-   `main` i `master`; nie są potrzebne żadne wydania ani tagi.
-4. Aktualizacja = ponowna instalacja z tego samego URL (katalog jest
-   zastępowany).
+1. Create a repository with `plugin.conf` in the root directory.
+2. Add the entry program and (optionally) a README.
+3. The user installs it via the repository URL. The `main` and `master` branches
+   are used by default; no releases or tags are needed.
+4. Update = reinstall from the same URL (the directory is replaced).
 
-## AI Writer — pierwsza wtyczka
+## AI Writer — the first plugin
 
-Instalacja:
+Installation:
 
 ```
 https://github.com/LunaDesktop/luna-editor-ai-writer
 ```
 
-Po instalacji: **Plugins… → AI Writer → Settings** — wybierz dostawcę, model
-i wpisz klucz API. Klucz jest zapisywany lokalnie (`0600`) i wysyłany tylko do
-wybranego dostawcy.
+After installation: **Plugins… → AI Writer → Settings** — choose a provider,
+model, and enter the API key. The key is stored locally (`0600`) and sent only
+to the selected provider.
 
-Obsługiwani dostawcy: Gemini, ChatGPT (OpenAI), Claude (Anthropic), DeepSeek,
-OpenRouter, Mistral, Groq oraz lokalny Ollama (bez klucza).
+Supported providers: Gemini, ChatGPT (OpenAI), Claude (Anthropic), DeepSeek,
+OpenRouter, Mistral, Groq and local Ollama (no key required).
 
-Po wpisaniu klucza API pole **Model** pobiera listę modeli bezpośrednio od
-dostawcy i otwiera popup z wyszukiwaniem. Polecenie **Zapytaj AI…** pozwala
-wpisać dowolne pytanie lub prompt i wstawić odpowiedź do dokumentu.
+After you enter the API key, the **Model** field fetches the model list directly
+from the provider and opens a popup with search. The **Ask AI…** command lets
+you enter any question or prompt and insert the answer into the document.
 
-Polecenia: **Zapytaj AI…**, **Napisz tekst…**, **Kontynuuj pisanie**,
-**Popraw zaznaczenie**, **Przetłumacz zaznaczenie…**, **Streść zaznaczenie**.
+Commands: **Ask AI…**, **Write text…**, **Continue writing**,
+**Fix selection**, **Translate selection…**, **Summarize selection**.
 
-## Rozwiązywanie problemów
+## Troubleshooting
 
-| Objaw | Przyczyna / rozwiązanie |
+| Symptom | Cause / solution |
 |---|---|
-| „W archiwum nie znaleziono plugin.conf” | Manifest musi być w repozytorium (do 3 poziomów katalogów) |
-| „Nie udało się pobrać wtyczki” | Brak `curl`/`wget`, zły URL albo prywatne repo |
-| „Nie udało się uruchomić wtyczki” | Zły `interpreter`, brak `python3` lub plik niewykonywalny |
-| „Brak klucza API” (AI Writer) | Uzupełnij ustawienia wtyczki |
-| Wtyczka nic nie zwraca | Program musi wypisać tekst na standardowe wyjście |
+| "No plugin.conf found in the archive" | The manifest must be in the repository (up to 3 directory levels) |
+| "Failed to download the plugin" | Missing `curl`/`wget`, wrong URL, or a private repo |
+| "Failed to run the plugin" | Wrong `interpreter`, missing `python3`, or a non-executable file |
+| "Missing API key" (AI Writer) | Fill in the plugin settings |
+| The plugin returns nothing | The program must print text to standard output |
 
-Zobacz też: [dokumentacja Edytora](editor.md), [system ikon](icons.md).
+See also: [Editor documentation](editor.md), [icon system](icons.md).

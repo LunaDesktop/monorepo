@@ -1,14 +1,14 @@
-# Wtyczki Lua Luny — dokumentacja dla twórców
+# Luna Lua Plugins — Developer Guide
 
-Luna ma system **wtyczek-widgetów w Lua 5.4**. Wtyczka to mały katalog z
-manifestem `plugin.json` i skryptem Lua (`main.lua`). Deklaruje, w jakich
-miejscach środowiska ma się pokazywać (`desktop`, `popup-calendar`,
-`popup-settings`, `popup-notifications`, `panel`) i zwraca deklaratywny widget,
-który powłoka/pulpit rysuje w aktywnym motywie.
+Luna has a **Lua 5.4 widget plugin system**. A plugin is a small directory with
+a `plugin.json` manifest and a Lua script (`main.lua`). It declares where in the
+environment it should appear (`desktop`, `popup-calendar`, `popup-settings`,
+`popup-notifications`, `panel`) and returns a declarative widget that the
+shell/desktop renders in the active theme.
 
-Przykład: [`plugins/weather`](../plugins/weather) — widget pogody z Open-Meteo.
+Example: [`plugins/weather`](../plugins/weather) — a weather widget using Open-Meteo.
 
-## Struktura wtyczki
+## Plugin structure
 
 ```text
 weather/
@@ -28,11 +28,11 @@ weather/
     └── de.json
 ```
 
-Katalog instalujący: `~/.local/share/luna/plugins/<id>/`.
-Konfiguracja użytkownika: `~/.config/luna/plugins/<id>.json` (można ją edytować
-także z **Ustawienia → Wtyczki**).
+Installation directory: `~/.local/share/luna/plugins/<id>/`.
+User configuration: `~/.config/luna/plugins/<id>.json` (it can also be edited
+from **Settings → Plugins**).
 
-## Manifest `plugin.json`
+## `plugin.json` manifest
 
 ```json
 {
@@ -75,31 +75,31 @@ także z **Ustawienia → Wtyczki**).
 }
 ```
 
-| Pole | Wymagane | Opis |
+| Field | Required | Description |
 |---|---|---|
-| `id` | tak | `[a-z0-9][a-z0-9._-]*`, maks. 64 znaki; identyfikator i katalog |
-| `name` | tak | Nazwa domyślna (nadpisywana przez `i18n`) |
-| `version` | tak | Wersja, np. `1.0.0` |
-| `entry` | nie | Plik Lua, domyślnie `main.lua` |
-| `placements` | tak | Lista: `desktop`, `panel`, `popup-calendar`, `popup-settings` (alias `popup-quick`), `popup-notifications` |
-| `refresh_secs` | nie | Co ile sekund odświeżać `render()` (domyślnie 300; `render` jest cache’owane) |
-| `permissions` | nie | Dozwolone: `network` (udostępnia `luna.http_get`) i `system` (udostępnia `luna.system()` — tylko odczyt metryk z `/proc` i `/sys`) |
-| `network_hosts` | nie | Opcjonalna lista dozwolonych hostów dla `luna.http_get` (np. `api.open-meteo.com`, `*.open-meteo.com`); wymaga `network`, max 16 wpisów. Puste = dowolny publiczny host HTTPS |
-| `category` | tak* | W rejestrze: `Widgets`, `System`, `Media`, `Productivity`, `Development`, `Other` |
-| `i18n` | nie | Tłumaczenia `name`/`description`/`category` dla `pl`, `en`, `de`, … |
-| `images` | nie | Lista obrazów podglądowych (max 8; `.png`, `.jpg`, `.jpeg`, `.webp`, `.gif`). W rejestrze pojawiają się jako `image_urls` w katalogu |
-| `pseudo_app` | nie | `true` tworzy pseudo-aplikację: wpis `.desktop` w launcherze otwierający okno szczegółów wtyczki (`luna-plugin-view --plugin <id>`) |
-| `app_icon` | nie | Podpowiedź ikony dla pseudo-aplikacji (np. `weather`); domyślnie `id` wtyczki |
-| `settings` | nie | Schemat ustawień edytowanych w Ustawieniach: `key`, `type` (`text`, `number`, `bool`, `select`), `label`, opcjonalnie `label_key`, `description`, `description_key`, `default`, `options`, `min`, `max`, `step`, `unit` |
-| `style` | nie | **Przestarzałe**: dawniej domyślny styl widgetu; obecnie wygląd widgetów dyktuje libLuna (zobacz niżej), a ten blok jest tylko akceptowany dla zgodności starych wtyczek |
-| `api` | nie | Wersja API wtyczki; obecnie `1` |
+| `id` | yes | `[a-z0-9][a-z0-9._-]*`, max 64 characters; identifier and directory |
+| `name` | yes | Default name (overridden by `i18n`) |
+| `version` | yes | Version, e.g. `1.0.0` |
+| `entry` | no | Lua file, defaults to `main.lua` |
+| `placements` | yes | List: `desktop`, `panel`, `popup-calendar`, `popup-settings` (alias `popup-quick`), `popup-notifications` |
+| `refresh_secs` | no | How often (in seconds) to refresh `render()` (default 300; `render` is cached) |
+| `permissions` | no | Allowed: `network` (exposes `luna.http_get`) and `system` (exposes `luna.system()` — read-only metrics from `/proc` and `/sys`) |
+| `network_hosts` | no | Optional list of allowed hosts for `luna.http_get` (e.g. `api.open-meteo.com`, `*.open-meteo.com`); requires `network`, max 16 entries. Empty = any public HTTPS host |
+| `category` | yes* | In the registry: `Widgets`, `System`, `Media`, `Productivity`, `Development`, `Other` |
+| `i18n` | no | Translations of `name`/`description`/`category` for `pl`, `en`, `de`, … |
+| `images` | no | List of preview images (max 8; `.png`, `.jpg`, `.jpeg`, `.webp`, `.gif`). In the registry they show up as `image_urls` in the catalog |
+| `pseudo_app` | no | `true` creates a pseudo-app: a `.desktop` entry in the launcher that opens the plugin's detail window (`luna-plugin-view --plugin <id>`) |
+| `app_icon` | no | Icon hint for the pseudo-app (e.g. `weather`); defaults to the plugin `id` |
+| `settings` | no | Schema for settings edited in Settings: `key`, `type` (`text`, `number`, `bool`, `select`), `label`, optionally `label_key`, `description`, `description_key`, `default`, `options`, `min`, `max`, `step`, `unit` |
+| `style` | no | **Deprecated**: formerly the default widget style; the widget look is now determined by libLuna (see below), and this block is only accepted for compatibility with old plugins |
+| `api` | no | Plugin API version; currently `1` |
 
-\* lokalnie `category` może być dowolna; rejestr `luna.paganlinux.eu` przyjmuje
-standardowe kategorie, żeby w Sklepie działały filtry.
+\* locally `category` can be anything; the `luna.paganlinux.eu` registry accepts
+standard categories so that the Store filters work.
 
 ## Lua API
 
-Skrypt definiuje funkcję:
+The script defines a function:
 
 ```lua
 function render(ctx)
@@ -117,34 +117,34 @@ function render(ctx)
 end
 ```
 
-Dostępne w `ctx`:
+Available in `ctx`:
 
-| Pole | Znaczenie |
+| Field | Meaning |
 |---|---|
-| `ctx.locale` | Język użytkownika (np. `pl`, `en_PL.UTF-8`) |
-| `ctx.now` | Znacznik czasu Unix (sekundy) |
-| `ctx.config` | Zawartość `~/.config/luna/plugins/<id>.json` jako tabela Lua |
-| `ctx.i18n` | Słownik tłumaczeń z plików językowych wtyczki (`en.json`, `pl.json`, …) |
-| `ctx.placement` | Miejsce renderowania: `desktop`, `panel`, `popup-calendar`, `popup-settings`, `popup-notifications` lub `detail` (w oknie szczegółów) |
-| `ctx.asset(path)` | Zwraca ścieżkę do zasobu: `img/sun.svg` → `assets/img/sun.svg` |
-| `ctx.plugin_id` | Identyfikator wtyczki |
+| `ctx.locale` | User's language (e.g. `pl`, `en_PL.UTF-8`) |
+| `ctx.now` | Unix timestamp (seconds) |
+| `ctx.config` | Contents of `~/.config/luna/plugins/<id>.json` as a Lua table |
+| `ctx.i18n` | Translation dictionary from the plugin's language files (`en.json`, `pl.json`, …) |
+| `ctx.placement` | Render location: `desktop`, `panel`, `popup-calendar`, `popup-settings`, `popup-notifications` or `detail` (in the detail window) |
+| `ctx.asset(path)` | Returns the path to an asset: `img/sun.svg` → `assets/img/sun.svg` |
+| `ctx.plugin_id` | Plugin identifier |
 
-Dostępne globalnie: `luna.now`, `luna.locale`, `luna.placement`, `luna.i18n`,
-`luna.asset(path)`, `luna.http_get(url)` (tylko z uprawnieniem `network`; zwraca
-treść odpowiedzi, max 1 MiB, timeout 20 s) oraz `luna.json_decode(text)` —
-zwraca tabelę Lua (błąd przy niepoprawnym JSON zgłasza wyjątek, więc wołaj w
+Available globally: `luna.now`, `luna.locale`, `luna.placement`, `luna.i18n`,
+`luna.asset(path)`, `luna.http_get(url)` (only with the `network` permission;
+returns the response body, max 1 MiB, 20 s timeout) and `luna.json_decode(text)`
+— returns a Lua table (raises an error on invalid JSON, so call it inside
 `pcall`).
 
-`luna.http_get` ma politykę sieciową: **tylko HTTPS na porcie 443**, bez danych
-logowania w URL, max 3 przekierowania i **max 8 żądań na jedno renderowanie**.
-Gdy manifest ma `network_hosts`, dozwolone są wyłącznie wymienione hosty (i ich
-subdomeny); bez listy — dowolny publiczny host. Adresy prywatne, lokalne,
-link-local, CGNAT i loopback (także przez IPv4-mapped IPv6) są blokowane, więc
-wtyczka nie może sondować maszyny ani sieci LAN (SSRF).
+`luna.http_get` follows a network policy: **HTTPS on port 443 only**, no
+credentials in the URL, max 3 redirects and **max 8 requests per render**.
+When the manifest has `network_hosts`, only the listed hosts (and their
+subdomains) are allowed; without the list — any public host. Private, local,
+link-local, CGNAT and loopback addresses (including via IPv4-mapped IPv6) are
+blocked, so a plugin cannot probe the machine or the LAN (SSRF).
 
-`luna.system()` (uprawnienie `system`) zwraca tabelę z metrykami tylko do
-odczytu — libLuna czyta `/proc`, `/sys` i `statvfs`, a wtyczka nie ma dostępu do
-plików:
+`luna.system()` (`system` permission) returns a read-only table of metrics —
+libLuna reads `/proc`, `/sys` and `statvfs`, and the plugin has no access to
+files:
 
 ```lua
 local s = luna.system()
@@ -159,23 +159,22 @@ s.gpu[i] = { name, vendor, driver, pci, busy_percent, temperature_c,
              memory_used_bytes, memory_total_bytes }
 ```
 
-Wartości `percent`/`*_rate` liczone są z różnicy próbek (pierwsze wywołanie
-czeka ~80 ms, kolejne w ciągu 150 ms zwracają ten sam wynik). Przykład użycia:
-`plugins/resources` (CPU, GPU, RAM, dyski, sieć).
+The `percent`/`*_rate` values are computed from sample differences (the first
+call waits ~80 ms, subsequent calls within 150 ms return the same result).
+Usage example: `plugins/resources` (CPU, GPU, RAM, disks, network).
 
-Cache `render()` jest liczony osobno dla każdej pary `placement` + język.
-Wtyczka zwraca **treść** (teksty, ikony, obrazki), a nie wygląd — styl karty
-(pełna na pulpicie, kompaktowa w popupach) i okno szczegółów ustala libLuna
-(`libluna_plugins::ui`).
+The `render()` cache is computed separately for each `placement` + language
+pair. The plugin returns **content** (texts, icons, images), not the look —
+the card style (full on the desktop, compact in popups) and the detail window
+are determined by libLuna (`libluna_plugins::ui`).
 
-### Tłumaczenia w plikach JSON
+### Translations in JSON files
 
-Napisy interfejsu trzymaj w `lang/<lang>.json` (preferowane; dla zgodności
-obsługiwane są też `i18n/<lang>.json` i `<lang>.json` obok `plugin.json`). To
-zwykły obiekt JSON; zagnieżdżone obiekty są spłaszczane do kluczy z kropką
-(`"settings": {"city": "Miasto"}` → `ctx.i18n["settings.city"]`). Język
-`en.json` jest zawsze wczytywany jako fallback i nadpisywany przez język
-użytkownika.
+Keep UI strings in `lang/<lang>.json` (preferred; for compatibility,
+`i18n/<lang>.json` and `<lang>.json` next to `plugin.json` are also supported).
+It is a plain JSON object; nested objects are flattened into dotted keys
+(`"settings": {"city": "Miasto"}` → `ctx.i18n["settings.city"]`). The `en.json`
+language is always loaded as a fallback and overridden by the user's language.
 
 ```json
 {
@@ -192,28 +191,28 @@ local function tr(ctx, key, fallback)
 end
 ```
 
-### Ustawienia z GUI
+### Settings from the GUI
 
-Pole `settings` w manifeście opisuje formularz generowany w **Ustawienia →
-Wtyczki**. Wartości są zapisywane do `~/.config/luna/plugins/<id>.json`, a
-skrypt czyta je w `ctx.config`. `label_key`/`description_key` wskazują klucze w
-plikach tłumaczeń wtyczki (np. `settings.city`).
+The `settings` field in the manifest describes the form generated in
+**Settings → Plugins**. Values are saved to `~/.config/luna/plugins/<id>.json`,
+and the script reads them in `ctx.config`. `label_key`/`description_key` point
+to keys in the plugin's translation files (e.g. `settings.city`).
 
-### Zasoby i style (`assets/`)
+### Assets and styles (`assets/`)
 
-- `assets/img/*.png` i `assets/img/*.svg` — ikony/obrazki używane w `image` i
-  `items[].icon` (np. `luna.asset("img/humidity.svg")`). Ścieżki są względne wobec
-  katalogu wtyczki; host blokuje wyjście poza katalog. `image` (główny obrazek
-  pogody) rysowany jest w oryginalnych kolorach, a ikony wierszy (SVG/PNG) są
-  spójnie barwione akcentem motywu — styl ikon należy do libLuny.
-- `assets/style/*.json` oraz `style` w `plugin.json` — **przestarzałe**. Host
-  nadal je wczytuje przy migracji starych preferencji użytkownika, ale nie
-  wpływają na wygląd nowych widgetów. Styl widgetów jest wspólny i należy do
-  libLuny.
+- `assets/img/*.png` and `assets/img/*.svg` — icons/images used in `image` and
+  `items[].icon` (e.g. `luna.asset("img/humidity.svg")`). Paths are relative to
+  the plugin directory; the host blocks escaping outside the directory. `image`
+  (the main weather image) is drawn in its original colours, while row icons
+  (SVG/PNG) are consistently tinted with the theme accent — icon styling belongs
+  to libLuna.
+- `assets/style/*.json` and `style` in `plugin.json` — **deprecated**. The host
+  still loads them when migrating old user preferences, but they do not affect
+  the look of new widgets. The widget style is shared and belongs to libLuna.
 
-### Pseudo-aplikacja (`pseudo_app`)
+### Pseudo-app (`pseudo_app`)
 
-Wtyczka może pojawić się w launcherze/taskbarze jak zwykła aplikacja:
+A plugin can show up in the launcher/taskbar like a regular application:
 
 ```json
 {
@@ -223,21 +222,21 @@ Wtyczka może pojawić się w launcherze/taskbarze jak zwykła aplikacja:
 }
 ```
 
-libLuna generuje wtedy `$XDG_DATA_HOME/applications/luna-plugin-<id>.desktop`
-(`Exec=luna-plugin-view --plugin <id>`, `StartupWMClass=luna-plugin-<id>`),
-więc kliknięcie ikony w launcherze otwiera okno z treścią `detail(ctx)`
-(np. pełną prognozę pogody). Wpis jest aktualizowany przy instalacji/aktualizacji
-i usuwany przy odinstalowaniu (albo wyłączeniu wtyczki). W **Ustawienia →
-Wtyczki** każdą wtyczkę można też włączyć/wyłączyć przełącznikiem „Aplikacja w
-launcherze” (zapis w `prefs.json`, niezależnie od `pseudo_app` w manifeście).
+libLuna then generates `$XDG_DATA_HOME/applications/luna-plugin-<id>.desktop`
+(`Exec=luna-plugin-view --plugin <id>`, `StartupWMClass=luna-plugin-<id>`), so
+clicking the launcher icon opens a window with the `detail(ctx)` content (e.g.
+the full weather forecast). The entry is updated on install/update and removed
+on uninstall (or when the plugin is disabled). In **Settings → Plugins** each
+plugin can also be enabled/disabled with the "Launcher app" switch (saved in
+`prefs.json`, independent of `pseudo_app` in the manifest).
 
-### Okno szczegółów (`detail(ctx)`)
+### Detail window (`detail(ctx)`)
 
-Kliknięcie widgetu (na pulpicie albo obok popupu powłoki) otwiera
-`luna-plugin-view --plugin <id>` — okno z pełną treścią wtyczki. Wtyczka może
-definiować `function detail(ctx)` (alias `details(ctx)`); wtedy `ctx.placement` i
-`luna.placement` mają wartość `"detail"`. Zwracana tabela rozszerza pola widgetu
-o sekcje:
+Clicking a widget (on the desktop or next to a shell popup) opens
+`luna-plugin-view --plugin <id>` — a window with the plugin's full content. The
+plugin can define `function detail(ctx)` (alias `details(ctx)`); then
+`ctx.placement` and `luna.placement` have the value `"detail"`. The returned
+table extends the widget fields with sections:
 
 ```lua
 function detail(ctx)
@@ -264,91 +263,91 @@ function detail(ctx)
 end
 ```
 
-Gdy wtyczka nie ma `detail()`, libLuna pokazuje w tym oknie kartę z `render(ctx)`.
-`luna-plugin detail <id>` wypisuje wyrenderowany widok szczegółów jako JSON (do
-debugowania). Przykład `plugins/weather` używa dziennej prognozy Open-Meteo,
-żeby pokazać sekcję 7-dniową.
+When a plugin has no `detail()`, libLuna shows the card from `render(ctx)` in
+that window. `luna-plugin detail <id>` prints the rendered detail view as JSON
+(for debugging). The `plugins/weather` example uses Open-Meteo's daily forecast
+to show a 7-day section.
 
-### Wyświetlanie i styl widgetu
+### Widget display and style
 
-Wygląd widgetów dyktuje **libLuna**: na pulpicie karta jest pełna, a w panelu i
-popupach automatycznie kompaktowa (mniejsze odstępy i czcionki). Karta używa
-poświaty akcentu motywu, podbarwionej ramki, większego badge'a/obrazka,
-wierszy danych w formie pigułek i zaokrąglonego paska wartości; okno szczegółów
-korzysta z tych samych tokenów (karta hero, siatka kafelków, karty sekcji).
-Wtyczka zwraca tylko treść — ta sama karta wygląda spójnie jak elementy systemu,
-niezależnie od autora wtyczki. Użytkownik może dodatkowo nadpisać styl w
-Ustawieniach.
+The widget look is determined by **libLuna**: on the desktop the card is full,
+and in the panel and popups it is automatically compact (smaller spacing and
+fonts). The card uses a theme-accent glow, a tinted border, a larger badge/image,
+pill-shaped data rows and a rounded value bar; the detail window uses the same
+tokens (hero card, tile grid, section cards). The plugin returns only content —
+the same card looks consistent with system elements, regardless of the plugin
+author. The user can additionally override the style in Settings.
 
-**Ustawienia → Wtyczki** pokazuje listę zainstalowanych wtyczek; przy każdej
-jest ikona ustawień (koło zębate), która otwiera osobną kartę z konfiguracją
-danej wtyczki (przycisk „wstecz” wraca do listy). Na karcie wtyczki są:
+**Settings → Plugins** shows a list of installed plugins; each one has a settings
+icon (gear) that opens a separate page with that plugin's configuration (the
+"back" button returns to the list). The plugin page contains:
 
-- przełącznik **Pokaż wtyczkę** (globalne włączenie/wyłączenie),
-- przełączniki miejsc z `plugin.json` (`Pulpit`, `Panel`, `Wyskakujący
-  kalendarz`, `Wyskakujące ustawienia`, `Wyskakujące powiadomienia`) — możesz
-  np. zostawić wtyczkę tylko w `popup-settings` i ukryć na pulpicie,
-- sekcja **Styl widgetu**: nadpisanie koloru akcentu (`#rrggbb` albo puste =
-  kolor wtyczki/motywu), tryb **Kompaktowa karta** oraz przełączniki
-  widoczności tytułu, podtytułu, treści, wierszy danych i paska wartości.
+- a **Show plugin** switch (global enable/disable),
+- placement switches from `plugin.json` (`Desktop`, `Panel`, `Calendar popup`,
+  `Settings popup`, `Notifications popup`) — you can e.g. keep the plugin only
+  in `popup-settings` and hide it on the desktop,
+- a **Widget style** section: accent colour override (`#rrggbb` or empty =
+  plugin/theme colour), **Compact card** mode, and switches for the visibility
+  of the title, subtitle, body, data rows and the value bar.
 
-Preferencje są zapisywane w `~/.config/luna/plugins/prefs.json` i stosowane
-przez pulpit oraz powłokę na żywo (zmiana widoczna w ciągu ~1 s). Preferencje
-stylu to tylko nadpisania — pola, których nie zmieniasz, dalej podlegają
-stylowi libLuny dla danego miejsca. Domyślnie wtyczka pojawia się tylko w
-pierwszym miejscu z manifestu; pozostałe włączasz ręcznie. Gdy ta sama wtyczka
-jest pokazywana w otwartym popupie (kalendarz/quick menu), jej kopia na
-pulpicie jest chwilowo ukrywana.
+Preferences are saved in `~/.config/luna/plugins/prefs.json` and applied live by
+the desktop and shell (a change is visible within ~1 s). Style preferences are
+only overrides — fields you do not change still follow libLuna's style for the
+given placement. By default a plugin appears only in the first placement from its
+manifest; you enable the others manually. When the same plugin is shown in an
+open popup (calendar/quick menu), its desktop copy is temporarily hidden.
 
-Widgety na pulpicie można **przeciągać myszką**, aby ustawić własny układ.
-Pozycja jest zapisywana w `prefs.json` (`desktop_positions`, osobno dla każdego
-monitora) jako ułamek obszaru roboczego, więc pozostaje sensowna po zmianie
-rozdzielczości. Wtyczki bez zapisanej pozycji układają się w stos przy prawej
-krawędzi.
+Desktop widgets can be **dragged with the mouse** to set your own layout. The
+position is saved in `prefs.json` (`desktop_positions`, separately for each
+monitor) as a fraction of the work area, so it stays sensible after a resolution
+change. Plugins without a saved position are arranged in a stack at the right
+edge.
 
-Przykład: `plugins/weather` ma ustawienie `auto_location` — po podaniu miasta w
-Ustawieniach wtyczka geokoduje je przez Open-Meteo i zwraca ikony, obrazek
-pogody, prognozę godzinową (24 h) i 14-dniową w `detail(ctx)`; układ karty (w tym kompaktowy w
-popupach) i okno szczegółów ustala libLuna.
+Example: `plugins/weather` has an `auto_location` setting — once a city is
+provided in Settings, the plugin geocodes it via Open-Meteo and returns icons, a
+weather image, an hourly forecast (24 h) and a 14-day forecast in `detail(ctx)`;
+the card layout (including compact in popups) and the detail window are
+determined by libLuna.
 
-**Piaskownica i limity:** `os`, `io`, `package`, `debug`, `require`, `dofile`,
-`loadfile`, `load` i `collectgarbage` są ustawione na `nil` — wtyczka nie ma
-dostępu do plików ani procesów. Pamięć jest ograniczona do 16 MiB, **czas
-wykonania jednego `render`/`detail` do 2 s** (pętla typu `while true do end`
-zostaje przerwana i pokazany jest błąd, bez zamrożenia powłoki), a skrypt
-wejściowy może mieć max 512 KiB. `luna.json_decode` przyjmuje tekst do 2 MiB.
-Sieć jest tylko przez `luna.http_get` (polityka opisana wyżej).
+**Sandbox and limits:** `os`, `io`, `package`, `debug`, `require`, `dofile`,
+`loadfile`, `load` and `collectgarbage` are set to `nil` — the plugin has no
+access to files or processes. Memory is limited to 16 MiB, **the execution time
+of a single `render`/`detail` to 2 s** (a loop like `while true do end` is
+interrupted and an error is shown, without freezing the shell), and the entry
+script may be at most 512 KiB. `luna.json_decode` accepts text up to 2 MiB.
+The network is reachable only through `luna.http_get` (policy described above).
 
-**Przykład:** `plugins/resources` używa `luna.system()` do widżetu i okna
-szczegółów z CPU, GPU, RAM, dyskami i siecią.
+**Example:** `plugins/resources` uses `luna.system()` for a widget and detail
+window with CPU, GPU, RAM, disks and network.
 
-**Instalacja i rejestr:** archiwum z katalogu jest weryfikowane sumą `sha256` i
-musi mieć ten sam `id` co wpis w katalogu (żadnej podmiany wtyczki). Instalator
-odrzuca ścieżki `..`, dowiązania symboliczne/twarde, urządzenia, FIFO, duplikaty
-ścieżek, pliki ponad limity i `plugin.json` większy niż 256 KiB. Rejestr przy
-uploadzie odrzuca skrypty Lua używające `os.`, `io.`, `package.`, `debug.`,
-`require(`, `dofile(`, `loadfile(`, `loadstring(`, `load(`, `collectgarbage(` lub
-`string.dump` (skan pomija komentarze i napisy).
+**Installation and registry:** the archive from the catalog is verified with a
+`sha256` checksum and must have the same `id` as the catalog entry (no plugin
+substitution). The installer rejects `..` paths, symlinks/hard links, devices,
+FIFOs, duplicate paths, files over the limits and a `plugin.json` larger than
+256 KiB. On upload, the registry rejects Lua scripts that use `os.`, `io.`,
+`package.`, `debug.`, `require(`, `dofile(`, `loadfile(`, `loadstring(`,
+`load(`, `collectgarbage(` or `string.dump` (the scan skips comments and string
+literals).
 
-### Pola widgetu
+### Widget fields
 
-| Pole | Typ | Opis |
+| Field | Type | Description |
 |---|---|---|
-| `title` | string | Tytuł karty (domyślnie nazwa wtyczki) |
-| `subtitle` | string | Podtytuł |
-| `body` | string | Treść (jedna linia, przycinana) |
-| `icon` | string | Podpowiedź ikonki wektorowej (`weather`, `clock`, `calendar`…) |
-| `image` | string | Ścieżka do obrazka wtyczki (`assets/img/…png|svg`, np. `luna.asset("img/cloudy.svg")`) |
-| `accent` | `#rrggbb` | **Przestarzałe**: kolor akcentu widgetu (ikony, badge) ustala libLuna z motywu; można nadpisać w Ustawieniach |
-| `progress` | 0..1 | Opcjonalny pasek wartości na dole karty (np. wilgotność lub AQI); w Ustawieniach można go ukryć |
-| `items` | lista | Max 6 wierszy `{label, value, icon?}` — `icon` to obrazek z `assets/img/…` (SVG/PNG jest barwiony akcentem motywu; `accent` w wierszu jest ignorowane) |
+| `title` | string | Card title (defaults to the plugin name) |
+| `subtitle` | string | Subtitle |
+| `body` | string | Content (a single line, trimmed) |
+| `icon` | string | Vector icon hint (`weather`, `clock`, `calendar`…) |
+| `image` | string | Path to a plugin image (`assets/img/…png|svg`, e.g. `luna.asset("img/cloudy.svg")`) |
+| `accent` | `#rrggbb` | **Deprecated**: the widget accent colour (icons, badge) is determined by libLuna from the theme; it can be overridden in Settings |
+| `progress` | 0..1 | Optional value bar at the bottom of the card (e.g. humidity or AQI); it can be hidden in Settings |
+| `items` | list | Max 6 `{label, value, icon?}` rows — `icon` is an image from `assets/img/…` (SVG/PNG is tinted with the theme accent; `accent` in a row is ignored) |
 
-Błąd lub wyjątek w `render()` nie psuje środowiska: karta pokazuje komunikat
-błędu.
+An error or exception in `render()` does not break the environment: the card
+shows an error message.
 
-## Instalacja
+## Installation
 
-Ręcznie (katalog użytkownika):
+Manually (user directory):
 
 ```bash
 mkdir -p ~/.local/share/luna/plugins
@@ -357,19 +356,18 @@ luna-plugin validate ~/.local/share/luna/plugins/weather
 luna-plugin run weather --placement desktop
 ```
 
-Ze Sklepu: dedykowana strona **Plugins** z chipami kategorii (`Wszystkie`,
-`Widgety`, `System`, `Media`, `Produktywność`, `Programowanie`, `Inne`).
-Wtyczki instalują się przez `luna-plugin install <id>`, a Sklep aktualizuje je
-i usuwa przez `luna-plugin updates` / `luna-plugin remove <id>`.
+From the Store: a dedicated **Plugins** page with category chips (`All`,
+`Widgets`, `System`, `Media`, `Productivity`, `Development`, `Other`).
+Plugins are installed via `luna-plugin install <id>`, and the Store updates and
+removes them via `luna-plugin updates` / `luna-plugin remove <id>`.
 
-Aktualizacja wtyczki: w profilu autora przy opublikowanej wtyczce kliknij
-**Aktualizuj wtyczkę**, podnieś `version` w `plugin.json` i wgraj archiwum. W
-Sklepie zainstalowane wtyczki pokazują przycisk aktualizacji (`luna-plugin
-update <id>`).
+Updating a plugin: in the author profile, next to the published plugin, click
+**Update plugin**, bump the `version` in `plugin.json` and upload the archive. In
+the Store, installed plugins show an update button (`luna-plugin update <id>`).
 
-Rejestr `luna.paganlinux.eu` przyjmuje archiwa `.tar.gz` oraz `.zip`; archiwum
-ZIP jest normalizowane po stronie serwera do kanonicznego `.tar.gz`, więc
-`luna-plugin` i Sklep zawsze pobierają ten sam format.
+The `luna.paganlinux.eu` registry accepts `.tar.gz` and `.zip` archives; the ZIP
+archive is normalized server-side to a canonical `.tar.gz`, so `luna-plugin` and
+the Store always download the same format.
 
 CLI:
 
@@ -383,43 +381,45 @@ luna-plugin install weather
 luna-plugin remove weather
 ```
 
-## Rejestr `luna.paganlinux.eu`
+## Registry `luna.paganlinux.eu`
 
-Publiczne API:
+Public API:
 
-| Endpoint | Opis |
+| Endpoint | Description |
 |---|---|
-| `GET /api/v1/plugins.json` | zatwierdzony katalog (format dla `luna-plugin` / Sklepu) |
-| `GET /api/v1/categories.json` | lista kategorii |
-| `GET /api/v1/plugins/<id>/<version>.tar.gz` | archiwum zatwierdzonej wtyczki |
-| `GET /api/v1/plugins/<id>/<version>/<obraz>` | obraz podglądowy z archiwum (tylko zadeklarowany w `images`) |
-| `POST /api/register` | `{username,email,password,language,accept_terms:true}` — wysyła link weryfikacyjny |
-| `GET /verify?token=...` | potwierdza e-mail |
-| `POST /api/resend` | ponowny link weryfikacyjny |
-| `POST /api/login` | `{username|email,password}` → token sesji |
-| `POST /api/plugins` | upload `.tar.gz` (Bearer token, konto zweryfikowane) |
-| `GET /api/admin/submissions?status=pending` | kolejka moderacji (admin) |
-| `POST /api/admin/submissions/<id>/approve` | akceptacja (admin) |
-| `POST /api/admin/submissions/<id>/reject` | odrzucenie (admin) |
+| `GET /api/v1/plugins.json` | approved catalog (format for `luna-plugin` / Store) |
+| `GET /api/v1/categories.json` | list of categories |
+| `GET /api/v1/plugins/<id>/<version>.tar.gz` | archive of an approved plugin |
+| `GET /api/v1/plugins/<id>/<version>/<image>` | preview image from the archive (only one declared in `images`) |
+| `POST /api/register` | `{username,email,password,language,accept_terms:true}` — sends a verification link |
+| `GET /verify?token=...` | confirms the e-mail |
+| `POST /api/resend` | resend the verification link |
+| `POST /api/login` | `{username|email,password}` → session token |
+| `POST /api/plugins` | `.tar.gz` upload (Bearer token, verified account) |
+| `GET /api/admin/submissions?status=pending` | moderation queue (admin) |
+| `POST /api/admin/submissions/<id>/approve` | approve (admin) |
+| `POST /api/admin/submissions/<id>/reject` | reject (admin) |
 
-Bezpieczeństwo rejestru:
+Registry security:
 
-- e-maile z listy tymczasowych domen (np. `mailinator.com`, `10minutemail.com`,
-  `yopmail.com`…) są odrzucane; listę można rozszerzyć plikiem
-  `LUNA_SITE_DISPOSABLE_FILE`,
-- konto musi potwierdzić e-mail linkiem (ważny 24 h),
-- wtyczka trafia najpierw do kolejki `pending` i musi zostać zaakceptowana
-  w panelu `/admin` (albo przez API administratora),
-- archiwum jest walidowane: brak `..`/ścieżek absolutnych/symlinków, limity
-  rozmiaru i liczby plików, manifest musi być poprawny, a `entry` musi istnieć,
-- SHA-256 archiwum jest wyliczane przy uploadzie i sprawdzane przy instalacji,
-- instalacja w `luna-plugin` dodatkowo pilnuje ścieżek i manifestu,
-- rejestracja wymaga akceptacji regulaminu i polityki prywatności (`/terms`, `/privacy`),
-- adresy e-mail są szyfrowane w bazie (klucz w `LUNA_SITE_KEY_FILE` lub
-  `$LUNA_SITE_DATA/secret.key`), a wyszukiwanie działa przez kluczowany HMAC;
-  chroń plik klucza i rób jego kopię zapasową,
-- obrazy i ustawienia z manifestu są walidowane po stronie serwera (dozwolone
-  rozszerzenia, ścieżki względne, typy pól, zakresy `min`/`max`, opcje `select`).
+- e-mails from the list of disposable domains (e.g. `mailinator.com`,
+  `10minutemail.com`, `yopmail.com`…) are rejected; the list can be extended
+  with the `LUNA_SITE_DISPOSABLE_FILE` file,
+- the account must confirm its e-mail via a link (valid for 24 h),
+- the plugin first goes into the `pending` queue and must be approved in the
+  `/admin` panel (or via the admin API),
+- the archive is validated: no `..`/absolute paths/symlinks, size and file-count
+  limits, the manifest must be valid and `entry` must exist,
+- the archive SHA-256 is computed on upload and verified on install,
+- installation in `luna-plugin` additionally guards paths and the manifest,
+- registration requires accepting the terms and privacy policy (`/terms`,
+  `/privacy`),
+- e-mail addresses are encrypted in the database (key in `LUNA_SITE_KEY_FILE` or
+  `$LUNA_SITE_DATA/secret.key`), and lookups use a keyed HMAC; protect the key
+  file and keep a backup of it,
+- images and settings from the manifest are validated server-side (allowed
+  extensions, relative paths, field types, `min`/`max` ranges, `select`
+  options).
 
-Backend strony i instrukcja wdrożenia znajdują się w
+The site backend and deployment instructions can be found in
 [`plugins-site/README.md`](../plugins-site/README.md).

@@ -1,74 +1,74 @@
-# Luna Calculator — kalkulator standardowy i naukowy
+# Luna Calculator — standard and scientific calculator
 
-![Tryb standardowy](images/calculator-standard.png)
+![Standard mode](images/calculator-standard.png)
 
-![Historia obliczeń](images/calculator-history.png)
+![Calculation history](images/calculator-history.png)
 
-![Tryb naukowy](images/calculator-scientific.png)
+![Scientific mode](images/calculator-scientific.png)
 
-![Tryb naukowy w wąskim oknie](images/calculator-scientific-narrow.png)
+![Scientific mode in a narrow window](images/calculator-scientific-narrow.png)
 
-![Menu aplikacji](images/calculator-menu.png)
+![Application menu](images/calculator-menu.png)
 
-![Ustawienia](images/calculator-settings.png)
+![Settings](images/calculator-settings.png)
 
-![O kalkulatorze](images/calculator-about.png)
+![About](images/calculator-about.png)
 
-`luna-calculator` to lekka aplikacja środowiska Luna na libLunie: dwa tryby
-pracy (**Standard** i **Naukowy**) w jednym oknie. Nie wymaga GTK, nie uruchamia
-usług w tle i nie wysyła żadnych danych.
+`luna-calculator` is a lightweight application of the Luna environment on libLuna:
+two working modes (**Standard** and **Scientific**) in one window. It does not
+require GTK, does not run background services and does not send any data.
 
-## Co jest w środku
+## What's inside
 
-| Obszar | Możliwości |
+| Area | Capabilities |
 |---|---|
-| **Standard** | `+ − × ÷`, procenty, nawiasy, zmiana znaku, `Ans`, kopiowanie wyniku |
-| **Naukowy** | `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `ln`, `log`, `√`, `x²`, `xʸ`, `1/x`, `x!`, `π`, `e`, `EXP`, `10ˣ`, `DEG`/`RAD` |
-| **Podgląd** | wynik obliczany na bieżąco pod wyrażeniem, jeszcze przed `=` |
-| **Klawiatura** | cyfry i operatory, `Enter`, `Backspace`, `Esc`, `Ctrl+C`/`Ctrl+V`, `Ctrl+H` (historia), `Ctrl+,` (ustawienia), `F1` (o aplikacji) |
-| **Menu** | hamburger w pasku tytułu: **Historia**, **Ustawienia**, **O kalkulatorze** |
-| **Historia** | ostatnie 100 obliczeń, kliknięcie wstawia wynik, przycisk **Wyczyść historię**; zapis lokalny |
-| **Ustawienia** | jednostka kąta (`DEG`/`RAD`) i tryb startowy (`Standard`/`Naukowy`), zapisywane lokalnie |
-| **Parser** | liczby dziesiętne i naukowe, niejawne mnożenie (`2π`, `3(4+5)`), prawostronne `^`, silnia i procenty |
+| **Standard** | `+ − × ÷`, percentages, parentheses, sign change, `Ans`, copying the result |
+| **Scientific** | `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `ln`, `log`, `√`, `x²`, `xʸ`, `1/x`, `x!`, `π`, `e`, `EXP`, `10ˣ`, `DEG`/`RAD` |
+| **Preview** | result computed live under the expression, still before `=` |
+| **Keyboard** | digits and operators, `Enter`, `Backspace`, `Esc`, `Ctrl+C`/`Ctrl+V`, `Ctrl+H` (history), `Ctrl+,` (settings), `F1` (about) |
+| **Menu** | hamburger in the title bar: **History**, **Settings**, **About** |
+| **History** | last 100 calculations, clicking inserts the result, **Clear history** button; stored locally |
+| **Settings** | angle unit (`DEG`/`RAD`) and startup mode (`Standard`/`Scientific`), saved locally |
+| **Parser** | decimal and scientific numbers, implicit multiplication (`2π`, `3(4+5)`), right-associative `^`, factorial and percentages |
 
-## Jak to działa
+## How it works
 
-- Wyrażenie jest zwykłym napisem edytowanym klawiszami i przyciskami.
-- `=` uruchamia wbudowany parser (`src/eval.rs`), który zwraca wynik albo
-  czytelny błąd (dzielenie przez zero, brak nawiasu, nieznana funkcja).
-- `%` jest operatorem postfiksowym (`50%` = `0.5`), a modulo to `mod`
+- The expression is a plain string edited with keys and buttons.
+- `=` runs the built-in parser (`src/eval.rs`), which returns a result or a
+  readable error (division by zero, missing parenthesis, unknown function).
+- `%` is a postfix operator (`50%` = `0.5`), and modulo is `mod`
   (`7 mod 3` = `1`).
-- Tryb `DEG`/`RAD` dotyczy wyłącznie funkcji trygonometrycznych; przełącznik
-  jest dostępny w panelu naukowym i w **Ustawieniach**.
-- Menu **O kalkulatorze** pokazuje wersję, krótki opis i licencję; nie otwiera
-  żadnych stron ani nie wysyła danych.
-- **Tryb startowy** z Ustawień jest używany przy następnym uruchomieniu;
-  bieżący tryb zmieniasz przełącznikiem w pasku tytułu.
-- Po `=` kolejna cyfra zaczyna nowe wyrażenie, a operator kontynuuje obliczenia
-  na ostatnim wyniku.
-- Okno startuje węższe w trybie standardowym, a szersze w naukowym; układ
-  (pole równania i klawiatura) dopasowuje się do bieżącego rozmiaru okna.
-  `xdg-shell` nie pozwala klientowi wymusić zmiany rozmiaru po zamapowaniu,
-  więc po ręcznej zmianie trybu okno zachowuje swoją szerokość.
+- The `DEG`/`RAD` mode applies only to trigonometric functions; the toggle is
+  available in the scientific panel and in **Settings**.
+- The **About** menu shows the version, a short description and the licence; it
+  does not open any pages or send any data.
+- The **Startup mode** from Settings is used on the next launch; the current
+  mode is changed with the toggle in the title bar.
+- After `=`, the next digit starts a new expression, and an operator continues
+  calculating on the last result.
+- The window starts narrower in standard mode and wider in scientific mode; the
+  layout (equation field and keypad) adapts to the current window size.
+  `xdg-shell` does not allow the client to force a resize after mapping, so
+  after a manual mode change the window keeps its width.
 
-## Prywatność
+## Privacy
 
-Aplikacja nie zna konta użytkownika i nie wykonuje żadnych zapytań sieciowych.
-Lokalnie zapisuje **historię obliczeń** (`history.tsv`, prawa `0600`) oraz dwie
-preferencje (jednostka kąta i tryb startowy). Historię można wyczyścić z panelu
-historii; reszta stanu żyje w pamięci procesu.
+The application does not know the user account and makes no network requests.
+Locally it saves the **calculation history** (`history.tsv`, permissions `0600`)
+and two preferences (angle unit and startup mode). The history can be cleared
+from the history panel; the rest of the state lives in the process memory.
 
-## Pliki
+## Files
 
-| Ścieżka | Znaczenie |
+| Path | Meaning |
 |---|---|
-| `src/eval.rs` | tokenizer, parser i formatowanie wyniku |
-| `src/app.rs` | stan kalkulatora, klawisze, tryby i pętla aplikacji |
-| `src/history.rs` | zapis/odczyt `~/.local/share/luna/calculator/history.tsv` |
-| `src/prefs.rs` | zapis/odczyt `~/.config/luna/calculator.conf` |
-| `src/ui.rs` | układ okna, rysowanie klawiatury, menu i obsługa zdarzeń |
+| `src/eval.rs` | tokenizer, parser and result formatting |
+| `src/app.rs` | calculator state, keys, modes and application loop |
+| `src/history.rs` | reading/writing `~/.local/share/luna/calculator/history.tsv` |
+| `src/prefs.rs` | reading/writing `~/.config/luna/calculator.conf` |
+| `src/ui.rs` | window layout, keypad drawing, menu and event handling |
 
-## Uruchamianie
+## Running
 
 ```sh
 cargo run --manifest-path apps/luna-calculator/Cargo.toml
@@ -77,5 +77,5 @@ cargo test --manifest-path apps/luna-calculator/Cargo.toml --lib
 cargo run --manifest-path apps/luna-calculator/Cargo.toml --bin preview
 ```
 
-Wejście z wpisu `eu.luna.Calculator.desktop`; podglądy headless trafiają do
+Entry point from `eu.luna.Calculator.desktop`; headless previews go to
 `docs/images/calculator-{standard,scientific,scientific-narrow,menu,history,settings,about}.png`.

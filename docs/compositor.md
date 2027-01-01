@@ -1,164 +1,164 @@
-# Selene — architektura i protokoły
+# Selene — architecture and protocols
 
-Selene jest obecnie zbudowany na **Smithayu 0.7**. Warstwa niskopoziomowa
-(DRM/KMS, GBM, EGL, libinput, libseat, winit) pochodzi z backendów Smithaya,
-protokoły Waylanda z `smithay::wayland`, a menedżer okien pływających jest
-naszą własną, cienką warstwą w `src/wm/`.
+Selene is currently built on **Smithay 0.7**. The low-level layer
+(DRM/KMS, GBM, EGL, libinput, libseat, winit) comes from Smithay's backends,
+the Wayland protocols from `smithay::wayland`, and the floating window manager is
+our own thin layer in `src/wm/`.
 
-## Architektura modułów
+## Module architecture
 
-| Katalog | Zawartość |
+| Directory | Contents |
 | --- | --- |
 | `src/backends/` | `udev.rs` (DRM/KMS+GBM+EGL+libinput), `winit.rs` (nested), `drm_scanner` |
-| `src/handlers/` | handlery i delegacje: compositor, xdg-shell, seat/data-device, layer-shell, decoration |
-| `src/wm/` | pozycjonowanie i focus okien, graby move/resize, skróty, SSD |
-| `src/state.rs` | `SeleneState`, `Space<Window>`, `Seat`, konfiguracja, IPC |
-| `src/render.rs`, `src/ui.rs` | składanie klatki i punkt zaczepienia UI LunaDesktop |
-| `src/ipc.rs` | gniazdo Unix do sterowania kompozytorem |
+| `src/handlers/` | handlers and delegations: compositor, xdg-shell, seat/data-device, layer-shell, decoration |
+| `src/wm/` | window positioning and focus, move/resize grabs, shortcuts, SSD |
+| `src/state.rs` | `SeleneState`, `Space<Window>`, `Seat`, configuration, IPC |
+| `src/render.rs`, `src/ui.rs` | frame composition and the LunaDesktop UI hook |
+| `src/ipc.rs` | Unix socket for controlling the compositor |
 
-Nowe okna są wyśrodkowane w strefie roboczej aktywnego wyjścia (z kaskadowym
-przesunięciem), z poszanowaniem stref wyłącznych paneli `wlr-layer-shell`.
-Kliknięcie podnosi okno, ustawia focus klawiatury i nadaje stan `Activated`.
-Dekoracje są domyślnie serwerowe (SSD), a `Super + LPM/PPM` uruchamia
-przesuwanie/zmianę rozmiaru bez udziału klienta.
+New windows are centered in the work area of the active output (with a cascading
+offset), respecting `wlr-layer-shell` panel exclusive zones.
+A click raises the window, sets keyboard focus and assigns the `Activated` state.
+Decorations are server-side by default (SSD), and `Super + LMB/RMB` starts
+moving/resizing without client involvement.
 
-> Poniższa lista protokołów opisuje również historyczną implementację na
-> `wayland-server`. Większość wymienionych mechanizmów jest dziś dostarczana
-> przez Smithaya; lista pozostaje użytecznym wykazem decyzji i przypadków
-> brzegowych.
+> The protocol list below also describes the historical implementation on
+> `wayland-server`. Most of the mechanisms listed are now provided
+> by Smithay; the list remains a useful record of decisions and edge cases.
 
-## Działa
+## What works
 
-| Protokół / funkcja | Uwagi |
+| Protocol / feature | Notes |
 |---|---|
-| `wl_compositor` v4 | `wl_surface`, regiony, damage, frame-callbacki |
-| `wl_subcompositor` v1 | powierzchnie potomne: `sync`/`desync`, pozycja, kolejność stosu, składanie z alfą |
-| `wl_shm` v1 | ARGB/XRGB/ABGR/XBGR → RGBA, pula z `resize` |
-| `wl_output` v4 | geometria, tryb, skala 1×, nazwa, `done` |
-| `zxdg_output_manager_v1` v3 (`xdg-output`) | pozycja i rozmiar **logiczny**, nazwa i opis złącza (`DP-1`). Zdarzenia idą **przed** `wl_output.done` — klient v3 kończy partię na `wl_output.done` i przy odwrotnej kolejności liczył monitor o zerowym rozmiarze (GTK4: asercja `scale >= 1` i segfault). `zxdg_output_v1.done` wysyłamy tylko do v1/v2 (od v3 jest przestarzałe) |
-| `wp_single_pixel_buffer_v1` | bufory 1×1 (`memfd`, ARGB8888) — tła i maski GTK4/Chromium bez pełnego bufora shm |
-| `wp_content_type_v1` | rodzaj treści (`none`/`photo`/`video`) zapisywany w `SurfaceData.content_type`; wejście dla przyszłych decyzji o skanoucie |
-| `wp_tearing_control_v1` | preferencja `vsync`/`async` przyjęta i zapisana (`SurfaceData.tearing`); prezentacja nadal synchronizowana do vblanku — protokół pozwala ją zignorować |
-| `wp_pointer_warp_v1` | przenoszenie kursora w obrębie okna (aplikacje X11 przez Xwaylanda, Java/AWT, Wine); żądanie poza okno jest odrzucane, zgodnie z protokołem |
-| `zwp_keyboard_shortcuts_inhibit_v1` | inhibitor skrótów pulpitu dla gry/emulatora/zdalnego pulpitu; przy aktywnym inhibitorze `keyboard_key` nie zjada Super/Alt+Tab/Alt+F4/Print ani skrótów z `shortcuts.conf`, a stan `active`/`inactive` idzie do klienta przy zmianie fokusu |
-| `wl_seat` v5 | pointer + keyboard, `frame`, powtórzenia klawiszy, XKB (pl/en/de) |
-| `wl_pointer.set_cursor` + `wp_cursor_shape_v1` v2 | kursory klientów: własny obraz (`set_cursor`), **także bufor `dmabuf`** (Zed/GPUI), i nazwane kształty (I-beam, łapka, resize); motyw XCursor z `SELENE_CURSOR_THEME`/`XCURSOR_THEME`/GTK z rozwinięciem listy `Inherits` (`Pagan-Cursors` → `Adwaita`), fallback = wbudowana strzałka; za duży obraz (>64 px) rysowany w scenie; kursor jest widoczny od pierwszego kadru (start na środku monitora, bez czekania na ruch myszy) |
-| `wl_data_device_manager` v3 | schowek i drag & drop wewnątrz sesji; `wl_data_offer.accept` jest przekazywane źródłu jako `wl_data_source.target` (bez tego XWayland/CLI nie wysyłają danych), oferty mają wersję klienta, nie na sztywno v3 |
-| most schowka **Wayland ↔ X11 (tekst)** | Xwayland **nie implementuje** `wl_data_device`, więc most robi kompozytor (jak KWin/Mutter). Wayland → X11: przy `set_selection` pobieramy tekst od źródła (rura + `poll` w pętli głównej), a XWM wystawia go jako `CLIPBOARD` (`TARGETS`, `UTF8_STRING`, `STRING`, `TEXT`, `text/plain*`). X11 → Wayland: XWM wykrywa właściciela `CLIPBOARD`, pobiera tekst (`TARGETS` + dane), a pętla główna ustawia go jako selekcję Waylanda; odświeżanie co 0,5 s łapie zmianę treści przy tym samym oknie (Zed). Dzięki temu „Chrome → Zed” i „Zed → Chrome” działają |
-| `zwp_primary_selection_v1` | selekcja pierwotna — wklejanie środkowym przyciskiem (terminale, edytory, XWayland) |
-| `zwp_pointer_constraints_v1` | blokada kursora w miejscu (mouselook) i zamknięcie w regionie; `oneshot` kończy się po pierwszym przycisku; `luna-control cursor` pokazuje aktywną blokadę |
-| `zwp_idle_inhibit_v1` | wideo/prezentacje nie wygaszają ekranu ani nie uruchamiają blokady/usypiania |
-| `zwp_text_input_v3` + `zwp_input_method_v2` | IME: fcitx5/ibus, kompozycja CJK, preedit/commit, `delete_surrounding_text`, grab klawiatury i `zwp_virtual_keyboard_v1` dla przepuszczonych klawiszy; okno kandydatów (`zwp_input_popup_surface_v2`) rysowane przy polu tekstowym |
-| `xdg_activation_v1` | tokeny aktywacji (portale, launchery): nowe okno dostaje fokus i jest podnoszone; token jednorazowy, 10 s |
-| `ext_data_control_v1` | menedżer schowka: historia i przetrwanie zamknięcia źródła; źródła menedżera są tłumaczone na wspólny model i widoczne dla zwykłych klientów (także selekcja pierwotna) |
-| `wp_viewporter` + `wp_fractional_scale_v1` | destination/source dla powierzchni; `preferred_scale=120` (1×) na razie, gotowe pod HiDPI |
-| `xdg_wm_base` v3 | toplevel, popup, pełny `xdg_positioner` (kotwica, grawitacja, flip/slide) + **przycinanie do obszaru roboczego**; `xdg_popup.reposition`; monitor wybierany po kotwicy popupu (dwa wyjścia). `wl_surface.enter`/`leave` wysyłane dla okien, popupów i powierzchni potomnych |
-| `zxdg_decoration_manager_v1` | polityka: zawsze SSD (albo `LUNA_CLIENT_DECORATIONS=1`) |
-| `zwlr_layer_shell_v1` v4 | panele, tło, OSD; region wejścia z alfy |
-| `zwp_linux_dmabuf_v1` v3 | bufory GPU klientów (`ARGB/XRGB/ABGR/XBGR8888`, modyfikatory EGL, **NV12/NV21/YUV420/YV12**) — tylko z `SELENE_GPU=1`/`LUNA_GPU=1`, import w `GpuRenderer` |
-| `zwlr_foreign_toplevel_manager_v1` v3 | pasek zadań: tytuł, stan, aktywacja, zamknięcie |
-| `zwlr_screencopy_v1` v3 | zrzuty i wideo ekranu dla `grim`, `wf-recorder`, OBS obok sesji: `wl_shm` `Xrgb8888`/`Argb8888`, całe wyjście lub region, `copy`/`copy_with_damage` |
-| **nagrywanie natywne** | `luna-control record [start\|stop\|toggle\|region\|output <nazwa>] [audio]` oraz `Super+Shift+R`; H.264 w MKV do `$XDG_VIDEOS_DIR` / `~/Videos`, audio opcjonalnie przez `pw-record`; postęp widoczny w kafelku REC menu zrzutów |
-| `ext_workspace_manager_v1` | przestrzenie robocze |
-| ekran blokady (`luna-lock`) | overlay + `keyboard_interactivity=exclusive`; jedna powierzchnia na wszystkie wyjścia |
-| `xwayland_shell_v1` + XWM | okna X11, `_NET_WM_STATE`, ramki, menu X11 |
-| diagnostyka X11 | `luna-control x11` — ekran, właściciel WM, liczba okien i treść każdego okna (`content=WxH border=N`) |
-| diagnostyka monitorów | `luna-control outputs` — nazwa, `WxH`, pozycja; testy sesji liczą z tego współrzędne |
-| diagnostyka dmabuf | `luna-control dmabuf` — czy global jest ogłoszony i ile formatów/modyfikatorów |
-| diagnostyka kursora | `luna-control cursor` — bieżący obraz/kształt, powierzchnia klienta, liczba `wl_pointer` i slot fokusu; `SELENE_TRACE_POINTER=1` loguje każdą zmianę fokusu wskaźnika |
-| diagnostyka schowka | `luna-control clipboard` — rodzaj źródła (`wayland`/`control`), MIME, liczba urządzeń danych (w tym Xwayland) i selekcja pierwotna; przy `SELENE_STATS=1` logowane są też `get_data_device`/`set_selection` |
-| **GPU (nested)** | `SELENE_GPU=1` → `libluna_render::gpu::GpuRenderer` (EGL surfaceless) zamiast CPU; brak EGL = automatyczny fallback, sesja żyje. Szczegóły: [`docs/gpu.md`](gpu.md) |
-| test X11 | `scripts/x11-smoke.sh` (`make smoke-x11`): Xwayland + `xclock`, SSD maksymalizacja, kursor klienta X11 (GTK4 przez Xwayland) i zamknięcie |
-| X11 CSD (Firefox itd.) | ruch: `_NET_WM_MOVERESIZE` w `_NET_SUPPORTED` **oraz** self-move przez `ConfigureRequest`; maksymalizacja: `_NET_WM_STATE` z akcją 2 i dwoma atomami — cel liczony raz na komunikat |
-| `xdg_surface.set_window_geometry` | widoczny prostokąt vs bufor z cieniami CSD |
-| wejście w klientach | „implicit grab” przycisków: ruch i zwolnienie wracają do klienta, który dostał wciśnięcie; `zwp_relative_pointer_v1` dla gier/mouselooku |
-| multi-monitor | obszary robocze per wyjście, panel rezerwuje miejsce tylko u siebie |
+| `wl_compositor` v4 | `wl_surface`, regions, damage, frame callbacks |
+| `wl_subcompositor` v1 | child surfaces: `sync`/`desync`, position, stack order, alpha composition |
+| `wl_shm` v1 | ARGB/XRGB/ABGR/XBGR → RGBA, pool with `resize` |
+| `wl_output` v4 | geometry, mode, 1× scale, name, `done` |
+| `zxdg_output_manager_v1` v3 (`xdg-output`) | **logical** position and size, connector name and description (`DP-1`). Events are sent **before** `wl_output.done` — a v3 client finishes the batch on `wl_output.done` and with the reverse order it computed a zero-size monitor (GTK4: `scale >= 1` assertion and segfault). We send `zxdg_output_v1.done` only to v1/v2 (it is deprecated since v3) |
+| `wp_single_pixel_buffer_v1` | 1×1 buffers (`memfd`, ARGB8888) — GTK4/Chromium backgrounds and masks without a full shm buffer |
+| `wp_content_type_v1` | content kind (`none`/`photo`/`video`) stored in `SurfaceData.content_type`; input for future scanout decisions |
+| `wp_tearing_control_v1` | `vsync`/`async` preference accepted and stored (`SurfaceData.tearing`); presentation is still synchronized to vblank — the protocol allows ignoring it |
+| `wp_pointer_warp_v1` | moving the cursor within a window (X11 apps via Xwayland, Java/AWT, Wine); a request outside the window is rejected, per the protocol |
+| `zwp_keyboard_shortcuts_inhibit_v1` | desktop shortcut inhibitor for games/emulators/remote desktop; while the inhibitor is active, `keyboard_key` does not swallow Super/Alt+Tab/Alt+F4/Print or shortcuts from `shortcuts.conf`, and the `active`/`inactive` state is sent to the client on focus changes |
+| `wl_seat` v5 | pointer + keyboard, `frame`, key repeat, XKB (pl/en/de) |
+| `wl_pointer.set_cursor` + `wp_cursor_shape_v1` v2 | client cursors: custom image (`set_cursor`), **including a `dmabuf` buffer** (Zed/GPUI), and named shapes (I-beam, hand, resize); XCursor theme from `SELENE_CURSOR_THEME`/`XCURSOR_THEME`/GTK with `Inherits` list expansion (`Pagan-Cursors` → `Adwaita`), fallback = built-in arrow; an oversized image (>64 px) is drawn in the scene; the cursor is visible from the first frame (starts at the center of the monitor, without waiting for mouse movement) |
+| `wl_data_device_manager` v3 | clipboard and drag & drop within the session; `wl_data_offer.accept` is forwarded to the source as `wl_data_source.target` (without it XWayland/CLI do not send data), offers use the client's version, not a hardcoded v3 |
+| **Wayland ↔ X11 clipboard bridge (text)** | Xwayland **does not implement** `wl_data_device`, so the compositor does the bridging (like KWin/Mutter). Wayland → X11: on `set_selection` we fetch the text from the source (pipe + `poll` in the main loop) and the XWM exposes it as `CLIPBOARD` (`TARGETS`, `UTF8_STRING`, `STRING`, `TEXT`, `text/plain*`). X11 → Wayland: the XWM detects the `CLIPBOARD` owner, fetches the text (`TARGETS` + data), and the main loop sets it as a Wayland selection; refreshing every 0.5 s catches content changes in the same window (Zed). This makes both "Chrome → Zed" and "Zed → Chrome" work |
+| `zwp_primary_selection_v1` | primary selection — middle-click paste (terminals, editors, XWayland) |
+| `zwp_pointer_constraints_v1` | locking the cursor in place (mouselook) and confining it to a region; `oneshot` ends on the first button press; `luna-control cursor` shows the active lock |
+| `zwp_idle_inhibit_v1` | video/presentations do not dim the screen or trigger locking/sleep |
+| `zwp_text_input_v3` + `zwp_input_method_v2` | IME: fcitx5/ibus, CJK composition, preedit/commit, `delete_surrounding_text`, keyboard grab and `zwp_virtual_keyboard_v1` for forwarded keys; the candidate window (`zwp_input_popup_surface_v2`) is drawn next to the text field |
+| `xdg_activation_v1` | activation tokens (portals, launchers): the new window gets focus and is raised; the token is one-shot, 10 s |
+| `ext_data_control_v1` | clipboard manager: history and survival of source exit; the manager's sources are translated into a common model and visible to regular clients (primary selection too) |
+| `wp_viewporter` + `wp_fractional_scale_v1` | destination/source for surfaces; `preferred_scale=120` (1×) for now, ready for HiDPI |
+| `xdg_wm_base` v3 | toplevel, popup, full `xdg_positioner` (anchor, gravity, flip/slide) + **clamping to the work area**; `xdg_popup.reposition`; monitor chosen by the popup anchor (two outputs). `wl_surface.enter`/`leave` sent for windows, popups and child surfaces |
+| `zxdg_decoration_manager_v1` | policy: always SSD (or `LUNA_CLIENT_DECORATIONS=1`) |
+| `zwlr_layer_shell_v1` v4 | panels, background, OSD; input region from alpha |
+| `zwp_linux_dmabuf_v1` v3 | client GPU buffers (`ARGB/XRGB/ABGR/XBGR8888`, EGL modifiers, **NV12/NV21/YUV420/YV12**) — only with `SELENE_GPU=1`/`LUNA_GPU=1`, import in `GpuRenderer` |
+| `zwlr_foreign_toplevel_manager_v1` v3 | taskbar: title, state, activation, close |
+| `zwlr_screencopy_v1` v3 | screenshots and screen video for `grim`, `wf-recorder`, OBS alongside the session: `wl_shm` `Xrgb8888`/`Argb8888`, whole output or region, `copy`/`copy_with_damage` |
+| **native recording** | `luna-control record [start\|stop\|toggle\|region\|output <name>] [audio]` and `Super+Shift+R`; H.264 in MKV to `$XDG_VIDEOS_DIR` / `~/Videos`, audio optionally via `pw-record`; progress visible in the REC tile of the screenshots menu |
+| `ext_workspace_manager_v1` | workspaces |
+| lock screen (`luna-lock`) | overlay + `keyboard_interactivity=exclusive`; one surface for all outputs |
+| `xwayland_shell_v1` + XWM | X11 windows, `_NET_WM_STATE`, frames, X11 menus |
+| X11 diagnostics | `luna-control x11` — screen, WM owner, window count and content of each window (`content=WxH border=N`) |
+| monitor diagnostics | `luna-control outputs` — name, `WxH`, position; session tests compute coordinates from it |
+| dmabuf diagnostics | `luna-control dmabuf` — whether the global is advertised and how many formats/modifiers |
+| cursor diagnostics | `luna-control cursor` — current image/shape, client surface, number of `wl_pointer` and the focus slot; `SELENE_TRACE_POINTER=1` logs every pointer focus change |
+| clipboard diagnostics | `luna-control clipboard` — source kind (`wayland`/`control`), MIME, number of data devices (including Xwayland) and primary selection; with `SELENE_STATS=1`, `get_data_device`/`set_selection` are logged too |
+| **GPU (nested)** | `SELENE_GPU=1` → `libluna_render::gpu::GpuRenderer` (EGL surfaceless) instead of CPU; no EGL = automatic fallback, the session keeps running. Details: [`docs/gpu.md`](gpu.md) |
+| X11 test | `scripts/x11-smoke.sh` (`make smoke-x11`): Xwayland + `xclock`, SSD maximization, X11 client cursor (GTK4 via Xwayland) and closing |
+| X11 CSD (Firefox etc.) | move: `_NET_WM_MOVERESIZE` in `_NET_SUPPORTED` **and** self-move via `ConfigureRequest`; maximize: `_NET_WM_STATE` with action 2 and two atoms — target computed once per message |
+| `xdg_surface.set_window_geometry` | visible rectangle vs buffer with CSD shadows |
+| input in clients | "implicit grab" of buttons: motion and release go back to the client that received the press; `zwp_relative_pointer_v1` for games/mouselook |
+| multi-monitor | work areas per output, the panel reserves space only on its own output |
 
-## Braki — kolejność wg wpływu na codzienną pracę
+## Gaps — ordered by impact on daily work
 
-1. **`xdg_toplevel` v2+** — `wm_capabilities`, `configure_bounds`, stan `tiled`;
-   dziś ogłaszamy v1, więc klienty nie dostają pełnej informacji o kafelkowaniu.
-2. **`buffer_scale` / `buffer_transform`** — pełne HiDPI (także ułamkowe) i obrót
-   ekranu; `wp_fractional_scale_v1` już ogłasza skalę 1×.
-3. **`ext_session_lock`** — standardowa blokada sesji; dziś `luna-lock` używa
-   warstwy `overlay`. (`zwlr_screencopy_v1` jest już ogłoszony — patrz wyżej.)
-4. **`ext_idle_notify_v1`** — bezczynność zgłaszana klientom (przeglądarki, odtwarzacze).
-5. **`wp_presentation_time`** — znaczniki prezentacji klatki (gry, pomiary opóźnienia).
-6. **`zwp_xwayland_keyboard_grab_v1`** — grab klawiatury dla aplikacji X11
-   (pełnoekranowe gry, maszyny wirtualne, zdalny pulpit).
-7. **`zwp_pointer_gestures_v1` / `zwp_tablet_manager_v2`** — gesty touchpada i tablety
-   graficzne (wymaga wejścia wielodotykowego z backendu).
-8. **`zwlr_output_management_v1`** — zmiana trybów przez narzędzia trzecich
-   stron (dziś: `luna-control output-mode`).
-9. **X11: XDND i skalowanie `_XWAYLAND_GLOBAL_OUTPUT_SCALE`** — przeciąganie między
-   X11 a Waylandem i HiDPI dla okien X11.
-10. **Kadrowanie `wp_viewport.set_source`** — destination już skaluje bufor; wycinek
-    źródłowy wymaga jeszcze shadera/CPU cropu.
-11. **Wieloplanowe YUV** — formaty są już negocjowane i przekazywane do EGL;
-    ostateczna konwersja zależy od sterownika (na Mesa działa, na NVIDIA bywa
-    wymagany shader YUV).
+1. **`xdg_toplevel` v2+** — `wm_capabilities`, `configure_bounds`, `tiled` state;
+   today we advertise v1, so clients do not get full tiling information.
+2. **`buffer_scale` / `buffer_transform`** — full HiDPI (including fractional) and
+   screen rotation; `wp_fractional_scale_v1` already advertises 1× scale.
+3. **`ext_session_lock`** — standard session locking; today `luna-lock` uses the
+   `overlay` layer. (`zwlr_screencopy_v1` is already advertised — see above.)
+4. **`ext_idle_notify_v1`** — idle notification to clients (browsers, players).
+5. **`wp_presentation_time`** — frame presentation timestamps (games, latency
+   measurements).
+6. **`zwp_xwayland_keyboard_grab_v1`** — keyboard grab for X11 applications
+   (fullscreen games, virtual machines, remote desktop).
+7. **`zwp_pointer_gestures_v1` / `zwp_tablet_manager_v2`** — touchpad and graphics
+   tablet gestures (requires multi-touch input from the backend).
+8. **`zwlr_output_management_v1`** — changing modes through third-party tools
+   (today: `luna-control output-mode`).
+9. **X11: XDND and `_XWAYLAND_GLOBAL_OUTPUT_SCALE` scaling** — dragging between
+   X11 and Wayland and HiDPI for X11 windows.
+10. **`wp_viewport.set_source` cropping** — destination already scales the buffer;
+    the source crop still requires a shader/CPU crop.
+11. **Multiplane YUV** — the formats are already negotiated and passed to EGL;
+    the actual conversion depends on the driver (it works on Mesa, NVIDIA sometimes
+    requires a YUV shader).
 
-Dodatkowo warto dodać akcje DnD dla `wl_data_device` (`set_actions`/`action`);
-`ext_data_control_v1` sam nie ma drag & drop.
+It would also be worth adding DnD actions for `wl_data_device` (`set_actions`/`action`);
+`ext_data_control_v1` itself has no drag & drop.
 
-Most schowka obsługuje **tekst** w obie strony. Do zrobienia zostają: obrazy
-(`image/png`), HTML, pliki (`text/uri-list`) oraz selekcja pierwotna
-(`PRIMARY`/middle-click). Warto też dodać lekki menedżer historii
-(`ext_data_control_v1`), żeby schowek przetrwał zamknięcie źródła.
+The clipboard bridge handles **text** in both directions. Still to do: images
+(`image/png`), HTML, files (`text/uri-list`) and primary selection
+(`PRIMARY`/middle-click). It would also be worth adding a lightweight history manager
+(`ext_data_control_v1`) so the clipboard survives source exit.
 
-## Dekoracje okien (SSD/CSD)
+## Window decorations (SSD/CSD)
 
-Domyślnie rysujemy własny pasek (SSD) i odpowiadamy `server_side` na negocjację
-`zxdg_decoration_manager_v1`. Część klientów (Chromium: Chrome, Ecosia, Edge,
-Brave; Electron) potwierdza `server_side`, ale **nadal rysuje własne dekoracje**.
-Wykrywamy to po buforze większym od `xdg_surface.set_window_geometry` o cienie CSD
-(`image_offset > 0`) oraz po `app_id`/tytule przeglądarki i wtedy **nie dokładamy
-swojego paska**. Bez tego okno miało podwójny tytuł, a górna strefa naszego paska
-przechwytywała kliknięcia w menu ⋮ i przyciski klienta.
+By default we draw our own bar (SSD) and answer `server_side` to the
+`zxdg_decoration_manager_v1` negotiation. Some clients (Chromium: Chrome, Ecosia, Edge,
+Brave; Electron) confirm `server_side` but **still draw their own decorations**.
+We detect this by a buffer larger than `xdg_surface.set_window_geometry` by CSD
+shadows (`image_offset > 0`) and by the browser's `app_id`/title, and then we **do not
+add our own bar**. Without this the window had a double title, and the top strip of
+our bar intercepted clicks on the ⋮ menu and the client's buttons.
 
-Popupy `xdg_popup` dostają pierwszą konfigurację już przy commicie **bez bufora**
-(z rozmiarem z `xdg_positioner`), są utrzymywane nad rodzicem po ponownym pokazaniu
-oraz — zgodnie z `xdg-shell` — **nigdy nie dostają fokusu klawiatury**. Klik w menu
-podnosi je tylko w kolejności `z`; fokus zostaje na oknie nadrzędnym. Nadawanie
-fokusu popupowi (dawniej robione przez `set_keyboard_focus`) powodowało, że klienty
-X11/GTK/Chromium traktowały to jako zamknięcie menu: menu znikało już przy `pressed`,
-więc `released` i wybór pozycji ginęły. Dotyczyło to zarówno menu X11 (Chrome,
-Thunar, terminale), jak i `xdg_popup`.
+`xdg_popup` popups get their first configure already on commit **without a buffer**
+(with the size from `xdg_positioner`), are kept above the parent after being shown
+again and — per `xdg-shell` — **never get keyboard focus**. A click in a menu
+raises it only in `z` order; focus stays on the parent window. Giving focus
+to a popup (previously done by `set_keyboard_focus`) caused X11/GTK/Chromium clients
+to treat it as closing the menu: the menu disappeared already on `pressed`,
+so `released` and item selection were lost. This affected both X11 menus (Chrome,
+Thunar, terminals) and `xdg_popup`.
 
-## Kursor X11 („X” zamiast strzałki)
+## X11 cursor ("X" instead of an arrow)
 
-Objaw: w aplikacji X11 (np. Zed przez Xwayland) widać literę **X** zamiast
-strzałki, a w natywnych klientach Wayland kursory są poprawne.
+Symptom: in an X11 application (e.g. Zed via Xwayland) you see the letter **X**
+instead of an arrow, while in native Wayland clients cursors are correct.
 
-Przyczyna: Xwayland używa wbudowanego `X_cursor` dla okien, które nie ustawiły
-własnego kursora, gdy w systemie **nie ma motywu `default`** (a `Pagan-Cursors`
-bywa pustym opakowaniem z samym `Inherits`). Naprawa jest trójwarstwowa:
+Cause: Xwayland uses the built-in `X_cursor` for windows that have not set their
+own cursor when the system **has no `default` theme** (and `Pagan-Cursors`
+is sometimes an empty wrapper with just `Inherits`). The fix is three-layered:
 
-- `selene/src/xwm.rs` ustawia kursor okna głównego X11 na `XC_left_ptr` z fontu
-  `cursor` — okna potomne dziedziczą go, więc działa nawet bez motywu XCursor;
-- instalator tworzy `<prefix>/share/icons/default/index.theme` (`Inherits=Adwaita`),
-  o ile użytkownik/dystrybucja nie mają własnego wyboru;
-- `luna-session` wybiera pierwszy motyw z **niepustym** `cursors/` i eksportuje
-  `XCURSOR_THEME`, `XCURSOR_SIZE` i `XCURSOR_PATH` (libXcursor nie zagląda
-  domyślnie do `/usr/local/share/icons`).
+- `selene/src/xwm.rs` sets the main X11 window's cursor to `XC_left_ptr` from the
+  `cursor` font — child windows inherit it, so it works even without an XCursor theme;
+- the installer creates `<prefix>/share/icons/default/index.theme` (`Inherits=Adwaita`),
+  unless the user/distribution has their own choice;
+- `luna-session` picks the first theme with a **non-empty** `cursors/` and exports
+  `XCURSOR_THEME`, `XCURSOR_SIZE` and `XCURSOR_PATH` (libXcursor does not look in
+  `/usr/local/share/icons` by default).
 
-## Znane problemy do zbadania
+## Known issues to investigate
 
-- **Zed przez XWayland potrafi „zjeść” cały rdzeń** (97% CPU, kilka GB RAM) mimo
-  poprawnego UI. Podejrzenie: pętla `ConfigureNotify`/expose w XWM albo brak
-  `_NET_WM_SYNC_REQUEST`. Do reprodukcji na izolowanej sesji z `DISPLAY` Xwaylanda.
-- `xdg_popup.reposition` jest obsługiwany (przelicza pozycję i wysyła świeżą
-  konfigurację). `grab` jest realizowany przez zwykłe trasowanie wejścia i
-  zamykanie po kliknięciu poza menu.
-- **Bąble Chrome/Ecosia rysowane jako `wl_subsurface`** (menu rozszerzeń, menu
-  profilu): wskaźnik trafia teraz w **powierzchnię potomną** (`wl_pointer.enter`
-  z jej `wl_surface` i współrzędnymi liczonymi od jej początku), bo Chromium
-  hit-testuje je po tej powierzchni. Wcześniej `enter`/`motion` szły tylko do okna,
-  więc bąbel nie dostawał ani podświetlenia, ani kliknięć (klik zamykał menu jak
-  „poza nim”). Menu `xdg_popup` (⋮, PPM, podmenu) działały i działają.
-  Ryzyko: powierzchnie potomne innych klientów (wideo/GL) też dostają `enter` —
-  klient, który ich nie zna, ignoruje zdarzenie, ale warto to obserwować.
-- **Nowe menu pod nieruchomym kursorem** wymaga wysłania `wl_pointer.enter` bez
-  ruchu myszy. Pętla główna robi to przez `seat::refresh_pointer_focus` po każdej
-  zmianie stosu okien; bez tego przeglądarki nie podświetlały pozycji menu, dopóki
-  nie ruszyłeś myszą (a pierwszy klik bywał traktowany jak klik poza menu).
+- **Zed via XWayland can "eat" a whole core** (97% CPU, several GB of RAM) despite a
+  correct UI. Suspected: a `ConfigureNotify`/expose loop in the XWM or a missing
+  `_NET_WM_SYNC_REQUEST`. To be reproduced on an isolated session with Xwayland's `DISPLAY`.
+- `xdg_popup.reposition` is handled (recomputes the position and sends a fresh
+  configure). `grab` is implemented via regular input routing and
+  closing on a click outside the menu.
+- **Chrome/Ecosia bubbles drawn as `wl_subsurface`** (extensions menu, profile
+  menu): the pointer now lands on the **child surface** (`wl_pointer.enter`
+  with its `wl_surface` and coordinates computed from its origin), because Chromium
+  hit-tests them on that surface. Previously `enter`/`motion` went only to the window,
+  so the bubble got neither highlighting nor clicks (a click closed the menu as if
+  "outside it"). `xdg_popup` menus (⋮, RMB, submenus) worked and still work.
+  Risk: other clients' child surfaces (video/GL) also get `enter` — a
+  client that does not know them ignores the event, but it is worth watching.
+- **New menus under a stationary cursor** require sending `wl_pointer.enter` without
+  mouse movement. The main loop does this via `seat::refresh_pointer_focus` after every
+  window stack change; without it browsers did not highlight menu items until
+  you moved the mouse (and the first click was sometimes treated as a click outside the menu).

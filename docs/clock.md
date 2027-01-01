@@ -1,105 +1,114 @@
-# Luna Time — zegar, minutnik, stoper i kalendarz
+# Luna Time — clock, timer, stopwatch and calendar
 
-![Zegar — ciemny motyw](images/clock-clock.png)
+![Clock — dark theme](images/clock-clock.png)
 
-![Kalendarz z wydarzeniami i świętami](images/clock-calendar.png)
+![Calendar with events and holidays](images/clock-calendar.png)
 
-`luna-clock` (nazwa wyświetlana: **Czas**) to lekka aplikacja środowiska Luna na libLunie: cztery strony
-robocze (Zegar, Minutnik, Stoper, Kalendarz) oraz Ustawienia. Nie wymaga
-GTK, nie uruchamia usług w tle i nie wysyła żadnych danych.
+`luna-clock` (display name: **Time**) is a lightweight application of the Luna
+environment on libLuna: four working pages (Clock, Timer, Stopwatch, Calendar)
+plus Settings. It does not require GTK, does not run background services and does
+not send any data.
 
-## Co jest w środku
+## What's inside
 
-| Obszar | Możliwości |
+| Area | Capabilities |
 |---|---|
-| **Zegar** | duży zegar lokalny (12/24 h, sekundy), data, skrót strefy (`CET`, `UTC+02:00`), najbliższe wydarzenie dnia oraz **kilka zegarów światowych** z dodawaniem/usuwaniem stref IANA |
-| **Minutnik** | dowolny czas (godziny/minuty/sekundy), szybkie nastawy 1–60 min, start/pauza/reset, pasek postępu, powiadomienie i dźwięk o końcu (przełącznik „Dźwięk minutnika”, domyślnie włączony) |
-| **Stoper** | start/pauza, okrążenia z czasem łącznym i różnicą, reset; odświeżanie co 20 ms |
-| **Kalendarz** | miesiąc z kropkami wydarzeń i świąt, wybór dnia, dodawanie/edycja/usuwanie własnych wydarzeń, wydarzenia całodniowe i minutowe, import/eksport `.ics`, prywatne subskrypcje `.ics` (tylko odczyt) |
-| **Ustawienia** | automatyczny motyw o wybranych godzinach, kraj i święta, format zegara, subskrypcje kalendarza, eksport/import kalendarza, informacje o prywatności |
-| **Widget pod paskiem** | po zamknięciu aplikacji działający minutnik/stoper pokazuje się jako kompaktowa karta pod panelem; kliknięcie wraca do właściwej strony `luna-clock` |
+| **Clock** | large local clock (12/24 h, seconds), date, zone abbreviation (`CET`, `UTC+02:00`), the next event of the day and **several world clocks** with adding/removing IANA zones |
+| **Timer** | any duration (hours/minutes/seconds), quick presets 1–60 min, start/pause/reset, progress bar, notification and sound at the end (the “Timer sound” switch, on by default) |
+| **Stopwatch** | start/pause, laps with total time and difference, reset; refreshed every 20 ms |
+| **Calendar** | a month with event and holiday dots, day selection, adding/editing/deleting your own events, all-day and minute-long events, `.ics` import/export, private `.ics` subscriptions (read-only) |
+| **Settings** | automatic theme at chosen hours, country and holidays, clock format, calendar subscriptions, calendar export/import, privacy information |
+| **Widget under the panel** | when the application is closed, a running timer/stopwatch appears as a compact card under the panel; clicking returns to the right `luna-clock` page |
 
-## Interfejs
+## Interface
 
-Okno korzysta ze standardowych widgetów libLuny: `HeaderBar` z `ViewSwitcher`, `Card`, `PreferencesGroup`/`Row` (przewijane ustawienia), `Dialog` (formularz wydarzenia, wybór strefy/kraju, import `.ics`), `Toast`, `MenuButton` oraz menu „☰” z pozycjami **Ustawienia**, **Skróty klawiszowe** i **O aplikacji**. Opcje formatu daty otwierają standardowe menu rozwijane libLuny (`Menu`/popover) z zaznaczoną bieżącą wartością.
+The window uses standard libLuna widgets: `HeaderBar` with `ViewSwitcher`, `Card`,
+`PreferencesGroup`/`Row` (scrollable settings), `Dialog` (event form, zone/country
+picker, `.ics` import), `Toast`, `MenuButton` and the “☰” menu with **Settings**,
+**Keyboard shortcuts** and **About**. Date format options open libLuna's standard
+dropdown menu (`Menu`/popover) with the current value highlighted.
 
-![Otwarte menu główne](images/clock-menu.png)
+![Main menu open](images/clock-menu.png)
 
-![Menu rozwijane w ustawieniach](images/clock-settings-menu.png)
+![Dropdown menu in settings](images/clock-settings-menu.png)
 
-Skróty klawiszowe: `1`–`5` (przełączanie stron), `Tab` (następna strona), `Space` (start/pauza minutnika i stopera, `Dziś` w kalendarzu), `T` (dziś), `N` (nowe wydarzenie), strzałki `←`/`→` (poprzedni/następny miesiąc), `Ctrl+,` (ustawienia), `?` (skróty), `F1` (o aplikacji), `Ctrl+Q` (zamknięcie).
+Keyboard shortcuts: `1`–`5` (switching pages), `Tab` (next page), `Space`
+(start/pause of the timer and stopwatch, `Today` in the calendar), `T` (today),
+`N` (new event), the `←`/`→` arrows (previous/next month), `Ctrl+,` (settings),
+`?` (shortcuts), `F1` (about), `Ctrl+Q` (close).
 
-## Prywatność
+## Privacy
 
-- Wydarzenia są zapisywane **wyłącznie lokalnie** w
-  `$XDG_DATA_HOME/luna/clock/events.tsv` (domyślnie
-  `~/.local/share/luna/clock/events.tsv`), w prostym, czytelnym formacie
-  i z prawami `0600` (dostęp tylko dla właściciela).
-- Święta publiczne są **wyliczane w pamięci** z wbudowanych reguł (daty stałe,
-  Wielkanoc i święta ruchome). Aplikacja nie zna konta użytkownika i poza jawnym
-  pobraniem subskrypcji nie wykonuje żadnych zapytań sieciowych.
-- **Subskrypcje `.ics`** (Google Calendar, Outlook, iCloud, Nextcloud…) są
-  **tylko do odczytu** i nie wymagają OAuth ani logowania. Adres subskrypcji jest
-  traktowany jak sekret: leży w `subscriptions.tsv` z prawami `0600`, a w
-  interfejsie widać tylko nazwę hosta. Dozwolony jest wyłącznie HTTPS z limitem
-  rozmiaru i czasu; pobieranie odbywa się **tylko po kliknięciu odświeżania**
-  (brak odświeżania w tle). Błędy nie zawierają adresu, a lokalne wydarzenia
-  nigdy nie są nigdzie wysyłane. Pobrane wpisy mają ikonę globusa i nie można
-  ich edytować ani usuwać z poziomu subskrypcji.
-- Import `.ics` czyta wskazany plik lokalny. Eksport zapisuje
-  `calendar.ics` w katalogu danych — bez chmury i bez telemetrii.
-- Kraj jest wykrywany z locale/strefy czasowej albo wybierany ręcznie; wybór
-  również zostaje na urządzeniu.
+- Events are saved **exclusively locally** in
+  `$XDG_DATA_HOME/luna/clock/events.tsv` (by default
+  `~/.local/share/luna/clock/events.tsv`), in a simple, readable format
+  and with permissions `0600` (owner access only).
+- Public holidays are **computed in memory** from built-in rules (fixed dates,
+  Easter and movable holidays). The application does not know the user account
+  and, apart from an explicit subscription download, makes no network requests.
+- **`.ics` subscriptions** (Google Calendar, Outlook, iCloud, Nextcloud…) are
+  **read-only** and do not require OAuth or logging in. The subscription address
+  is treated like a secret: it lives in `subscriptions.tsv` with permissions
+  `0600`, and only the host name is visible in the interface. Only HTTPS is
+  allowed, with a size and time limit; downloading happens **only after clicking
+  refresh** (no background refresh). Errors do not contain the address, and local
+  events are never sent anywhere. Downloaded entries have a globe icon and cannot
+  be edited or deleted from the subscription.
+- `.ics` import reads the indicated local file. Export saves `calendar.ics` in the
+  data directory — no cloud and no telemetry.
+- The country is detected from the locale/time zone or chosen manually; the choice
+  also stays on the device.
 
-## Automatyczny motyw
+## Automatic theme
 
-W Ustawieniach włącz **Automatic theme** i ustaw godziny, np. ciemno od `19`,
-jasno od `7`. Standardowy stan systemowy (`~/.config/luna/system-dark`) zapisuje
-powłoka Luny na podstawie `clock.conf`, więc harmonogram działa także po
-zamknięciu aplikacji — wystarczy działająca sesja. Ten sam plik czytają wszystkie
-aplikacje Luny. Działa to najlepiej, gdy wygląd Luny jest ustawiony na **Auto**
-(albo aplikacja używa trybu systemowego). Harmonogram jest sprawdzany co
-sekundę; nie wymaga uprawnień roota.
+In Settings, enable **Automatic theme** and set the hours, e.g. dark from `19`,
+light from `7`. The standard system state (`~/.config/luna/system-dark`) is written
+by the Luna shell based on `clock.conf`, so the schedule works even after the
+application is closed — a running session is enough. All Luna applications read
+the same file. This works best when the Luna appearance is set to **Auto** (or
+the application uses system mode). The schedule is checked every second; it does
+not require root privileges.
 
-## Współpraca z panelem
+## Integration with the panel
 
-Panel czyta **ten sam** plik wydarzeń (bez zapisu) oraz kraj świąt z `clock.conf`
-(przy braku wyboru — wykryty z systemu):
+The panel reads the **same** events file (without writing) and the holiday country
+from `clock.conf` (when no choice is made — detected from the system):
 
-- kropki pod dniami oznaczają wydarzenia (akcent) i święta (kolor ostrzegawczy),
-- pod siatką widać plan wybranego dnia razem z nazwą święta,
-- przycisk **Open calendar** uruchamia `luna-clock --date RRRR-MM-DD`
-  z wybranym dniem.
+- dots under the days mark events (accent) and holidays (warning colour),
+- under the grid you can see the selected day's schedule together with the
+  holiday name,
+- the **Open calendar** button launches `luna-clock --date YYYY-MM-DD`
+  with the selected day.
 
-![Panel — święta w listopadzie](images/luna-popup-calendar-holidays.png)
+![Panel — holidays in November](images/luna-popup-calendar-holidays.png)
 
-Panel odświeża listę po zmianie znacznika czasu pliku, więc nowe wydarzenie
-pojawia się bez wylogowania.
+The panel refreshes the list when the file timestamp changes, so a new event
+appears without logging out.
 
-## Widget minutnika/stopera
+## Timer/stopwatch widget
 
-Gdy zamkniesz aplikację, a minutnik lub stoper dalej działają, `luna-shell`
-rysuje pod paskiem kompaktowy widget (prawy górny róg):
+When you close the application while the timer or stopwatch keeps running,
+`luna-shell` draws a compact widget under the panel (top-right corner):
 
-![Widget minutnika i stopera pod panelem](images/luna-clock-widget.png)
+![Timer and stopwatch widget under the panel](images/luna-clock-widget.png)
 
-Minutnik i stoper kontynuują odliczanie na podstawie `active.conf`; kliknięcie
-widgetu otwiera `luna-clock --tab timer` albo `--tab stopwatch` (a otwarta
-aplikacja chowa widget). Po zakończeniu odliczania widget znika, a informacja
-trafia do **centrum powiadomień** (toast pojawia się, gdy nie włączono trybu
-„nie przeszkadzać”). Stan jest lokalny i zapisany z prawami `0600`. Panel nie
-pokazuje widgetu, gdy aplikacja jest otwarta.
+The timer and stopwatch keep counting based on `active.conf`; clicking the widget
+opens `luna-clock --tab timer` or `--tab stopwatch` (and an open application hides
+the widget). When the countdown finishes, the widget disappears and the
+information goes to the **notification center** (a toast appears when “do not
+disturb” mode is not enabled). The state is local and saved with permissions
+`0600`. The panel does not show the widget while the application is open.
 
-## Pliki
+## Files
 
-| Ścieżka | Znaczenie |
+| Path | Meaning |
 |---|---|
-| `~/.config/luna/clock.conf` | preferencje (motyw automatyczny, kraj, strefy, format) |
-| `~/.local/share/luna/clock/events.tsv` | wydarzenia użytkownika |
-| `~/.local/share/luna/clock/active.conf` | stan aktywnego minutnika/stopera dla widgetu (`0600`) |
-| `~/.local/share/luna/clock/calendar.ics` | wynik eksportu `.ics` |
+| `~/.config/luna/clock.conf` | preferences (automatic theme, country, zones, format) |
+| `~/.local/share/luna/clock/events.tsv` | user events |
+| `~/.local/share/luna/clock/active.conf` | state of the active timer/stopwatch for the widget (`0600`) |
+| `~/.local/share/luna/clock/calendar.ics` | result of the `.ics` export |
 
-## Uruchamianie
+## Running
 
 ```sh
 cargo run --manifest-path apps/luna-clock/Cargo.toml
@@ -107,7 +116,7 @@ cargo run --manifest-path apps/luna-clock/Cargo.toml -- --date 2026-12-24
 cargo run --manifest-path apps/luna-clock/Cargo.toml -- --tab stopwatch
 ```
 
-Testy:
+Tests:
 
 ```sh
 cargo test --manifest-path apps/luna-clock/Cargo.toml --lib

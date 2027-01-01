@@ -1,13 +1,13 @@
-# Luna Terminal — terminal na libLunie
+# Luna Terminal — a terminal on libLuna
 
-`luna-terminal` to emulator terminala zbudowany wyłącznie na libLunie — **bez
-GTK, Qt ani VTE**. Warstwa uprzywilejowana nie istnieje: aplikacja otwiera
-pseudoterminal, uruchamia powłokę użytkownika i rysuje siatkę znaków fontem
-monospace.
+`luna-terminal` is a terminal emulator built exclusively on libLuna — **no GTK,
+Qt or VTE**. There is no privileged layer: the application opens a
+pseudoterminal, starts the user's shell and draws a character grid with a
+monospace font.
 
 ![Luna Terminal](images/luna-terminal.png)
 
-## Jak to działa
+## How it works
 
 ```
 luna-terminal ── fork/exec ──> $SHELL (PTY slave)
@@ -17,30 +17,31 @@ luna-terminal ── fork/exec ──> $SHELL (PTY slave)
       └── parser VT → siatka znaków → libluna-render → Selene
 ```
 
-| Moduł | Odpowiedzialność |
+| Module | Responsibility |
 | --- | --- |
-| `apps/luna-terminal/src/pty.rs` | `posix_openpt`/`grantpt`/`unlockpt`, `fork`, `setsid`, `TIOCSCTTY`, `execve`, wątek czytający, `TIOCSWINSZ` |
-| `apps/luna-terminal/src/term.rs` | siatka komórek, scrollback (2000 linii), parser VT100/xterm, SGR, tryb alternatywny, DSR/DA, tekst zaznaczenia |
-| `apps/luna-terminal/src/ui.rs` | pasek tytułu i zakładek, paleta ANSI, rysowanie serii tekstu, zaznaczenie, kursor, okno Ustawień |
-| `apps/luna-terminal/src/prefs.rs` | ustawienia: schemat, preset palety, kolory, stopień pisma, kształt kursora (`terminal.conf`) |
-| `apps/luna-terminal/src/app.rs` | pętla zdarzeń, zakładki, mapa klawiatury, schowek, tytuł okna, obsługa wyjścia procesu |
+| `apps/luna-terminal/src/pty.rs` | `posix_openpt`/`grantpt`/`unlockpt`, `fork`, `setsid`, `TIOCSCTTY`, `execve`, reader thread, `TIOCSWINSZ` |
+| `apps/luna-terminal/src/term.rs` | cell grid, scrollback (2000 lines), VT100/xterm parser, SGR, alternate mode, DSR/DA, selection text |
+| `apps/luna-terminal/src/ui.rs` | title bar and tabs, ANSI palette, text run rendering, selection, cursor, Settings window |
+| `apps/luna-terminal/src/prefs.rs` | settings: scheme, palette preset, colours, font size, cursor shape (`terminal.conf`) |
+| `apps/luna-terminal/src/app.rs` | event loop, tabs, keyboard map, clipboard, window title, handling process exit |
 
 Font: `TextEngine::mono()` (`libluna-render`) — Adwaita Mono → DejaVu Sans Mono →
-Noto Sans Mono. Platforma tworzy renderer z tym silnikiem po
+Noto Sans Mono. The platform creates the renderer with this engine after
 `AppConfig::monospace(true)`.
 
-## Zaznaczanie i schowek
+## Selection and clipboard
 
-- **Przeciąganie** lewym przyciskiem zaznacza tekst; zaznaczenie rysuje się pod
-  tekstem półprzezroczystym tłem akcentu.
-- **Podwójny klik** zaznacza słowo (ciąg znaków bez spacji — wygodne dla ścieżek
-  i adresów URL), **potrójny** — cały wiersz, `Shift+klik` rozszerza zaznaczenie.
-- **`Ctrl+Shift+C`** kopiuje zaznaczenie do systemowego schowka
-  (`wl_data_device`), **`Ctrl+Shift+V`** wkleja. Wklejanie respektuje
-  `bracketed paste` (`?2004`), więc powłoka i edytory nie wykonują wklejonego
-  tekstu od razu.
-- **Środkowy przycisk myszy** wkleja schowek (jak w terminalach X11).
-- Wiersze są łączone znakiem `\n`, a końcowe spacje obcinane.
+- **Dragging** with the left button selects text; the selection is drawn under
+  the text with a semi-transparent accent background.
+- **Double click** selects a word (a string without spaces — handy for paths and
+  URLs), **triple click** — the whole line, `Shift+click` extends the
+  selection.
+- **`Ctrl+Shift+C`** copies the selection to the system clipboard
+  (`wl_data_device`), **`Ctrl+Shift+V`** pastes. Pasting respects
+  `bracketed paste` (`?2004`), so the shell and editors do not execute the pasted
+  text immediately.
+- **Middle mouse button** pastes the clipboard (like in X11 terminals).
+- Lines are joined with `\n` and trailing spaces are trimmed.
 
 ```mermaid
 flowchart LR
@@ -52,37 +53,37 @@ flowchart LR
     G --> H[zapis do PTY]
 ```
 
-Odczyt schowka idzie w tle — klatka się nie blokuje, a tekst wraca jako
-`Event::Paste` w jednej z kolejnych klatek.
+Reading the clipboard happens in the background — the frame is not blocked, and
+the text comes back as `Event::Paste` in one of the following frames.
 
-## Zakładki
+## Tabs
 
-- **`Ctrl+Shift+T`** — nowa zakładka (nowy PTY, ten sam rozmiar siatki),
-  **`Ctrl+Shift+W`** — zamknięcie aktywnej; ostatnia zakładka zamyka okno.
-- **`Ctrl+Tab` / `Ctrl+Shift+Tab`**, **`Ctrl+PageUp` / `Ctrl+PageDown`** oraz
-  **`Alt+1…9`** przełączają zakładki.
-- **`Ctrl+Shift+N`** otwiera nowe okno terminala.
-- Pasek zakładek pojawia się przy więcej niż jednej zakładce; kliknięcie wybiera
-  zakładkę, `×` ją zamyka, kółko myszy przewija przepełniony pasek. Przycisk `+`
-  obok paska tworzy nową zakładkę.
-- Tytuł okna i etykieta zakładki pochodzą z OSC 0/2 aktywnego programu.
+- **`Ctrl+Shift+T`** — new tab (new PTY, same grid size), **`Ctrl+Shift+W`** —
+  close the active one; the last tab closes the window.
+- **`Ctrl+Tab` / `Ctrl+Shift+Tab`**, **`Ctrl+PageUp` / `Ctrl+PageDown`** and
+  **`Alt+1…9`** switch tabs.
+- **`Ctrl+Shift+N`** opens a new terminal window.
+- The tab bar appears when there is more than one tab; clicking selects a tab,
+  `×` closes it, the mouse wheel scrolls an overflowing bar. The `+` button
+  next to the bar creates a new tab.
+- The window title and tab label come from OSC 0/2 of the active program.
 
-## Ustawienia i kolorystyka
+## Settings and colour scheme
 
-**`Ctrl+,`** albo ikona koła zębatego na pasku tytułu otwiera okno Ustawień:
+**`Ctrl+,`** or the gear icon on the title bar opens the Settings window:
 
-| Ustawienie | Wartości |
+| Setting | Values |
 | --- | --- |
-| Motyw kolorów | `System`, `Light`, `Dark` — niezależnie od motywu środowiska |
-| Paleta | `Luna`, `Solarized`, `Tango` (16 kolorów ANSI + tło/tekst/kursor) |
-| Rozmiar pisma | 8–32 (przyciski `−`/`+`, też `Ctrl++`, `Ctrl+-`, `Ctrl+0`) |
-| Kształt kursora | `Block`, `Underline`, `Bar` |
-| Tło / kolor tekstu / kursor | cykliczny wybór gotowych kolorów („Default” = z palety) |
+| Colour theme | `System`, `Light`, `Dark` — independent of the environment theme |
+| Palette | `Luna`, `Solarized`, `Tango` (16 ANSI colours + background/text/cursor) |
+| Font size | 8–32 (`−`/`+` buttons, also `Ctrl++`, `Ctrl+-`, `Ctrl+0`) |
+| Cursor shape | `Block`, `Underline`, `Bar` |
+| Background / text colour / cursor | cyclic choice of preset colours (“Default” = from the palette) |
 
-Ustawienia są zapisywane od razu w `$XDG_CONFIG_HOME/luna/terminal.conf`
-(albo `~/.config/luna/terminal.conf`). Plik można edytować ręcznie:
+Settings are saved immediately to `$XDG_CONFIG_HOME/luna/terminal.conf` (or
+`~/.config/luna/terminal.conf`). The file can be edited by hand:
 
-![Ustawienia terminala](images/luna-terminal-settings.png)
+![Terminal settings](images/luna-terminal-settings.png)
 
 ```ini
 # luna-terminal
@@ -95,45 +96,46 @@ cursor=0
 cursor_shape=block   # block | underline | bar
 ```
 
-## Obsługiwane sekwencje
+## Supported sequences
 
-- **Kursor:** CUP/HVP, CUU/CUD/CUF/CUB, CNL/CPL, CHA, VPA, zapis/odtworzenie (`ESC 7/8`, CSI `s/u`).
-- **Kasowanie:** ED (`J` 0/1/2/3), EL (`K` 0/1/2), ECH (`X`).
-- **Edycja:** ICH (`@`), DCH (`P`), IL (`L`), DL (`M`), SU/SD (`S`/`T`).
+- **Cursor:** CUP/HVP, CUU/CUD/CUF/CUB, CNL/CPL, CHA, VPA, save/restore (`ESC 7/8`, CSI `s/u`).
+- **Erasing:** ED (`J` 0/1/2/3), EL (`K` 0/1/2), ECH (`X`).
+- **Editing:** ICH (`@`), DCH (`P`), IL (`L`), DL (`M`), SU/SD (`S`/`T`).
 - **SGR:** 0, 1, 2, 3, 4, 7, 8, 22–24, 27, 28, 30–37, 39, 40–47, 49, 90–97, 100–107,
   `38;5;n`, `48;5;n`, `38;2;r;g;b`, `48;2;r;g;b`.
-- **Tryby prywatne:** `?1` (kursory aplikacji), `?7` (autowrap), `?25` (kursor),
-  `?47`/`?1047`/`?1049` (ekran alternatywny), `?2004` (bracketed paste).
-- **OSC:** 0/2 — tytuł okna (BEL albo `ESC \`).
-- **Odpowiedzi:** DSR `CSI 5n`/`6n`, DA `CSI c`.
-- **Obszar przewijania:** DECSTBM (`CSI r`), indeks/reverse index (`ESC D`/`ESC M`).
-- **UTF-8:** dekodowanie przyrostowe; szerokie znaki (CJK/emoji) zajmują 2 kolumny,
-  znaki łączące są doklejane do poprzedniej komórki.
+- **Private modes:** `?1` (application cursor keys), `?7` (autowrap), `?25` (cursor),
+  `?47`/`?1047`/`?1049` (alternate screen), `?2004` (bracketed paste).
+- **OSC:** 0/2 — window title (BEL or `ESC \`).
+- **Responses:** DSR `CSI 5n`/`6n`, DA `CSI c`.
+- **Scroll region:** DECSTBM (`CSI r`), index/reverse index (`ESC D`/`ESC M`).
+- **UTF-8:** incremental decoding; wide characters (CJK/emoji) occupy 2 columns,
+  combining characters are appended to the previous cell.
 
-## Klawiatura
+## Keyboard
 
-| Klawisz | Działanie |
+| Key | Action |
 | --- | --- |
-| litery/cyfry/znaki | wysyłane jako UTF-8 (`KeyEvent.text`) |
-| `Ctrl+A`…`Ctrl+Z`, `Ctrl+[ \ ] ^ _`, `Ctrl+Space` | kody sterujące 0x01–0x1f |
-| `Alt+klawisz` | `ESC` + znak |
-| strzałki, Home/End, Insert/Delete, PageUp/PageDown, F1–F12 | sekwencje xterm (SS3 w trybie aplikacji) |
-| `Ctrl+Shift+C` / `Ctrl+Shift+V` | kopiuj / wklej |
-| `Ctrl+Shift+T` / `Ctrl+Shift+W` / `Ctrl+Shift+N` | nowa zakładka / zamknij zakładkę / nowe okno |
-| `Ctrl+Tab`, `Ctrl+Shift+Tab`, `Ctrl+PageUp/Down`, `Alt+1…9` | przełączanie zakładek |
-| `Ctrl+,` | Ustawienia |
-| `Ctrl++` / `Ctrl+-` / `Ctrl+0` | stopień pisma |
-| `Shift+PageUp` / `Shift+PageDown` | historia (3/4 ekranu) |
-| `Shift+Home` / `Shift+End` | początek / koniec historii |
-| kółko myszy | historia (3 linie na „ząbek”); nad paskiem zakładek przewija pasek |
-| dowolny klawisz podczas przeglądania historii | powrót na dół |
+| letters/digits/characters | sent as UTF-8 (`KeyEvent.text`) |
+| `Ctrl+A`…`Ctrl+Z`, `Ctrl+[ \ ] ^ _`, `Ctrl+Space` | control codes 0x01–0x1f |
+| `Alt+key` | `ESC` + character |
+| arrows, Home/End, Insert/Delete, PageUp/PageDown, F1–F12 | xterm sequences (SS3 in application mode) |
+| `Ctrl+Shift+C` / `Ctrl+Shift+V` | copy / paste |
+| `Ctrl+Shift+T` / `Ctrl+Shift+W` / `Ctrl+Shift+N` | new tab / close tab / new window |
+| `Ctrl+Tab`, `Ctrl+Shift+Tab`, `Ctrl+PageUp/Down`, `Alt+1…9` | switching tabs |
+| `Ctrl+,` | Settings |
+| `Ctrl++` / `Ctrl+-` / `Ctrl+0` | font size |
+| `Shift+PageUp` / `Shift+PageDown` | history (3/4 screen) |
+| `Shift+Home` / `Shift+End` | start / end of history |
+| mouse wheel | history (3 lines per “notch”); over the tab bar it scrolls the bar |
+| any key while browsing history | return to the bottom |
 
-`Escape` **nie zamyka okna** (`escape_to_exit(false)`) — trafia do programu
-(np. wyjście z trybu wstawiania w `vim`). Okno zamyka się kontrolką `✕` na pasku
-tytułu albo po zakończeniu procesu (domyślnie po 450 ms). Zakładki z zakończonym
-procesem zamykają się same, chyba że ustawiono `LUNA_TERMINAL_HOLD=1`.
+`Escape` **does not close the window** (`escape_to_exit(false)`) — it goes to the
+program (e.g. leaving insert mode in `vim`). The window closes with the `✕`
+control on the title bar or when the process exits (450 ms by default). Tabs
+whose process has exited close by themselves, unless `LUNA_TERMINAL_HOLD=1` is
+set.
 
-## Uruchamianie
+## Running
 
 ```bash
 luna-terminal                 # $SHELL (domyślnie /bin/sh)
@@ -142,40 +144,40 @@ luna-terminal --              # to samo co -e
 luna-terminal --prefill /ścieżka/plik.txt   # wpisuje tekst w prompt po starcie
 ```
 
-| Zmienna | Znaczenie |
+| Variable | Meaning |
 | --- | --- |
-| `LUNA_TERMINAL_FONT_SIZE` | stopień pisma 8–32 (domyślnie 14, nadpisuje zapisane ustawienie) |
-| `LUNA_TERMINAL_CMD` | polecenie zamiast powłoki, uruchamiane przez `sh -c` |
-| `LUNA_TERMINAL_HOLD=1` | nie zamykaj okna po zakończeniu procesu |
-| `LUNA_FONT_MONO`, `LUNA_FONT_MONO_BOLD` | własne pliki fontu monospace |
+| `LUNA_TERMINAL_FONT_SIZE` | font size 8–32 (default 14, overrides the saved setting) |
+| `LUNA_TERMINAL_CMD` | command instead of the shell, run through `sh -c` |
+| `LUNA_TERMINAL_HOLD=1` | do not close the window when the process exits |
+| `LUNA_FONT_MONO`, `LUNA_FONT_MONO_BOLD` | custom monospace font files |
 
-Dziecko dostaje `TERM=xterm-256color`, `COLORTERM=truecolor`, `LUNA_TERMINAL=1`
-oraz dziedziczone środowisko; katalog roboczy to `$HOME`.
+The child gets `TERM=xterm-256color`, `COLORTERM=truecolor`, `LUNA_TERMINAL=1`
+and the inherited environment; the working directory is `$HOME`.
 
-## Instalacja
+## Installation
 
 ```bash
 sudo ./scripts/install.sh --prefix /usr
 ```
 
-Instalator kładzie `luna-terminal` i wpis `eu.luna.Terminal.desktop`
-(kategoria `System;TerminalEmulator;`, ikona `utilities-terminal`).
+The installer places `luna-terminal` and the `eu.luna.Terminal.desktop` entry
+(category `System;TerminalEmulator;`, icon `utilities-terminal`).
 
-Podgląd bez kompozytora i bez PTY:
+Preview without a compositor and without a PTY:
 
 ```bash
 cargo run --manifest-path apps/luna-terminal/Cargo.toml --bin preview   # → docs/images/luna-terminal.png
 ```
 
-## Ograniczenia
+## Limitations
 
-- Brak reflow przy zmianie rozmiaru — zawinięte linie nie są przeliczane (jak w
-  wielu klasycznych terminalach); zawartość jest przycinana/dopisywana.
-- Brak raportowania myszy (`?1000`/`?1006`) i drag & drop — zaznaczanie i schowek
-  działają, ale aplikacje pełnoekranowe nie dostają zdarzeń myszy.
-- Brak hiperłączy OSC 8 i obrazów kitty/sixel.
-- Kursywa jest parsowana (SGR 3), ale silnik tekstu ma tylko wariant regular/bold.
-- Scrollback: 2000 linii; komórka trzyma `String`, więc pamięć jest większa niż
-  w terminalach z komórkami 64-bitowymi.
-- Kolor tła/tekstu/kursora wybiera się z gotowych zestawów (bez dowolnego
-  próbnika kolorów); własne wartości wymagałyby rozszerzenia formatu konfiguracji.
+- No reflow on resize — wrapped lines are not recalculated (like in many classic
+  terminals); content is truncated/extended.
+- No mouse reporting (`?1000`/`?1006`) and no drag & drop — selection and
+  clipboard work, but fullscreen applications do not receive mouse events.
+- No OSC 8 hyperlinks and no kitty/sixel images.
+- Italic is parsed (SGR 3), but the text engine only has a regular/bold variant.
+- Scrollback: 2000 lines; a cell holds a `String`, so memory usage is higher than
+  in terminals with 64-bit cells.
+- Background/text/cursor colour is chosen from preset sets (no arbitrary colour
+  picker); custom values would require extending the configuration format.

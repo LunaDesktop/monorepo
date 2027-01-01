@@ -1,151 +1,152 @@
 # Luna Editor
 
-Lekki edytor tekstu i kodu środowiska Luna — bez GTK, bez Electrona. Rysuje
-własnym rendererem libLuny i korzysta z nowego widgetu **`CodeView`**, dodanego
-do `libluna-widgets` razem z tą aplikacją.
+The Luna environment's lightweight text and code editor — no GTK, no Electron. It draws
+with libLuna's own renderer and uses the new **`CodeView`** widget, added
+to `libluna-widgets` together with this application.
 
 ![Luna Editor](images/luna-editor.png)
 
-![Luna Editor — motyw ciemny](images/luna-editor-dark.png)
+![Luna Editor — dark theme](images/luna-editor-dark.png)
 
-![Luna Editor — panel projektu z podglądem](images/luna-editor-workspace.png)
+![Luna Editor — project panel with preview](images/luna-editor-workspace.png)
 
-![Luna Editor — menu kontekstowe pliku](images/luna-editor-tree-menu.png)
+![Luna Editor — file context menu](images/luna-editor-tree-menu.png)
 
-![Luna Editor — tworzenie pliku w panelu projektu](images/luna-editor-prompt.png)
+![Luna Editor — creating a file in the project panel](images/luna-editor-prompt.png)
 
-![Luna Editor — wbudowany manager plików](images/luna-editor-browser.png)
+![Luna Editor — built-in file manager](images/luna-editor-browser.png)
 
-![Luna Editor — O aplikacji z zawijaniem tekstu](images/luna-editor-about.png)
+![Luna Editor — About dialog with text wrapping](images/luna-editor-about.png)
 
-![Luna Editor — ustawienia programu](images/luna-editor-settings.png)
+![Luna Editor — application settings](images/luna-editor-settings.png)
 
-![Luna Editor — menedżer wtyczek](images/luna-editor-plugins.png)
+![Luna Editor — plugin manager](images/luna-editor-plugins.png)
 
-## Funkcje
+## Features
 
-- **Podświetlanie składni**: Rust, TOML, JSON, Markdown, Shell, C, C++, Python,
-  HTML/XML, CSS, JavaScript/TypeScript, PHP i YAML (język wybierany po rozszerzeniu
-  pliku). Kolory pochodzą z motywu (`Theme::syntax`) i można je nadpisać w plikach
-  `.theme` kluczami `syntax.*`.
-- **Numery linii**, podświetlenie bieżącej linii i **przewijanie w obu osiach**
-  (kciuki pasków można przeciągać; rolka przewija pion, `dx` w poziomie).
-- **Edycja**: wstawianie/usuwanie, zaznaczanie myszą i klawiaturą, schowek,
-  `Tab`/`Shift+Tab` (miękkie tabulatory 2/4/8 kolumn), auto-wcięcie po `{`, `(`,
-  `[` i `:` (oba zachowania konfigurowane w Ustawieniach).
-- **Undo/redo** (`Ctrl+Z`, `Ctrl+Shift+Z`/`Ctrl+Y`) z limitem 500 kroków.
-- **Wyszukiwanie** (`Ctrl+F`): podświetla pierwsze trafienie, `Enter`/`Shift+Enter`
-  przechodzi dalej/wstecz, `Esc` zamyka pasek.
-- **Idź do linii** (`Ctrl+G`) i pasek statusu: język, `Ln`/`Col`, LF/CRLF, UTF-8,
-  znacznik niezapisanych zmian.
-- **Zakładki**: wiele otwartych plików, etykiety w headerbarze, `●` przy
-  niezapisanych zmianach, `✕` zamyka kartę (z potwierdzeniem zapisu),
-  `Ctrl+Tab`/`Ctrl+Shift+Tab` przełącza, `Ctrl+W` zamyka.
-- **Wbudowany manager plików** dla „Otwórz”, „Zapisz jako…” i „Otwórz folder”:
-  lista katalogów (katalogi pierwsze), miejsca XDG (Domowy, Pobrane, Obrazy,
-  Pulpit, `/`) i pole nazwy pliku — bez przepisywania ścieżki z pamięci.
-- **Panel projektu (workspace)**: drzewo katalogów z rozwijaniem, karta
-  podglądu pliku (wykrywanie plików binarnych), dwuklik otwiera plik w zakładce,
-  przycisk „Otwórz” w karcie podglądu. Prawy przycisk myszy otwiera menu
-  kontekstowe (otwórz, nowy plik/folder, zmień nazwę, usuń, odśwież),
-  a klawiatura obsługuje strzałki, `Enter`, `F2` i `Delete`.
-  Nowe pliki powstają w zaznaczonym katalogu (albo obok zaznaczonego pliku);
-  zmiana nazwy i usuwanie działają też dla otwartych kart.
-- **Pliki**: otwieranie (`Ctrl+O`), zapis (`Ctrl+S`), „Zapisz jako…”
-  (`Ctrl+Shift+S`), nowy plik (`Ctrl+N`), potwierdzenie zapisu przy zamykaniu
-  karty i okna. Zapis jest **atomowy** (plik tymczasowy + `rename`),
-  zachowuje uprawnienia i końce linii (LF/CRLF) oraz BOM.
-- **Ustawienia programu** (`Ctrl+,` lub menu): szerokość tabulatora (2/4/8),
-  automatyczne wcięcie, pokazywanie plików ukrytych, pomijanie `target`
-  i `node_modules`, panel projektu przy starcie oraz **autozapis** plików
-  z ścieżką po chwili bez edycji. Preferencje zapisują się
-  w `~/.config/luna/editor.conf`.
-- **Menu kontekstowe (PPM)**: w obszarze tekstu — wytnij, kopiuj, wklej,
-  zaznacz wszystko, cofnij, ponów i idź do linii; na zakładce (nazwie pliku) —
-  zamknij kartę, kopiuj ścieżkę i kopiuj nazwę pliku. Pasek zakładek jest
-  płaski, a aktywna karta ma akcentowe podkreślenie.
-- **Bezpieczeństwo**: pliki binarne, niepoprawne UTF-8 i pliki większe niż
-  32 MiB są odrzucane z czytelnym komunikatem.
-- **Wtyczki**: instalowane z GitHuba (albo z archiwum `.tar.gz`), uruchamiane
-  jako osobne procesy — bez wbudowywania ich w Edytor. Pierwsza oficjalna
-  wtyczka to **AI Writer** (Gemini, OpenAI, Claude, DeepSeek, OpenRouter,
+- **Syntax highlighting**: Rust, TOML, JSON, Markdown, Shell, C, C++, Python,
+  HTML/XML, CSS, JavaScript/TypeScript, PHP and YAML (the language is chosen by the file
+  extension). Colors come from the theme (`Theme::syntax`) and can be overridden in
+  `.theme` files with `syntax.*` keys.
+- **Line numbers**, current line highlighting and **scrolling on both axes**
+  (scrollbar thumbs can be dragged; the wheel scrolls vertically, `dx` horizontally).
+- **Editing**: insert/delete, mouse and keyboard selection, clipboard,
+  `Tab`/`Shift+Tab` (soft tabs of 2/4/8 columns), auto-indent after `{`, `(`,
+  `[` and `:` (both behaviors are configurable in Settings).
+- **Undo/redo** (`Ctrl+Z`, `Ctrl+Shift+Z`/`Ctrl+Y`) with a 500-step limit.
+- **Search** (`Ctrl+F`): highlights the first match, `Enter`/`Shift+Enter`
+  moves forward/backward, `Esc` closes the bar.
+- **Go to line** (`Ctrl+G`) and a status bar: language, `Ln`/`Col`, LF/CRLF, UTF-8,
+  unsaved changes marker.
+- **Tabs**: multiple open files, labels in the header bar, `●` next to
+  unsaved changes, `✕` closes a tab (with a save prompt),
+  `Ctrl+Tab`/`Ctrl+Shift+Tab` switches, `Ctrl+W` closes.
+- **Built-in file manager** for "Open", "Save As…" and "Open folder":
+  a directory listing (directories first), XDG places (Home, Downloads, Pictures,
+  Desktop, `/`) and a file name field — no retyping paths from memory.
+- **Project panel (workspace)**: an expandable directory tree, a file preview
+  card (binary file detection), double-click opens a file in a tab,
+  and an "Open" button in the preview card. Right-click opens a context menu
+  (open, new file/folder, rename, delete, refresh),
+  and the keyboard supports arrows, `Enter`, `F2` and `Delete`.
+  New files are created in the selected directory (or next to the selected file);
+  rename and delete also work for open tabs.
+- **Files**: open (`Ctrl+O`), save (`Ctrl+S`), "Save As…"
+  (`Ctrl+Shift+S`), new file (`Ctrl+N`), save prompts when closing a
+  tab or the window. Saving is **atomic** (temporary file + `rename`),
+  preserves permissions, line endings (LF/CRLF) and the BOM.
+- **Application settings** (`Ctrl+,` or the menu): tab width (2/4/8),
+  automatic indentation, showing hidden files, skipping `target`
+  and `node_modules`, opening the project panel at startup and **autosave** of files
+  after a moment without edits. Preferences are saved to
+  `~/.config/luna/editor.conf`.
+- **Context menu (RMB)**: in the text area — cut, copy, paste,
+  select all, undo, redo and go to line; on a tab (file name) —
+  close tab, copy path and copy file name. The tab bar is
+  flat, and the active tab has an accent underline.
+- **Safety**: binary files, invalid UTF-8 and files larger than
+  32 MiB are rejected with a readable message.
+- **Plugins**: installed from GitHub (or from a `.tar.gz` archive), run
+  as separate processes — not embedded in the Editor. The first official
+  plugin is **AI Writer** (Gemini, OpenAI, Claude, DeepSeek, OpenRouter,
   Mistral, Groq, Ollama).
-- **Panel czatu z asystentem AI** (`Ctrl+Shift+A`): pojawia się tylko wtedy, gdy
-  zainstalowana jest wtyczka deklarująca `chat = true`. Asystent widzi strukturę
-  projektu, treść małych plików i aktywny dokument, a w trakcie rozmowy może
-  czytać i zapisywać pliki (`read_file`, `list_dir`, `search`, `write_file`,
-  `create_file`, `delete_file`). Zmiany lądują na dysku, a czyste bufory
-  odświeżają się od razu; pliki z niezapisanymi zmianami są chronione.
+- **Chat panel with an AI assistant** (`Ctrl+Shift+A`): appears only when a
+  plugin declaring `chat = true` is installed. The assistant sees the project
+  structure, the contents of small files and the active document, and during the
+  conversation it can read and write files (`read_file`, `list_dir`, `search`, `write_file`,
+  `create_file`, `delete_file`). Changes land on disk, and clean buffers
+  refresh immediately; files with unsaved changes are protected.
 
-## Wtyczki
+## Plugins
 
-Menu **☰ → Plugins…** (`Ctrl+Shift+P`) otwiera menedżer: instalacja z URL
-GitHuba, usuwanie, ustawienia i uruchamianie poleceń. Po instalacji polecenia
-wtyczki pojawiają się też bezpośrednio w menu głównym (sekcja z nazwą wtyczki),
-więc nie trzeba za każdym razem otwierać menedżera. Wtyczka to katalog
-z manifestem `plugin.conf` i dowolnym programem (Python, shell, Rust…),
-komunikującym się z Edytorem przez zmienne środowiskowe i standardowe
-wejście/wyjście. Pełny opis manifestu i protokołu:
+The **☰ → Plugins…** menu (`Ctrl+Shift+P`) opens the manager: installing from a GitHub
+URL, removal, settings and running commands. After installation, the plugin's commands
+also appear directly in the main menu (a section named after the plugin),
+so there is no need to open the manager every time. A plugin is a directory
+with a `plugin.conf` manifest and any program (Python, shell, Rust…)
+communicating with the Editor through environment variables and standard
+input/output. Full manifest and protocol description:
 [`docs/plugins.md`](plugins.md).
 
-Instalacja AI Writera:
+Installing AI Writer:
 
 ```
 https://github.com/LunaDesktop/luna-editor-ai-writer
 ```
 
-## Czat z asystentem (agent)
+## Assistant chat (agent)
 
-Gdy wtyczka AI jest zainstalowana, w nagłówku pojawia się ikona czatu
-(`Ctrl+Shift+A`). Panel pokazuje historię rozmowy, pole pytania i przycisk
-**Wyślij**. Pod nagłówkiem jest **selektor modelu** (lista pobierana z API
-dostawcy, z wyszukiwaniem), a zębatka obok nazwy wtyczki otwiera jej
-ustawienia bez wychodzenia z czatu — nie trzeba szukać ich w menu głównym.
-Kursor w polu pytania miga (jak w edytorze), żeby było widać, że można pisać. Rozmowa jest wielokrokowa: model może poprosić o przeczytanie pliku,
-przeszukanie projektu albo zapisanie zmian, a Edytor wykonuje te narzędzia
-i wraca do modelu z wynikiem (maksymalnie 6 kroków na turę).
+When an AI plugin is installed, a chat icon appears in the header
+(`Ctrl+Shift+A`). The panel shows the conversation history, a question field and a
+**Send** button. Below the header is a **model selector** (a list fetched from the provider's
+API, with search), and the gear next to the plugin name opens its
+settings without leaving the chat — no need to look for them in the main menu.
+The cursor in the question field blinks (as in the editor) so it is clear you can type.
+The conversation is multi-step: the model can ask to read a file,
+search the project or save changes, and the Editor runs those tools
+and returns the result to the model (at most 6 steps per turn).
 
-Co Edytor przekazuje wtyczce:
+What the Editor passes to the plugin:
 
-- listę do 400 plików projektu (bez `target`, `node_modules` i katalogów ukrytych),
-- treść małych plików (do 24 kB każdy, łącznie 48 kB), by model nie musiał
-  dopytywać o wszystko,
-- aktywny dokument razem z zaznaczeniem,
-- całą historię rozmowy.
+- a list of up to 400 project files (excluding `target`, `node_modules` and hidden directories),
+- the contents of small files (up to 24 kB each, 48 kB total), so the model does not have to
+  ask about everything,
+- the active document together with the selection,
+- the entire conversation history.
 
-Bezpieczeństwo: narzędzia widzą wyłącznie pliki **wewnątrz katalogu projektu**
-(ścieżki absolutne i `..` są odrzucane), a zapis do pliku otwartego
-i niezapisanego kończy się błędem narzędzia — nic nie ginie bez zapisu.
-Klucze API i ustawienia wtyczki są w
-`~/.config/luna/editor/plugins/<id>.conf` z prawami `0600`; rozmowa nie jest
-nigdzie wysyłana poza API wybranego dostawcy.
+Safety: the tools only see files **inside the project directory**
+(absolute paths and `..` are rejected), and writing to an open
+file with unsaved changes ends with a tool error — nothing is lost without saving.
+API keys and plugin settings live in
+`~/.config/luna/editor/plugins/<id>.conf` with `0600` permissions; the conversation is
+not sent anywhere except to the chosen provider's API.
 
-Protokół (akcja `__chat__`, format JSON, lista narzędzi) jest opisany
-w [`docs/plugins.md`](plugins.md) — na tej podstawie można napisać własnego
-asystenta w dowolnym języku.
+The protocol (the `__chat__` action, JSON format, tool list) is described
+in [`docs/plugins.md`](plugins.md) — using it you can write your own
+assistant in any language.
 
-## Skróty
+## Shortcuts
 
-| Skrót | Działanie |
+| Shortcut | Action |
 |---|---|
-| `Ctrl+N` / `Ctrl+O` / `Ctrl+S` | nowy plik / otwórz / zapisz |
-| `Ctrl+Shift+S` | zapisz jako |
-| `Ctrl+W` / `Ctrl+Tab` / `Ctrl+Shift+Tab` | zamknij kartę / następna / poprzednia |
-| `Ctrl+B` | pokaż/ukryj panel projektu |
-| `Ctrl+Shift+P` | menedżer wtyczek |
-| `Ctrl+Shift+A` | pokaż/ukryj panel czatu AI |
-| `Ctrl+,` | ustawienia programu |
-| `F2` / `Delete` | zmień nazwę / usuń zaznaczony element panelu projektu |
-| strzałki, `Home`/`End`, `Enter`, `Esc` | nawigacja po drzewie projektu (gdy ma fokus) |
+| `Ctrl+N` / `Ctrl+O` / `Ctrl+S` | new file / open / save |
+| `Ctrl+Shift+S` | save as |
+| `Ctrl+W` / `Ctrl+Tab` / `Ctrl+Shift+Tab` | close tab / next / previous |
+| `Ctrl+B` | show/hide the project panel |
+| `Ctrl+Shift+P` | plugin manager |
+| `Ctrl+Shift+A` | show/hide the AI chat panel |
+| `Ctrl+,` | application settings |
+| `F2` / `Delete` | rename / delete the selected project panel item |
+| arrows, `Home`/`End`, `Enter`, `Esc` | navigating the project tree (when focused) |
 | `Ctrl+Z` / `Ctrl+Shift+Z` / `Ctrl+Y` | undo / redo |
-| `Ctrl+F` / `Ctrl+G` | znajdź / idź do linii |
-| `Ctrl+A` / `Ctrl+C` / `Ctrl+X` / `Ctrl+V` | zaznacz wszystko / schowek |
-| `Tab` / `Shift+Tab` | wcięcie / cofnięcie wcięcia |
-| `Enter` | nowa linia z zachowaniem wcięcia |
-| `Home`/`End`, `Ctrl+Home`/`Ctrl+End` | początek/koniec linii lub pliku |
-| `PageUp`/`PageDown`, strzałki + `Shift` | przewijanie i zaznaczanie |
+| `Ctrl+F` / `Ctrl+G` | find / go to line |
+| `Ctrl+A` / `Ctrl+C` / `Ctrl+X` / `Ctrl+V` | select all / clipboard |
+| `Tab` / `Shift+Tab` | indent / unindent |
+| `Enter` | new line keeping the indentation |
+| `Home`/`End`, `Ctrl+Home`/`Ctrl+End` | start/end of line or file |
+| `PageUp`/`PageDown`, arrows + `Shift` | scrolling and selection |
 
-## Architektura
+## Architecture
 
 ```
 apps/luna-editor/
@@ -167,19 +168,19 @@ libluna/
   crates/libluna-core/src/style.rs         # Theme::syntax
 ```
 
-`CodeView` jest widgetem wielokrotnego użytku (logi, diffy, podgląd konfiguracji),
-a nie prywatnym widokiem edytora. Aplikacja dostarcza tylko spany z lekserów,
-resztę — kursor, zaznaczenie, gutter, przewijanie i trafianie myszą — robi libLuna.
+`CodeView` is a reusable widget (logs, diffs, config preview),
+not a private editor view. The application only supplies spans from lexers;
+libLuna does the rest — the cursor, selection, gutter, scrolling and mouse hit-testing.
 
-### Ograniczenia
+### Limitations
 
-- Brak podziału widoku i przeciągania zakładek.
-- Brak LSP i autouzupełniania; leksery są celowo płaskie (bez gramatyki).
-- Brak drag & drop (platforma nie przekazuje jeszcze zdarzeń DnD) — pliki
-  otwieramy przez `Ctrl+O`, „Otwórz za pomocą” albo argument wiersza poleceń.
-- Wyszukiwanie jest tekstowe (bez wyrażeń regularnych i zamiany).
+- No view splitting or tab dragging.
+- No LSP and no autocompletion; the lexers are deliberately flat (no grammar).
+- No drag & drop (the platform does not forward DnD events yet) — files are
+  opened via `Ctrl+O`, "Open with" or a command-line argument.
+- Search is text-based (no regular expressions and no replace).
 
-## Budowanie i instalacja
+## Building and installing
 
 ```sh
 cd apps/luna-editor
@@ -189,7 +190,7 @@ cargo build --release
 ./scripts/install.sh --user --only editor --no-build
 ```
 
-Zrzuty do dokumentacji generuje `editor-render`:
+Documentation screenshots are generated by `editor-render`:
 
 ```sh
 cargo run --bin editor-render -- --no-workspace ../../docs/images/luna-editor.png
@@ -203,8 +204,8 @@ cargo run --bin editor-render -- --no-workspace --settings ../../docs/images/lun
 cargo run --bin editor-render -- --plugins ../../docs/images/luna-editor-plugins.png
 ```
 
-## Licencja
+## License
 
-GNU GPL v3.0 lub nowsza (`GPL-3.0-or-later`) — pełny tekst w [`LICENSE`](LICENSE).
-Nowy kod libLuny (`CodeView`, paleta składni) jest objęty MPL-2.0.
+GNU GPL v3.0 or later (`GPL-3.0-or-later`) — full text in [`LICENSE`](LICENSE).
+New libLuna code (`CodeView`, syntax palette) is licensed under MPL-2.0.
 © 2026 Luna Project.

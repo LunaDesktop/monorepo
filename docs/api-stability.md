@@ -1,55 +1,55 @@
-# Stabilność API libLuny
+# libLuna API Stability
 
-libLuna jest dziś w wersji **0.0.x**. To oznacza, że drobne wersje mogą jeszcze
-zmieniać API — ale nie dowolnie: ten dokument mówi, co jest traktowane jako
-**kontrakt**, co jest **eksperymentalne**, i jak zamierzamy dojść do 1.0.
+libLuna is currently at version **0.0.x**. This means that minor versions may still
+change the API — but not arbitrarily: this document describes what is treated as a
+**contract**, what is **experimental**, and how we plan to reach 1.0.
 
-## 1. Powierzchnia publiczna
+## 1. Public surface
 
-### Stable (traktujemy jak kontrakt)
+### Stable (treated as a contract)
 
-| Obszar | Wejście | Gwarancja |
+| Area | Entry point | Guarantee |
 |---|---|---|
-| Fasada toolkitu | `libluna::prelude::*`, `libluna::{core, render, platform, widgets}` | re-eksporty warstw (bez i18n — aplikacja wybiera własny stos tłumaczeń) |
-| Aplikacja i okno | `libluna_platform::{run, AppConfig, Frame, LayerConfig}` | pętla zdarzeń, akcje okna, warstwy |
-| Scena | `libluna_render::{Scene, DrawCommand, TextRun, ImageData}` + `Scene::same_as` | niezależna od backendu; porównanie komend do pomijania `draw` |
-| Damage | `libluna_render::{diff_bounds, DamageRect}` | damage lite (identyczne klatki, prostokąt zmian) |
-| Backend | `libluna_render::{Renderer, SoftwareRenderer}` | `Box<dyn Renderer>` w platformie; `Renderer::text_layout()` zwraca `&dyn TextLayout`, a rasteryzator glifów jest wewnętrzny (`glyph.rs`) |
-| Tekst | `libluna_text` (shaping/layout) + `libluna_render::{TextLayout, TextEngine}` | `TextLayout` jest kontraktem pomiaru/układu dla widgetów, sceny i platformy; `TextEngine` pozostaje publicznym helperem/testowym, a `SoftwareRenderer::text_engine()` jest przestarzałe (`#[deprecated]`) |
-| Motyw | `libluna_core::{Theme, ThemeSettings, Accent, ThemePreference}` | tokeny i rozwiązywanie motywu |
-| Zdarzenia | `libluna_core::{Event, KeyEvent, PointerEvent, ScrollEvent, Modifiers, ButtonState}` | model wejścia |
-| Widgety bazowe | `Button`, `Entry`, `Switch`, `Slider`, `HeaderBar`, `NavList`, `ViewSwitcher`, `Menu`, `TabBar`, `ScrollView`, `ItemView`, `Toast`, `Card`, `ActionRow`, `StatusPage`, `Spinner`, `Tooltip`, `Banner`… | konstrukcja, `paint`, hit-testing |
-| Schowek | `libluna_widgets::clipboard_command`, `TextClipboardCommand`, `TextInput::{copy, cut, paste}` | rozpoznawanie Ctrl+C/X/V i operacje na polu |
-| Ikony | `IconName`, `icon::paint_icon`, `paint_icon_themed` | nazwany zestaw + tryb monochromatyczny |
-| i18n aplikacji | `luna-i18n`: `LunaI18n` (instancja aplikacji), `from_config_with`/`BUNDLED_SOURCES`, opcjonalny shim `tr`/`set_locale`/`t!` za cechą `legacy-global`; `libluna-i18n`: `Language`, `Locale`, `Catalog`, `Translations`, `I18n` | klucz = angielski tekst; silnik bez stanu globalnego; wspólne stringi w `luna-i18n`, własne stringi pakietu w `<pakiet>/i18n/*.lang` i module `i18n`; aplikacja posiada własną instancję |
-| Usługi systemowe | `libluna_services::{accounts, os, printers, trusted}` + czyste typy `libluna_core::{accounts, printers}` | operacje systemowe poza fasadą UI; zależność tylko od `libluna-core`, zero UI/render/platformy/i18n |
+| Toolkit facade | `libluna::prelude::*`, `libluna::{core, render, platform, widgets}` | re-exports of the layers (no i18n — the application picks its own translation stack) |
+| Application and window | `libluna_platform::{run, AppConfig, Frame, LayerConfig}` | event loop, window actions, layers |
+| Scene | `libluna_render::{Scene, DrawCommand, TextRun, ImageData}` + `Scene::same_as` | backend-independent; command comparison for skipping `draw` |
+| Damage | `libluna_render::{diff_bounds, DamageRect}` | light damage (identical frames, change rectangle) |
+| Backend | `libluna_render::{Renderer, SoftwareRenderer}` | `Box<dyn Renderer>` in the platform; `Renderer::text_layout()` returns `&dyn TextLayout`, and the glyph rasterizer is internal (`glyph.rs`) |
+| Text | `libluna_text` (shaping/layout) + `libluna_render::{TextLayout, TextEngine}` | `TextLayout` is the measure/layout contract for widgets, scene and platform; `TextEngine` remains a public test helper, and `SoftwareRenderer::text_engine()` is deprecated (`#[deprecated]`) |
+| Theme | `libluna_core::{Theme, ThemeSettings, Accent, ThemePreference}` | tokens and theme resolution |
+| Events | `libluna_core::{Event, KeyEvent, PointerEvent, ScrollEvent, Modifiers, ButtonState}` | input model |
+| Base widgets | `Button`, `Entry`, `Switch`, `Slider`, `HeaderBar`, `NavList`, `ViewSwitcher`, `Menu`, `TabBar`, `ScrollView`, `ItemView`, `Toast`, `Card`, `ActionRow`, `StatusPage`, `Spinner`, `Tooltip`, `Banner`… | construction, `paint`, hit-testing |
+| Clipboard | `libluna_widgets::clipboard_command`, `TextClipboardCommand`, `TextInput::{copy, cut, paste}` | Ctrl+C/X/V recognition and field operations |
+| Icons | `IconName`, `icon::paint_icon`, `paint_icon_themed` | named set + monochrome mode |
+| Application i18n | `luna-i18n`: `LunaI18n` (application instance), `from_config_with`/`BUNDLED_SOURCES`, optional `tr`/`set_locale`/`t!` shim behind the `legacy-global` feature; `libluna-i18n`: `Language`, `Locale`, `Catalog`, `Translations`, `I18n` | key = English text; engine without global state; shared strings in `luna-i18n`, package-specific strings in `<package>/i18n/*.lang` and the `i18n` module; the application owns its own instance |
+| System services | `libluna_services::{accounts, os, printers, trusted}` + pure types `libluna_core::{accounts, printers}` | system operations outside the UI facade; depends only on `libluna-core`, zero UI/render/platform/i18n |
 
-Zmiany w tych obszarach wymagają:
-1. wpisu w `docs/` (co i dlaczego),
-2. testu (jednostkowego lub w `session-smoke.sh`),
-3. co najmniej jednej wersji z deprecation, jeśli da się ją sensownie dodać.
+Changes in these areas require:
+1. an entry in `docs/` (what and why),
+2. a test (unit or in `session-smoke.sh`),
+3. at least one release with a deprecation, if one can reasonably be added.
 
-### Eksperymentalne (może się zmienić bez deprecation)
+### Experimental (may change without deprecation)
 
-- retencyjne drzewo układu `libluna_widgets::layout` (`Node`, `Constraints`,
-  `Layout::fit`) — docelowo osobna warstwa `libluna-layout`,
-- pojedyncze, „bogate” widgety galerii (`TextView`, `ColumnView`, `Assistant`,
+- the retained layout tree `libluna_widgets::layout` (`Node`, `Constraints`,
+  `Layout::fit`) — eventually a separate `libluna-layout` layer,
+- individual "rich" gallery widgets (`TextView`, `ColumnView`, `Assistant`,
   `EmojiChooser`, `ColorChooser`, `FlowBox`, `MediaControls`…),
-- `libluna_render::gpu::GpuRenderer` oraz szczegóły backendu GPU (`dmabuf`,
-  `export_dmabuf`, `GpuStats`, `gl`/EGL) — zamrożony jest wyłącznie `Renderer`,
-- `libluna_render::svg` (`scene_to_svg`, `decode_svg`) i `wallpaper`,
-- `libluna_render::shaped` (`ShapedText`) i pozostałe funkcje pomocnicze shaping,
-- wewnętrzne API aplikacji `luna-*` (panel, powiadomienia, system),
-- szczegóły `libluna_platform` poza `run`/`Frame`/`AppConfig`.
+- `libluna_render::gpu::GpuRenderer` and GPU backend details (`dmabuf`,
+  `export_dmabuf`, `GpuStats`, `gl`/EGL) — only `Renderer` is frozen,
+- `libluna_render::svg` (`scene_to_svg`, `decode_svg`) and `wallpaper`,
+- `libluna_render::shaped` (`ShapedText`) and the other shaping helper functions,
+- internal APIs of the `luna-*` applications (panel, notifications, system),
+- details of `libluna_platform` beyond `run`/`Frame`/`AppConfig`.
 
-### Wewnętrzne (bez gwarancji)
+### Internal (no guarantees)
 
-- pola struktur aplikacji (`Demo`, `SettingsApp`, `App` w Plikach),
-- moduły `luna::*` używane przez powłokę,
-- protokoły Waylanda obsługiwane przez Selene — patrz `docs/compositor.md`,
-- układ plików `~/.config/luna/*` (poza tym, co opisane w `docs/`).
+- fields of application structs (`Demo`, `SettingsApp`, `App` in Files),
+- `luna::*` modules used by the shell,
+- Wayland protocols handled by Selene — see `docs/compositor.md`,
+- the layout of `~/.config/luna/*` files (beyond what is described in `docs/`).
 
-## 2. Zasady zależności
+## 2. Dependency rules
 
 ```text
 libluna-core ──► libluna-services
@@ -62,110 +62,110 @@ libluna-core ──► libluna-services
 aplikacje ──► luna-i18n ──► libluna-i18n (silnik, zero zależności)
 ```
 
-- `libluna-core` ma zero zależności; zawiera `primitives`, `theme` i `system` z
-  re-eksportami historycznych ścieżek.
-- `libluna-services` zależy wyłącznie od `libluna-core` (czyste typy/parsery) i nie
-  jest re-eksportowany przez fasadę UI.
+- `libluna-core` has zero dependencies; it contains `primitives`, `theme` and `system` with
+  re-exports of historical paths.
+- `libluna-services` depends solely on `libluna-core` (pure types/parsers) and is not
+  re-exported by the UI facade.
 
-- **Widgety nie znają platformy** (`libluna-platform` nie jest zależnością
-  `libluna-widgets`). Dlatego schowek jest rozpoznawany w widgetach, ale
-  wykonywany przez aplikację/`Frame`.
-- **Platforma nie zna i18n** — zmiana języka jest obsługiwana przez aplikację
-  (np. przez generyczny `AppConfig::poll` z domknięciem wołającym
-  `LunaI18n::poll_config` na współdzielonej instancji, albo shim `refresh_from_config`).
-- **Aplikacje korzystają z fasady** (`libluna::prelude`) albo z pełnych nazw
-  warstw — nie kopiują kodu platformy.
-- **Backend GPU** wchodzi wyłącznie za `libluna_render::Renderer`; widgety nie
-  mogą zależeć od EGL/wgpu. Docelowo widgety widzą wyłącznie `Scene` i `TextLayout`
-  (patrz [`docs/architecture-audit.md`](architecture-audit.md)).
+- **Widgets do not know the platform** (`libluna-platform` is not a dependency of
+  `libluna-widgets`). That is why the clipboard is recognized in widgets but
+  performed by the application/`Frame`.
+- **The platform does not know i18n** — language changes are handled by the application
+  (e.g. through a generic `AppConfig::poll` with a closure calling
+  `LunaI18n::poll_config` on a shared instance, or the `refresh_from_config` shim).
+- **Applications use the facade** (`libluna::prelude`) or the full layer
+  names — they do not copy platform code.
+- **The GPU backend** enters only behind `libluna_render::Renderer`; widgets must not
+  depend on EGL/wgpu. Eventually widgets see only `Scene` and `TextLayout`
+  (see [`docs/architecture-audit.md`](architecture-audit.md)).
 
-## 3. Wersjonowanie
+## 3. Versioning
 
-- `0.x.y`: `x` = zmiany API (mogą być łamące, ale opisane w `docs/`),
-  `y` = poprawki i dodatki wstecznie zgodne.
-- Migracja operacji systemowych `accounts`/`os`/`printers`/`trusted` do
-  `libluna-services` jest świadomą zmianą 0.x: czyste typy i parsery zostają w
-  `libluna-core`, a wywołania wykonujące I/O importują `libluna_services`.
-- `1.0`: zamrażamy tabelę **Stable** powyżej. Od tego momentu obowiązuje semver:
-  usunięcie/zmiana sygnatury = major, dodanie = minor.
-- Wewnętrzne crate’y (`selene`, `luna`, `luna-greeter`, aplikacje) mają własne
-  wersje; nie muszą być synchronizowane z libLuną.
-- Każdy workspace ma własny `Cargo.lock`; `scripts/workspaces.sh lock` odświeża
-  je po zmianie wersji.
+- `0.x.y`: `x` = API changes (may be breaking, but documented in `docs/`),
+  `y` = backwards-compatible fixes and additions.
+- Migrating the system operations `accounts`/`os`/`printers`/`trusted` to
+  `libluna-services` is a deliberate 0.x change: pure types and parsers stay in
+  `libluna-core`, while calls that perform I/O import `libluna_services`.
+- `1.0`: we freeze the **Stable** table above. From that point on semver applies:
+  removal/signature change = major, addition = minor.
+- Internal crates (`selene`, `luna`, `luna-greeter`, applications) have their own
+  versions; they do not need to be synchronized with libLuna.
+- Each workspace has its own `Cargo.lock`; `scripts/workspaces.sh lock` refreshes
+  them after a version change.
 
-## 4. Jak sprawdzić, co jest publiczne
+## 4. How to check what is public
 
-- `cargo doc --manifest-path libluna/Cargo.toml --no-deps` (wymaga `rustdoc`),
-- `docs/` — opis warstw i decyzji,
-- `libluna/crates/libluna/src/lib.rs` — faktyczna fasada i `prelude`,
-- `libluna/crates/*/src/lib.rs` — re-eksporty (`pub use`).
+- `cargo doc --manifest-path libluna/Cargo.toml --no-deps` (requires `rustdoc`),
+- `docs/` — description of the layers and decisions,
+- `libluna/crates/libluna/src/lib.rs` — the actual facade and `prelude`,
+- `libluna/crates/*/src/lib.rs` — re-exports (`pub use`).
 
-Przed 1.0 nie utrzymujemy osobnego pliku „API diff”; zamiast tego każdy PR
-zmieniający tabelę **Stable** aktualizuje ten dokument.
+Before 1.0 we do not maintain a separate "API diff" file; instead, every PR that
+changes the **Stable** table updates this document.
 
-## 5. Wymagania runtime
+## 5. Runtime requirements
 
-### System i grafika
+### System and graphics
 
-- **Linux z Waylandem** (protokół `wl_compositor` v4+) — libLuna nie ma backendu X11.
-- Wymagane globale klienta: `wl_compositor`, `wl_shm`, `wl_seat`, `xdg_wm_base`
-  (dla okien) albo `zwlr_layer_shell_v1` (dla paneli/overlayów).
-- Opcjonalne: `wp_fractional_scale_v1` + `wp_viewporter` (ostry obraz przy 1,25×/1,5×;
-  bez nich zostaje skala całkowita), `wl_data_device_manager` (schowek),
-  `zwp_primary_selection_v1` (PRIMARY, środkowy przycisk).
-- Renderer CPU (`SoftwareRenderer`): `tiny-skia`, bez wymagań GPU.
-- Opcjonalny renderer GPU (`GpuRenderer`): `libEGL.so.1` (lub `libEGL.so`),
-  `libGLESv2.so.2` (lub `libGLESv2.so`), kontekst EGL surfaceless (GLES2);
-  brak EGL/kontekstu = automatyczny fallback CPU. `dmabuf` dodatkowo wymaga
-  `EGL_EXT_image_dma_buf_import` i `GL_OES_EGL_image`; brak = zostaje `wl_shm`.
+- **Linux with Wayland** (`wl_compositor` v4+ protocol) — libLuna has no X11 backend.
+- Required client globals: `wl_compositor`, `wl_shm`, `wl_seat`, `xdg_wm_base`
+  (for windows) or `zwlr_layer_shell_v1` (for panels/overlays).
+- Optional: `wp_fractional_scale_v1` + `wp_viewporter` (sharp image at 1.25×/1.5×;
+  without them, integer scaling remains), `wl_data_device_manager` (clipboard),
+  `zwp_primary_selection_v1` (PRIMARY, middle button).
+- CPU renderer (`SoftwareRenderer`): `tiny-skia`, no GPU requirements.
+- Optional GPU renderer (`GpuRenderer`): `libEGL.so.1` (or `libEGL.so`),
+  `libGLESv2.so.2` (or `libGLESv2.so`), surfaceless EGL context (GLES2);
+  no EGL/context = automatic CPU fallback. `dmabuf` additionally requires
+  `EGL_EXT_image_dma_buf_import` and `GL_OES_EGL_image`; missing = `wl_shm` remains.
 
-### Czcionki i dane
+### Fonts and data
 
-- Systemowe fonty TrueType/OpenType (`.ttf`/`.otf`/`.ttc`) + opcjonalny `fontconfig`
-  (lista rodzin w Ustawieniach); wybór zapisany w `$XDG_CONFIG_HOME/luna/font.conf`.
-- Katalogi `$XDG_CONFIG_HOME/luna/` i `$XDG_RUNTIME_DIR` (m.in. gniazdo `luna-control`
-  Selene do minimalizacji okien); brak `$XDG_RUNTIME_DIR` nie blokuje klienta poza
-  akcjami wymagającymi kompozytora.
-- Motywy w Ustawieniach: trzy pozycje — **Domyślny** (wbudowany), **Pastel**
-  (`pastel.theme`) i **Aurora** (`aurora.theme`), instalowane do
-  `share/luna/themes/`; każdy działa w trybie jasnym i ciemnym (`[light]`/`[dark]`
-  w pliku motywu, wybieranym przez „Tryb motywu”); brak pliku = motyw domyślny
-  z `ThemeSettings`.
-- Opcjonalne narzędzia wywoływane asynchronicznie: `gsettings`, `kwriteconfig6/5`
-  (propagacja kursora), `xdg-open`/`gio` (tylko aplikacje powłoki).
+- System TrueType/OpenType fonts (`.ttf`/`.otf`/`.ttc`) + optional `fontconfig`
+  (family list in Settings); the choice is saved in `$XDG_CONFIG_HOME/luna/font.conf`.
+- Directories `$XDG_CONFIG_HOME/luna/` and `$XDG_RUNTIME_DIR` (including the Selene
+  `luna-control` socket for window minimization); a missing `$XDG_RUNTIME_DIR` does not
+  block the client except for actions requiring the compositor.
+- Themes in Settings: three entries — **Default** (built-in), **Pastel**
+  (`pastel.theme`) and **Aurora** (`aurora.theme`), installed to
+  `share/luna/themes/`; each works in light and dark mode (`[light]`/`[dark]`
+  in the theme file, selected by "Theme mode"); a missing file = the default theme
+  from `ThemeSettings`.
+- Optional tools invoked asynchronously: `gsettings`, `kwriteconfig6/5`
+  (cursor propagation), `xdg-open`/`gio` (shell applications only).
 
-### Wątki i pętla zdarzeń
+### Threads and event loop
 
-- `run(config, render)` musi być wywołane na wątku głównym; domknięcie rysujące,
-  `on_poll` i `WakeHandle` są wywoływane z wątku pętli zdarzeń.
-- Schowek, DnD i odczyt plików działają w wątkach pomocniczych; nie wolno blokować
-  domknięcia rysującego (`Frame`), bo wstrzymuje to całą pętlę.
-- Platforma jest jednowątkowa; `WakeHandle::wake()` jest bezpieczny z innych wątków.
+- `run(config, render)` must be called on the main thread; the drawing closure,
+  `on_poll` and `WakeHandle` are invoked from the event loop thread.
+- Clipboard, DnD and file reads run on helper threads; the drawing closure
+  (`Frame`) must not block, because that stalls the whole loop.
+- The platform is single-threaded; `WakeHandle::wake()` is safe from other threads.
 
-## 6. Podstawy stabilnego ABI
+## 6. Foundations of stable ABI
 
-- **Rust nie ma stabilnego ABI**: libLuna jest dystrybuowana jako crate’y źródłowe
-  i łączy się je na poziomie Cargo/Rust (kompilacja z tym samym toolchainem).
-  Nie oferujemy stabilnego C ABI ani `cdylib` w 0.1.0; ewentualny cienki mostek C
-  musiałby być osobnym, zamrożonym API.
-- Kontrakt stabilności opiera się na **semver** (patrz §3) i **MSRV** deklarowanym
-  w `libluna/Cargo.toml` (`rust-version = "1.80"`). Podniesienie MSRV jest zmianą
-  opisaną w changelogu.
-- Publiczna powierzchnia to wyłącznie re-eksporty z `libluna/crates/*/src/lib.rs`
-  i moduły `pub`; pola struktur spoza tabeli **Stable** nie są gwarantowane.
-- Zmiany w `Renderer` i `TextLayout` są łamaniem kontraktu dla backendów/widgetów —
-  wersja 0.1.x może je jeszcze doprecyzować, ale wymagają wpisu w changelogu.
-- Cargo features nie przełączają publicznego API toolkitu; jedyna cecha
-  kompatybilności to `legacy-global` w `luna-i18n` (domyślnie wyłączona).
-  Zależności opcjonalne (`libEGL`/`libGLESv2`) są ładowane dynamicznie w runtime,
-  nie na etapie linkowania.
-- Każdy crate ma własny `Cargo.lock` (workspace’y niezależne); `scripts/check-deps.py`
-  pilnuje kierunku zależności między warstwami (patrz §2).
+- **Rust has no stable ABI**: libLuna is distributed as source crates and linked
+  at the Cargo/Rust level (compiled with the same toolchain).
+  We do not offer a stable C ABI or `cdylib` in 0.1.0; a possible thin C bridge
+  would have to be a separate, frozen API.
+- The stability contract is based on **semver** (see §3) and the **MSRV** declared
+  in `libluna/Cargo.toml` (`rust-version = "1.80"`). Raising the MSRV is a change
+  described in the changelog.
+- The public surface consists solely of re-exports from `libluna/crates/*/src/lib.rs`
+  and `pub` modules; fields of structs outside the **Stable** table are not guaranteed.
+- Changes to `Renderer` and `TextLayout` break the contract for backends/widgets —
+  version 0.1.x may still refine them, but they require a changelog entry.
+- Cargo features do not toggle the toolkit's public API; the only compatibility feature
+  is `legacy-global` in `luna-i18n` (disabled by default).
+  Optional dependencies (`libEGL`/`libGLESv2`) are loaded dynamically at runtime,
+  not at link time.
+- Each crate has its own `Cargo.lock` (independent workspaces); `scripts/check-deps.py`
+  guards the dependency direction between layers (see §2).
 
-## 7. Przykład użycia widgetów
+## 7. Widget usage example
 
-Widgety są natychmiastowe (`paint` + hit-testing), więc działają bez Waylanda
-w testach i w domknięciu rysującym:
+Widgets are immediate-mode (`paint` + hit-testing), so they work without Wayland
+in tests and in the drawing closure:
 
 ```rust
 use libluna::prelude::*;
@@ -183,15 +183,15 @@ fn draw_button(frame: &mut Frame<'_>, button: &Button, rect: Rect) -> bool {
 }
 ```
 
-Pełna galeria widgetów: `apps/luna-demo` (`cargo run -p luna-demo`) oraz
-dokumentacja modułów w `libluna/crates/libluna-widgets/src/`.
+Full widget gallery: `apps/luna-demo` (`cargo run -p luna-demo`) and the module
+documentation in `libluna/crates/libluna-widgets/src/`.
 
-## 8. Definition of Done dla 1.0 (API)
+## 8. Definition of Done for 1.0 (API)
 
-1. Tabela **Stable** pokrywa wszystko, czego potrzebuje aplikacja trzecia
-   (okno, wejście, scena, motyw, widgety bazowe, schowek, silnik i18n, ikony).
-2. Przykład `libluna/crates/libluna/examples/minimal.rs` buduje się **tylko** przez fasadę.
-3. `docs/api-stability.md`, `docs/architecture.md` i `docs/rendering.md` są spójne
-   z kodem (żadnych obietnic bez implementacji).
-4. Testy: jednostkowe + `scripts/session-smoke.sh` przechodzą na release.
-5. Zamrożony `Renderer` — backend GPU może dojść bez zmian w widgetach.
+1. The **Stable** table covers everything a third-party application needs
+   (window, input, scene, theme, base widgets, clipboard, i18n engine, icons).
+2. The `libluna/crates/libluna/examples/minimal.rs` example builds **only** through the facade.
+3. `docs/api-stability.md`, `docs/architecture.md` and `docs/rendering.md` are consistent
+   with the code (no promises without implementation).
+4. Tests: unit tests + `scripts/session-smoke.sh` pass on release.
+5. Frozen `Renderer` — the GPU backend can be added without changes to widgets.

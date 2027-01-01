@@ -1,32 +1,32 @@
-# Osobne repozytoria i aktualizowanie pakietów
+# Separate repositories and package updates
 
-To repozytorium jest **meta-repozytorium**: każdy pakiet ma własny `Cargo.toml`
-z tabelą `[workspace]` i własny `Cargo.lock`. Dzięki temu można go otworzyć,
-zbudować, przetestować i wydać niezależnie od reszty środowiska.
+This repository is a **meta-repository**: each package has its own `Cargo.toml`
+with a `[workspace]` table and its own `Cargo.lock`. Thanks to this, it can be opened,
+built, tested and released independently of the rest of the environment.
 
-| Katalog | Workspace | Zależy od | Rola |
+| Directory | Workspace | Depends on | Role |
 | --- | --- | --- | --- |
-| `libluna/` | `libluna` | — | toolkit GUI (fasada + `libluna-core/-render/-platform/-widgets/-i18n`) |
-| `luna/` | `luna` | libluna | powłoka: panel, launcher, OSD, keyring/polkit |
-| `selene/` | `selene` | libluna | kompozytor Wayland |
-| `luna-greeter/` | `luna-greeter` | libluna | ekran logowania dla greetd |
-| `apps/luna-demo/` | `luna-demo` | libluna | demo / galeria widgetów |
-| `apps/luna-files/` | `luna-files` | libluna | menedżer plików |
-| `apps/luna-media/` | `luna-media` | libluna | odtwarzacz wideo i przeglądarka multimediów |
-| `apps/luna-editor/` | `luna-editor` | libluna | edytor kodu z wtyczkami instalowanymi z zewnątrz |
-| `apps/luna-eq/` | `luna-eq` | — (wtyczka LADSPA) | korektor graficzny dla PipeWire |
-| `apps/luna-settings/` | `luna-settings` | libluna, luna | centrum ustawień |
-| `apps/luna-clock/` | `luna-clock` | libluna | czas: zegar, minutnik, stoper i kalendarz |
-| `apps/luna-calculator/` | `luna-calculator` | libluna | kalkulator standardowy i naukowy |
-| `apps/luna-store/` | `luna-store` | libluna | sklep i aktualizacje (pacman/pag/apt/dnf/emerge/Flatpak) |
-| `apps/luna-installer/` | `luna-installer` | libluna | instalator systemu z obrazu live (backend pkexec) |
-| `apps/luna-iso/` | `luna-iso` | libluna | kreator własnej dystrybucji / live ISO z luna-installer |
+| `libluna/` | `libluna` | — | GUI toolkit (facade + `libluna-core/-render/-platform/-widgets/-i18n`) |
+| `luna/` | `luna` | libluna | shell: panel, launcher, OSD, keyring/polkit |
+| `selene/` | `selene` | libluna | Wayland compositor |
+| `luna-greeter/` | `luna-greeter` | libluna | login screen for greetd |
+| `apps/luna-demo/` | `luna-demo` | libluna | demo / widget gallery |
+| `apps/luna-files/` | `luna-files` | libluna | file manager |
+| `apps/luna-media/` | `luna-media` | libluna | video player and media browser |
+| `apps/luna-editor/` | `luna-editor` | libluna | code editor with externally installed plugins |
+| `apps/luna-eq/` | `luna-eq` | — (LADSPA plugin) | graphic equalizer for PipeWire |
+| `apps/luna-settings/` | `luna-settings` | libluna, luna | settings center |
+| `apps/luna-clock/` | `luna-clock` | libluna | time: clock, timer, stopwatch and calendar |
+| `apps/luna-calculator/` | `luna-calculator` | libluna | standard and scientific calculator |
+| `apps/luna-store/` | `luna-store` | libluna | store and updates (pacman/pag/apt/dnf/emerge/Flatpak) |
+| `apps/luna-installer/` | `luna-installer` | libluna | system installer from a live image (pkexec backend) |
+| `apps/luna-iso/` | `luna-iso` | libluna | custom distribution / live ISO builder with luna-installer |
 | `apps/luna-terminal/` | `luna-terminal` | libluna | terminal |
 
-`de/` nie jest pakietem Cargo — to wspólna **integracja sesji** (launcher,
-wpisy `.desktop`, portale XDG, przykładowy greetd).
+`de/` is not a Cargo package — it is the shared **session integration** (launcher,
+`.desktop` entries, XDG portals, sample greetd).
 
-## Codzienna praca w meta-repo
+## Daily work in the meta-repo
 
 ```bash
 ./scripts/workspaces.sh build      # wszystkie pakiety
@@ -42,23 +42,23 @@ wpisy `.desktop`, portale XDG, przykładowy greetd).
 ./scripts/deps.sh --check --components selene,luna --build  # sprawdź zależności systemowe
 ```
 
-Odpowiedniki przez `make`: `make build`, `make check`, `make test`,
+`make` equivalents: `make build`, `make check`, `make test`,
 `make test-doc`, `make lock`, `make install`, `make install-terminal`.
 
-`test` pomija doctesty, bo nie każdy toolchain ma `rustdoc`. Jeśli systemowy `make`
-nie startuje z powodu braku `libguile-3.0.so.1`, użyj `./scripts/workspaces.sh`
-lub doinstaluj `guile` (`sudo pag install guile`).
+`test` skips doctests because not every toolchain has `rustdoc`. If the system `make`
+does not start due to a missing `libguile-3.0.so.1`, use `./scripts/workspaces.sh`
+or install `guile` (`sudo pag install guile`).
 
-`make` ustawia wspólny `CARGO_TARGET_DIR=target/`, więc `scripts/install.sh`
-znajduje binarki ze wszystkich pakietów. Bezpośrednie `cargo build` w katalogu
-pakietu tworzy jego własny `target/` — to jest w porządku.
+`make` sets a shared `CARGO_TARGET_DIR=target/`, so `scripts/install.sh`
+finds binaries from all packages. A direct `cargo build` in a package directory
+creates its own `target/` — that is fine.
 
-## Wydzielenie pakietu do własnego repozytorium
+## Splitting a package into its own repository
 
-Najpierw **zacommituj wszystko** — `git subtree` i `git archive` widzą tylko
-zacommitowane pliki (dotyczy też wygenerowanych `Cargo.lock`).
+First **commit everything** — `git subtree` and `git archive` only see
+committed files (this also applies to generated `Cargo.lock` files).
 
-### Wariant A: `git subtree` (mirror z meta-repo)
+### Option A: `git subtree` (mirror from the meta-repo)
 
 ```bash
 # np. libLuna
@@ -72,12 +72,12 @@ git remote add terminal git@github.com:TWOJ_USER/luna-terminal.git
 git push terminal split/luna-terminal:main
 ```
 
-Po wydzieleniu katalog pakietu jest korzeniem nowego repo i ma już `[workspace]`,
-więc `cargo build` działa. **Zależności `path` do innych pakietów trzeba jednak
-przepisać na `git`** (albo wersje z rejestru), bo poza meta-repo te katalogi
-nie istnieją.
+After splitting, the package directory is the root of the new repo and already has
+`[workspace]`, so `cargo build` works. **However, `path` dependencies on other packages must
+be rewritten to `git`** (or registry versions), because outside the meta-repo those directories
+do not exist.
 
-Przykład dla `selene/Cargo.toml` po wydzieleniu:
+Example for `selene/Cargo.toml` after splitting:
 
 ```toml
 [dependencies]
@@ -88,13 +88,13 @@ libluna-platform = { git = "https://github.com/TWOJ_USER/libLuna.git", tag = "v0
 libluna-widgets = { git = "https://github.com/TWOJ_USER/libLuna.git", tag = "v0.0.1" }
 ```
 
-Dla aplikacji analogicznie; `apps/luna-settings` dodatkowo:
+The same applies to applications; `apps/luna-settings` additionally:
 
 ```toml
 luna = { git = "https://github.com/TWOJ_USER/luna.git", tag = "v0.0.1" }
 ```
 
-### Wariant B: `git filter-repo` (jednorazowe wydzielenie z historią)
+### Option B: `git filter-repo` (one-time split with history)
 
 ```bash
 git clone <meta-repo> libLuna
@@ -102,62 +102,62 @@ cd libLuna
 git filter-repo --subdirectory-filter libluna
 ```
 
-Po obu wariantach usuń z manifestu niepotrzebne już komentarze o monorepo
-i ustaw `repository = "https://github.com/TWOJ_USER/<repo>"`.
+In both options, remove the now-unnecessary monorepo comments from the manifest
+and set `repository = "https://github.com/TWOJ_USER/<repo>"`.
 
-## Aktualizacja tylko jednego pakietu
+## Updating a single package
 
-Przykład: nowa wersja terminala.
+Example: a new terminal release.
 
-1. Zmień kod wyłącznie w `apps/luna-terminal/`.
-2. Podnieś `version` w `apps/luna-terminal/Cargo.toml` (np. `0.0.2`).
+1. Change code only in `apps/luna-terminal/`.
+2. Bump `version` in `apps/luna-terminal/Cargo.toml` (e.g. `0.0.2`).
 3. `cd apps/luna-terminal && cargo test --locked`
-4. Zacommituj i oznacz: `git tag luna-terminal-v0.0.2`
-5. Wypchnij mirror: `git subtree push --prefix=apps/luna-terminal <remote> main`
-   (albo zbuduj pakiet OS z tego katalogu).
+4. Commit and tag: `git tag luna-terminal-v0.0.2`
+5. Push the mirror: `git subtree push --prefix=apps/luna-terminal <remote> main`
+   (or build the OS package from that directory).
 
-Reszta środowiska nie wymaga zmian ani przebudowy. Analogicznie:
+The rest of the environment needs no changes or rebuilds. Likewise:
 
 ```bash
 make install-terminal
 sudo ./scripts/install.sh --prefix /usr --only terminal
 ```
 
-## CI i wydania z GitHub Actions
+## CI and releases with GitHub Actions
 
-- `ci.yml` — guard zależności, składnia skryptów, dry-run instalatora, weryfikacja
-  jednostek systemd i testy workspace'ów w równoległych grupach.
-- `release.yml` — na tagu `v*` (albo ręcznie) buduje `--release`, składa domyślny
-  zestaw pulpitu przez `scripts/install.sh --destdir` i publikuje
-  `luna-desktop-<wersja>-linux-x86_64.tar.gz` + `.sha256` w GitHub Release.
+- `ci.yml` — dependency guard, script syntax, installer dry-run, systemd unit
+  verification and workspace tests in parallel groups.
+- `release.yml` — on a `v*` tag (or manually) builds `--release`, assembles the default
+  desktop set via `scripts/install.sh --destdir` and publishes
+  `luna-desktop-<version>-linux-x86_64.tar.gz` + `.sha256` in a GitHub Release.
 
-## Kolejność wydań
+## Release order
 
-Ponieważ pakiety zależą od siebie, przy zmianie API libLuny zachowaj kolejność:
+Because the packages depend on each other, when changing the libLuna API keep this order:
 
 1. `libluna/` (tag `vX.Y.Z`),
-2. `luna/`, `selene/`, `luna-greeter/` (mogą aktualizować tag libLuny),
-3. `apps/*` (w tym `luna-settings`, które zależy też od `luna`).
+2. `luna/`, `selene/`, `luna-greeter/` (may update the libLuna tag),
+3. `apps/*` (including `luna-settings`, which also depends on `luna`).
 
-Aktualizacja samej aplikacji (np. terminala) nie wymaga nowej wersji libLuny,
-jeśli nie zmieniasz API toolkitu.
+Updating an application itself (e.g. the terminal) does not require a new libLuna version
+if you do not change the toolkit API.
 
-## Wersjonowanie i `Cargo.lock`
+## Versioning and `Cargo.lock`
 
-- Wersje w `Cargo.toml` są jawne (nie dziedziczone z meta-repo), więc każdy
-  pakiet można wydać niezależnie.
-- Zależności `path` mają też `version = "0.5.1"` — Cargo pilnuje zgodności.
-- **Commituj `Cargo.lock`** w każdym workspace'ie (są binarkami/aplikacjami;
-  powtarzalne buildy są ważniejsze niż „biblioteczna” konwencja).
-- Po podniesieniu `version` w dowolnym pakiecie uruchom `./scripts/workspaces.sh lock`.
-  Cargo wymaga też, aby zależności `path` miały **zgodny wymóg wersji** (np. po
-  `libluna` 0.5.1 wszystkie `libluna-*` powinny mieć `version = "0.5.1"`).
-- Jeśli wersje pakietów zaczną się rozjeżdżać, zaktualizuj `version` w
-  zależnościach `path` (np. `libluna-core = { path = "...", version = "0.5.1" }`).
+- Versions in `Cargo.toml` are explicit (not inherited from the meta-repo), so every
+  package can be released independently.
+- `path` dependencies also carry `version = "0.5.1"` — Cargo enforces compatibility.
+- **Commit `Cargo.lock`** in every workspace (they are binaries/applications;
+  reproducible builds matter more than the "library" convention).
+- After bumping `version` in any package, run `./scripts/workspaces.sh lock`.
+  Cargo also requires `path` dependencies to have a **matching version requirement** (e.g. after
+  `libluna` 0.5.1 all `libluna-*` should have `version = "0.5.1"`).
+- If package versions start to diverge, update `version` in the `path`
+  dependencies (e.g. `libluna-core = { path = "...", version = "0.5.1" }`).
 
-## Pakiety OS (PaganOS)
+## OS packages (PaganOS)
 
-`packaging/paganos/` nadal buduje z jednego tarballa całego meta-repo, ale każda
-receptura wchodzi do właściwego workspace'u (`apps/luna-demo`, `selene/`, ...).
-Dla pełnej niezależności pakietów OS można zrobić osobny tarball z wydzielonego
-repo (Wariant A/B) i wskazać go w `source:` receptury.
+`packaging/paganos/` still builds from a single tarball of the whole meta-repo, but each
+recipe enters the appropriate workspace (`apps/luna-demo`, `selene/`, ...).
+For full package independence, you can build a separate tarball from a split repo (Option A/B)
+and point the recipe's `source:` at it.
