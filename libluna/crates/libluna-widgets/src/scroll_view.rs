@@ -9,10 +9,28 @@ use libluna_core::{Point, Rect, Theme};
 
 use crate::ctx::PaintCtx;
 
-/// Vertical scrolling.
+/// Exponential smoothing rate (1/s) for interpolated wheel/keyboard scrolling.
+/// Frame-rate independent: feels identical at 60, 120, and 144 Hz (~120 ms glide).
+const SMOOTH_RATE: f64 = 18.0;
+/// Exponential decay rate (1/s) for momentum / inertia coasting.
+const INERTIA_FRICTION: f64 = 7.5;
+/// Maximum inertia speed (logical pixels / second).
+const MAX_VELOCITY: f64 = 4800.0;
+/// Velocity below which inertia stops cleanly (logical pixels / second).
+const MIN_VELOCITY: f64 = 12.0;
+/// Distance below which smooth offset snaps cleanly to target (logical pixels).
+const SNAP_EPSILON: f64 = 0.35;
+
+/// Vertical scrolling with optional smooth interpolation and momentum inertia.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ScrollView {
     offset: f64,
+    /// Target offset when smooth scrolling or inertia is active.
+    target: f64,
+    /// Momentum velocity in logical pixels per second.
+    velocity: f64,
+    /// Whether smooth interpolation / inertia is currently in progress.
+    smooth_active: bool,
     content_height: f64,
     /// Pointer offset (y) relative to the start of the "thumb" at drag start.
     drag_grab: Option<f64>,
@@ -37,6 +55,20 @@ impl ScrollView {
         self.offset
     }
 
+    /// Target offset currently approached by smooth scrolling (equals [`Self::offset`] at rest).
+    pub fn target_offset(&self) -> f64 {
+        if self.smooth_active {
+            self.target
+        } else {
+            self.offset
+        }
+    }
+
+    /// Whether smooth scrolling or inertia coasting is currently animating.
+    pub fn is_animating(&self) -> bool {
+        self.smooth_active
+    }
+
     /// Maximum offset (0 when everything fits).
     pub fn max_offset(&self, viewport: Rect) -> f64 {
         (self.content_height - viewport.height()).max(0.0)
@@ -46,18 +78,134 @@ impl ScrollView {
         self.max_offset(viewport) > 0.5
     }
 
-    /// Sets the offset (clamped to the range).
+    /// Sets the offset immediately (clamped to the range) and cancels any in-flight glide.
     pub fn set_offset(&mut self, offset: f64, viewport: Rect) {
-        self.offset = offset.clamp(0.0, self.max_offset(viewport));
+        let clamped = offset.clamp(0.0, self.max_offset(viewport));
+        self.offset = clamped;
+        self.target = clamped;
+        self.velocity = 0.0;
+        self.smooth_active = false;
     }
 
-    /// Scrolls by `dy`; returns `true` if the content is scrollable.
+    /// Clamps both the current and target offset to `viewport` without cancelling an
+    /// active smooth scroll animation (useful on resize / layout updates).
+    pub fn clamp_to_viewport(&mut self, viewport: Rect) {
+        let max = self.max_offset(viewport);
+        self.offset = self.offset.clamp(0.0, max);
+        if self.smooth_active {
+            self.target = self.target.clamp(0.0, max);
+        } else {
+            self.target = self.offset;
+        }
+    }
+
+    /// Scrolls immediately by `dy`; returns `true` if the content is scrollable.
     pub fn on_scroll(&mut self, dy: f64, viewport: Rect) -> bool {
         if !self.is_scrollable(viewport) {
             return false;
         }
         self.set_offset(self.offset + dy, viewport);
         true
+    }
+
+    /// Smoothly scrolls by `dy`, queuing an interpolated glide towards the new target.
+    ///
+    /// When `reduced_motion` is `true`, falls back to an immediate [`Self::on_scroll`].
+    /// Call [`Self::tick`] each frame while it returns `true` (and request the next frame).
+    pub fn on_scroll_smooth(&mut self, dy: f64, viewport: Rect, reduced_motion: bool) -> bool {
+        if !self.is_scrollable(viewport) {
+            return false;
+        }
+        if reduced_motion {
+            return self.on_scroll(dy, viewport);
+        }
+        let max = self.max_offset(viewport);
+        let base = if self.smooth_active {
+            self.target
+        } else {
+            self.offset
+        };
+        let next = (base + dy).clamp(0.0, max);
+        self.target = next;
+        // Reversing scroll direction immediately cancels opposing momentum.
+        if (dy > 0.0 && self.velocity < 0.0) || (dy < 0.0 && self.velocity > 0.0) {
+            self.velocity = 0.0;
+        }
+        self.smooth_active = (self.target - self.offset).abs() >= SNAP_EPSILON
+            || self.velocity.abs() >= MIN_VELOCITY;
+        true
+    }
+
+    /// Adds momentum inertia (`velocity_px_per_sec`, positive = scroll down).
+    ///
+    /// Decays exponentially during [`Self::tick`] and stops cleanly at the content bounds.
+    pub fn fling(&mut self, velocity_px_per_sec: f64, viewport: Rect, reduced_motion: bool) -> bool {
+        if reduced_motion || !self.is_scrollable(viewport) {
+            return false;
+        }
+        if !velocity_px_per_sec.is_finite() || velocity_px_per_sec.abs() < MIN_VELOCITY {
+            return false;
+        }
+        if !self.smooth_active {
+            self.target = self.offset;
+        }
+        self.velocity = (self.velocity + velocity_px_per_sec).clamp(-MAX_VELOCITY, MAX_VELOCITY);
+        self.smooth_active = true;
+        true
+    }
+
+    /// Advances smooth scrolling and inertia by `dt` seconds.
+    ///
+    /// Returns `true` while another animation frame is needed (`frame.request_frame()`).
+    pub fn tick(&mut self, dt: f64, viewport: Rect) -> bool {
+        if !self.smooth_active {
+            return false;
+        }
+        let max = self.max_offset(viewport);
+        if self.drag_grab.is_some() || max <= 0.5 {
+            self.offset = self.offset.clamp(0.0, max);
+            self.target = self.offset;
+            self.velocity = 0.0;
+            self.smooth_active = false;
+            return false;
+        }
+        let dt = dt.clamp(0.0, 0.05);
+        if dt <= 0.0 {
+            return true;
+        }
+
+        // Apply inertia velocity to the target offset and decay exponentially.
+        if self.velocity.abs() >= MIN_VELOCITY {
+            let prev_target = self.target;
+            let next_target = (prev_target + self.velocity * dt).clamp(0.0, max);
+            self.target = next_target;
+            if (next_target <= 0.0 && self.velocity < 0.0)
+                || (next_target >= max && self.velocity > 0.0)
+            {
+                self.velocity = 0.0;
+            } else {
+                self.velocity *= (-dt * INERTIA_FRICTION).exp();
+                if self.velocity.abs() < MIN_VELOCITY {
+                    self.velocity = 0.0;
+                }
+            }
+        } else {
+            self.velocity = 0.0;
+        }
+
+        // Frame-rate-independent exponential ease toward `target`.
+        let factor = 1.0 - (-dt * SMOOTH_RATE).exp();
+        self.offset += (self.target - self.offset) * factor;
+        self.offset = self.offset.clamp(0.0, max);
+
+        if (self.target - self.offset).abs() < SNAP_EPSILON && self.velocity.abs() < MIN_VELOCITY {
+            self.offset = self.target;
+            self.velocity = 0.0;
+            self.smooth_active = false;
+            false
+        } else {
+            true
+        }
     }
 
     /// "Thumb" rect of the scrollbar (or `None` when there is nothing to scroll).
@@ -120,7 +268,11 @@ impl ScrollView {
         let range = viewport.height() - thumb.height();
         if range > 0.0 {
             let t = ((p.y - grab - viewport.y()) / range).clamp(0.0, 1.0);
-            self.offset = t * self.max_offset(viewport);
+            let next = t * self.max_offset(viewport);
+            self.offset = next;
+            self.target = next;
+            self.velocity = 0.0;
+            self.smooth_active = false;
         }
     }
 
@@ -317,5 +469,50 @@ mod tests {
             &theme
         ));
         assert!(s.offset() > s.max_offset(viewport()) * 0.8);
+    }
+
+    #[test]
+    fn smooth_scroll_interpolates_and_converges() {
+        let mut s = ScrollView::new();
+        s.set_content_height(600.0);
+        assert!(s.on_scroll_smooth(128.0, viewport(), false));
+        assert!(s.is_animating());
+        assert_eq!(s.target_offset(), 128.0);
+        assert_eq!(s.offset(), 0.0);
+
+        // One 60 Hz step moves partway toward the target without overshooting.
+        assert!(s.tick(1.0 / 60.0, viewport()));
+        assert!(s.offset() > 10.0 && s.offset() < 128.0);
+
+        // Converges and snaps cleanly within ~0.5 s.
+        for _ in 0..45 {
+            s.tick(1.0 / 60.0, viewport());
+        }
+        assert!(!s.is_animating());
+        assert_eq!(s.offset(), 128.0);
+    }
+
+    #[test]
+    fn smooth_scroll_respects_reduced_motion() {
+        let mut s = ScrollView::new();
+        s.set_content_height(600.0);
+        assert!(s.on_scroll_smooth(128.0, viewport(), true));
+        assert!(!s.is_animating());
+        assert_eq!(s.offset(), 128.0);
+    }
+
+    #[test]
+    fn inertia_fling_coasts_and_stops_at_bounds() {
+        let mut s = ScrollView::new();
+        s.set_content_height(600.0);
+        assert!(s.fling(1800.0, viewport(), false));
+        assert!(s.is_animating());
+        for _ in 0..120 {
+            if !s.tick(1.0 / 60.0, viewport()) {
+                break;
+            }
+        }
+        assert!(!s.is_animating());
+        assert!(s.offset() > 100.0 && s.offset() <= s.max_offset(viewport()));
     }
 }

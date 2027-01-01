@@ -16,7 +16,7 @@ use smithay::{
             memory::MemoryRenderBufferRenderElement,
             solid::{SolidColorBuffer, SolidColorRenderElement},
             surface::WaylandSurfaceRenderElement,
-            utils::RescaleRenderElement,
+            utils::{Relocate, RelocateRenderElement, RescaleRenderElement},
             AsRenderElements, Kind, RenderElement, Wrap,
         },
         Color32F, ExportMem, ImportAll, ImportMem, Offscreen, Renderer,
@@ -29,7 +29,8 @@ use smithay::{
 use crate::{
     drawing::{PointerRenderElement, CLEAR_COLOR, CLEAR_COLOR_FULLSCREEN},
     wm::{
-        overview, switcher, FullscreenSurface, OverviewState, WindowElement, WindowRenderElement,
+        overview, rounded::AsGlesRenderer, switcher, FullscreenSurface, OverviewState,
+        WindowElement, WindowRenderElement,
     },
 };
 
@@ -57,7 +58,7 @@ smithay::backend::renderer::element::render_elements! {
     /// Extra frame elements: cursor, DnD, Luna UI and the wallpaper.
     ///
     /// Dodatkowe elementy klatki: kursor, DnD, UI Luny i tapeta.
-    pub CustomRenderElements<R> where R: ImportAll + ImportMem;
+    pub CustomRenderElements<R> where R: ImportAll + ImportMem + AsGlesRenderer;
     Pointer=PointerRenderElement<R>,
     Surface=WaylandSurfaceRenderElement<R>,
     Wallpaper=MemoryRenderBufferRenderElement<R>,
@@ -87,18 +88,22 @@ smithay::backend::renderer::element::render_elements! {
     /// Everything that goes into a single output frame.
     ///
     /// Wszystko, co trafia do jednej klatki wyjścia.
-    pub OutputRenderElements<R, E> where R: ImportAll + ImportMem;
+    pub OutputRenderElements<R, E> where R: ImportAll + ImportMem + AsGlesRenderer;
     Space=SpaceRenderElements<R, E>,
+    ShiftedSpace=RelocateRenderElement<SpaceRenderElements<R, E>>,
     Window=Wrap<E>,
     Custom=CustomRenderElements<R>,
 }
 
-impl<R: Renderer + ImportAll + ImportMem, E: RenderElement<R> + std::fmt::Debug> std::fmt::Debug
-    for OutputRenderElements<R, E>
+impl<
+        R: Renderer + ImportAll + ImportMem + AsGlesRenderer,
+        E: RenderElement<R> + std::fmt::Debug,
+    > std::fmt::Debug for OutputRenderElements<R, E>
 {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Space(element) => f.debug_tuple("Space").field(element).finish(),
+            Self::ShiftedSpace(element) => f.debug_tuple("ShiftedSpace").field(element).finish(),
             Self::Window(element) => f.debug_tuple("Window").field(element).finish(),
             Self::Custom(element) => f.debug_tuple("Custom").field(element).finish(),
             Self::_GenericCatcher(element) => {
@@ -116,6 +121,7 @@ impl<R: Renderer + ImportAll + ImportMem, E: RenderElement<R> + std::fmt::Debug>
 ///
 /// Buduje listę elementów dla wyjścia. Kursor i DnD są najwyżej, potem UI Luny,
 /// przestrzeń okien, a na samym końcu tapeta. Tutaj dopinamy własne elementy.
+#[allow(clippy::too_many_arguments)]
 pub fn output_elements<R>(
     output: &Output,
     space: &Space<WindowElement>,
@@ -123,13 +129,14 @@ pub fn output_elements<R>(
     ui_elements: impl IntoIterator<Item = CustomRenderElements<R>>,
     overview: Option<&OverviewState>,
     region: Option<&crate::state::RegionSelect>,
+    workspace_slide_px: i32,
     renderer: &mut R,
 ) -> (
     Vec<OutputRenderElements<R, WindowRenderElement<R>>>,
     Color32F,
 )
 where
-    R: Renderer + ImportAll + ImportMem,
+    R: Renderer + ImportAll + ImportMem + AsGlesRenderer,
     R::TextureId: Clone + Send + 'static,
 {
     // Overview wins over fullscreen: Super+Tab must always show the grid.
@@ -190,7 +197,24 @@ where
         1.0,
     )
     .expect("wyjście bez trybu?");
-    elements.extend(space_elements.into_iter().map(OutputRenderElements::Space));
+    if workspace_slide_px != 0 {
+        for elem in space_elements {
+            match elem {
+                SpaceRenderElements::Element(_) => {
+                    elements.push(OutputRenderElements::ShiftedSpace(
+                        RelocateRenderElement::from_element(
+                            elem,
+                            (workspace_slide_px, 0),
+                            Relocate::Relative,
+                        ),
+                    ));
+                }
+                other => elements.push(OutputRenderElements::Space(other)),
+            }
+        }
+    } else {
+        elements.extend(space_elements.into_iter().map(OutputRenderElements::Space));
+    }
 
     // The wallpaper goes last, i.e. at the very bottom of the frame.
     //
@@ -222,7 +246,7 @@ fn overview_elements<R>(
     renderer: &mut R,
 ) -> Vec<OutputRenderElements<R, WindowRenderElement<R>>>
 where
-    R: Renderer + ImportAll + ImportMem,
+    R: Renderer + ImportAll + ImportMem + AsGlesRenderer,
     R::TextureId: Clone + Send + 'static,
 {
     let mut elements = custom_elements
@@ -361,7 +385,7 @@ fn region_overlay<R>(
     region: &crate::state::RegionSelect,
 ) -> Vec<OutputRenderElements<R, WindowRenderElement<R>>>
 where
-    R: Renderer + ImportAll + ImportMem,
+    R: Renderer + ImportAll + ImportMem + AsGlesRenderer,
     R::TextureId: Clone + Send + 'static,
 {
     let Some(area) = space.output_geometry(output) else {
@@ -470,13 +494,14 @@ pub fn render_output<'a, 'd, 'p, R>(
     preview: Option<(u64, &'p std::path::Path, &'p WindowElement)>,
     record: Option<&mut crate::record::Recorder>,
     screencopy: Option<crate::handlers::screencopy::ScreencopyJob>,
+    workspace_slide_px: i32,
     renderer: &'a mut R,
     framebuffer: &'a mut R::Framebuffer<'_>,
     damage_tracker: &'d mut OutputDamageTracker,
     age: usize,
 ) -> Result<RenderOutputResult<'d>, OutputDamageTrackerError<R::Error>>
 where
-    R: Renderer + ImportAll + ImportMem + ExportMem + Offscreen<GlesTexture>,
+    R: Renderer + ImportAll + ImportMem + ExportMem + Offscreen<GlesTexture> + AsGlesRenderer,
     R::TextureId: Clone + Send + 'static,
 {
     let (elements, clear_color) = output_elements(
@@ -486,6 +511,7 @@ where
         ui_elements,
         overview,
         region,
+        workspace_slide_px,
         renderer,
     );
     if let Some((path, crop)) = screenshot {

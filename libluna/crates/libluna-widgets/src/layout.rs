@@ -210,13 +210,79 @@ impl Node {
     /// Visits the subtree leaves with their rects (DFS order).
     ///
     /// Convenient for drawing: for each leaf you know *which* node it is and *where* it lies.
+    /// Precomputes natural sizes in a single bottom-up pass so nested labels are measured
+    /// once instead of `O(depth)` times.
     pub fn visit(&self, rect: Rect, ctx: &LayoutCtx, f: &mut impl FnMut(&Node, Rect)) {
+        let mut sizes = Vec::new();
+        self.measure_unconstrained(ctx, &mut sizes);
+        let mut cursor = 0usize;
+        self.visit_cached(rect, ctx, &sizes, &mut cursor, f);
+    }
+
+    fn measure_unconstrained(&self, ctx: &LayoutCtx, out: &mut Vec<Size>) -> Size {
+        let idx = out.len();
+        out.push(Size::ZERO);
+        let size = match self {
+            Node::Fixed(s) => *s,
+            Node::Label { text, style } => {
+                let w = ctx.text.measure(text, style.size, style.weight).width;
+                Size::new(w, style.line_height)
+            }
+            Node::Spacer => Size::ZERO,
+            Node::VBox(stack) => stack_size_unconstrained(stack, ctx, true, out),
+            Node::HBox(stack) => stack_size_unconstrained(stack, ctx, false, out),
+            Node::Padding { insets, child } => {
+                let inner = child.measure_unconstrained(ctx, out);
+                Size::new(
+                    inner.width + insets.horizontal(),
+                    inner.height + insets.vertical(),
+                )
+            }
+            Node::Expanded(child) | Node::Center(child) => child.measure_unconstrained(ctx, out),
+        };
+        out[idx] = size;
+        size
+    }
+
+    fn subtree_node_count(&self) -> usize {
+        match self {
+            Node::Fixed(_) | Node::Label { .. } | Node::Spacer => 1,
+            Node::Padding { child, .. } | Node::Expanded(child) | Node::Center(child) => {
+                1 + child.subtree_node_count()
+            }
+            Node::VBox(stack) | Node::HBox(stack) => {
+                1 + stack
+                    .children
+                    .iter()
+                    .map(Node::subtree_node_count)
+                    .sum::<usize>()
+            }
+        }
+    }
+
+    fn visit_cached(
+        &self,
+        rect: Rect,
+        ctx: &LayoutCtx,
+        sizes: &[Size],
+        cursor: &mut usize,
+        f: &mut impl FnMut(&Node, Rect),
+    ) {
+        *cursor += 1;
         match self {
             Node::Fixed(_) | Node::Label { .. } | Node::Spacer => f(self, rect),
-            Node::Padding { insets, child } => child.visit(rect.deflate(*insets), ctx, f),
-            Node::Expanded(child) => child.visit(rect, ctx, f),
+            Node::Padding { insets, child } => {
+                child.visit_cached(rect.deflate(*insets), ctx, sizes, cursor, f)
+            }
+            Node::Expanded(child) => child.visit_cached(rect, ctx, sizes, cursor, f),
             Node::Center(child) => {
-                let natural = child.measure(Constraints::loose(rect.size), ctx);
+                let child_nat = sizes[*cursor];
+                let natural =
+                    if child_nat.width <= rect.width() && child_nat.height <= rect.height() {
+                        child_nat
+                    } else {
+                        child.measure(Constraints::loose(rect.size), ctx)
+                    };
                 let w = natural.width.min(rect.width());
                 let h = natural.height.min(rect.height());
                 let child_rect = Rect::from_xywh(
@@ -225,10 +291,10 @@ impl Node {
                     w,
                     h,
                 );
-                child.visit(child_rect, ctx, f);
+                child.visit_cached(child_rect, ctx, sizes, cursor, f);
             }
-            Node::VBox(stack) => visit_stack(stack, rect, ctx, f, true),
-            Node::HBox(stack) => visit_stack(stack, rect, ctx, f, false),
+            Node::VBox(stack) => visit_stack_cached(stack, rect, ctx, sizes, cursor, f, true),
+            Node::HBox(stack) => visit_stack_cached(stack, rect, ctx, sizes, cursor, f, false),
         }
     }
 
@@ -262,10 +328,40 @@ fn stack_size(stack: &Stack, c: Constraints, ctx: &LayoutCtx, vertical: bool) ->
     }
 }
 
-fn visit_stack(
+fn stack_size_unconstrained(
+    stack: &Stack,
+    ctx: &LayoutCtx,
+    vertical: bool,
+    out: &mut Vec<Size>,
+) -> Size {
+    let mut cross: f64 = 0.0;
+    let mut main: f64 = 0.0;
+    for (i, ch) in stack.children.iter().enumerate() {
+        let s = ch.measure_unconstrained(ctx, out);
+        let (m, cr) = if vertical {
+            (s.height, s.width)
+        } else {
+            (s.width, s.height)
+        };
+        main += m;
+        cross = cross.max(cr);
+        if i + 1 < stack.children.len() {
+            main += stack.gap;
+        }
+    }
+    if vertical {
+        Size::new(cross, main)
+    } else {
+        Size::new(main, cross)
+    }
+}
+
+fn visit_stack_cached(
     stack: &Stack,
     rect: Rect,
     ctx: &LayoutCtx,
+    sizes: &[Size],
+    cursor: &mut usize,
     f: &mut impl FnMut(&Node, Rect),
     vertical: bool,
 ) {
@@ -274,11 +370,18 @@ fn visit_stack(
         return;
     }
     let meas_c = Constraints::loose(rect.size);
-    let naturals: Vec<Size> = stack
-        .children
-        .iter()
-        .map(|c| c.measure(meas_c, ctx))
-        .collect();
+    let mut child_idx = *cursor;
+    let mut naturals: Vec<Size> = Vec::with_capacity(n);
+    for ch in &stack.children {
+        let nat = sizes[child_idx];
+        let resolved = if nat.width <= rect.width() && nat.height <= rect.height() {
+            nat
+        } else {
+            ch.measure(meas_c, ctx)
+        };
+        naturals.push(resolved);
+        child_idx += ch.subtree_node_count();
+    }
 
     let (avail, cross) = if vertical {
         (rect.height(), rect.width())
@@ -300,7 +403,7 @@ fn visit_stack(
         0.0
     };
 
-    let mut cursor = if vertical { rect.y() } else { rect.x() };
+    let mut pos = if vertical { rect.y() } else { rect.x() };
     for (i, ch) in stack.children.iter().enumerate() {
         let natural_main = if vertical {
             naturals[i].height
@@ -309,12 +412,12 @@ fn visit_stack(
         };
         let main = natural_main + if ch.is_flexible() { bonus } else { 0.0 };
         let child_rect = if vertical {
-            Rect::from_xywh(rect.x(), cursor, cross, main)
+            Rect::from_xywh(rect.x(), pos, cross, main)
         } else {
-            Rect::from_xywh(cursor, rect.y(), main, cross)
+            Rect::from_xywh(pos, rect.y(), main, cross)
         };
-        ch.visit(child_rect, ctx, f);
-        cursor += main + stack.gap;
+        ch.visit_cached(child_rect, ctx, sizes, cursor, f);
+        pos += main + stack.gap;
     }
 }
 
@@ -338,10 +441,9 @@ impl Layout {
         self.root.measure(c, ctx)
     }
 
-    /// Two-pass composition: `measure`, then `allocate` in `rect`.
+    /// Single-pass bottom-up measurement + top-down allocation in `rect`.
     /// Returns leaf rects in DFS order.
     pub fn fit(&self, rect: Rect, ctx: &LayoutCtx) -> Vec<Rect> {
-        let _desired = self.root.measure(Constraints::loose(rect.size), ctx);
         let mut out = Vec::new();
         self.root.allocate(rect, ctx, &mut out);
         out

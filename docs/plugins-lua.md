@@ -83,10 +83,13 @@ także z **Ustawienia → Wtyczki**).
 | `entry` | nie | Plik Lua, domyślnie `main.lua` |
 | `placements` | tak | Lista: `desktop`, `panel`, `popup-calendar`, `popup-settings` (alias `popup-quick`), `popup-notifications` |
 | `refresh_secs` | nie | Co ile sekund odświeżać `render()` (domyślnie 300; `render` jest cache’owane) |
-| `permissions` | nie | Dozwolone: `network` (udostępnia `luna.http_get`) |
+| `permissions` | nie | Dozwolone: `network` (udostępnia `luna.http_get`) i `system` (udostępnia `luna.system()` — tylko odczyt metryk z `/proc` i `/sys`) |
+| `network_hosts` | nie | Opcjonalna lista dozwolonych hostów dla `luna.http_get` (np. `api.open-meteo.com`, `*.open-meteo.com`); wymaga `network`, max 16 wpisów. Puste = dowolny publiczny host HTTPS |
 | `category` | tak* | W rejestrze: `Widgets`, `System`, `Media`, `Productivity`, `Development`, `Other` |
 | `i18n` | nie | Tłumaczenia `name`/`description`/`category` dla `pl`, `en`, `de`, … |
 | `images` | nie | Lista obrazów podglądowych (max 8; `.png`, `.jpg`, `.jpeg`, `.webp`, `.gif`). W rejestrze pojawiają się jako `image_urls` w katalogu |
+| `pseudo_app` | nie | `true` tworzy pseudo-aplikację: wpis `.desktop` w launcherze otwierający okno szczegółów wtyczki (`luna-plugin-view --plugin <id>`) |
+| `app_icon` | nie | Podpowiedź ikony dla pseudo-aplikacji (np. `weather`); domyślnie `id` wtyczki |
 | `settings` | nie | Schemat ustawień edytowanych w Ustawieniach: `key`, `type` (`text`, `number`, `bool`, `select`), `label`, opcjonalnie `label_key`, `description`, `description_key`, `default`, `options`, `min`, `max`, `step`, `unit` |
 | `style` | nie | **Przestarzałe**: dawniej domyślny styl widgetu; obecnie wygląd widgetów dyktuje libLuna (zobacz niżej), a ten blok jest tylko akceptowany dla zgodności starych wtyczek |
 | `api` | nie | Wersja API wtyczki; obecnie `1` |
@@ -131,6 +134,34 @@ Dostępne globalnie: `luna.now`, `luna.locale`, `luna.placement`, `luna.i18n`,
 treść odpowiedzi, max 1 MiB, timeout 20 s) oraz `luna.json_decode(text)` —
 zwraca tabelę Lua (błąd przy niepoprawnym JSON zgłasza wyjątek, więc wołaj w
 `pcall`).
+
+`luna.http_get` ma politykę sieciową: **tylko HTTPS na porcie 443**, bez danych
+logowania w URL, max 3 przekierowania i **max 8 żądań na jedno renderowanie**.
+Gdy manifest ma `network_hosts`, dozwolone są wyłącznie wymienione hosty (i ich
+subdomeny); bez listy — dowolny publiczny host. Adresy prywatne, lokalne,
+link-local, CGNAT i loopback (także przez IPv4-mapped IPv6) są blokowane, więc
+wtyczka nie może sondować maszyny ani sieci LAN (SSRF).
+
+`luna.system()` (uprawnienie `system`) zwraca tabelę z metrykami tylko do
+odczytu — libLuna czyta `/proc`, `/sys` i `statvfs`, a wtyczka nie ma dostępu do
+plików:
+
+```lua
+local s = luna.system()
+s.hostname, s.uptime_secs
+s.cpu.percent, s.cpu.cores, s.cpu.model, s.cpu.load1..load15, s.cpu.temperature_c
+s.memory.total_bytes, s.memory.used_bytes, s.memory.available_bytes, s.memory.percent,
+s.memory.swap_total_bytes, s.memory.swap_used_bytes, s.memory.swap_percent
+s.disks[i] = { mount, device, filesystem, total_bytes, used_bytes, free_bytes, percent }
+s.network.rx_bytes, s.network.tx_bytes, s.network.rx_rate, s.network.tx_rate,
+s.network.interfaces[i] = { name, rx_bytes, tx_bytes, rx_rate, tx_rate }
+s.gpu[i] = { name, vendor, driver, pci, busy_percent, temperature_c,
+             memory_used_bytes, memory_total_bytes }
+```
+
+Wartości `percent`/`*_rate` liczone są z różnicy próbek (pierwsze wywołanie
+czeka ~80 ms, kolejne w ciągu 150 ms zwracają ten sam wynik). Przykład użycia:
+`plugins/resources` (CPU, GPU, RAM, dyski, sieć).
 
 Cache `render()` jest liczony osobno dla każdej pary `placement` + język.
 Wtyczka zwraca **treść** (teksty, ikony, obrazki), a nie wygląd — styl karty
@@ -179,6 +210,26 @@ plikach tłumaczeń wtyczki (np. `settings.city`).
   nadal je wczytuje przy migracji starych preferencji użytkownika, ale nie
   wpływają na wygląd nowych widgetów. Styl widgetów jest wspólny i należy do
   libLuny.
+
+### Pseudo-aplikacja (`pseudo_app`)
+
+Wtyczka może pojawić się w launcherze/taskbarze jak zwykła aplikacja:
+
+```json
+{
+  "id": "weather",
+  "pseudo_app": true,
+  "app_icon": "weather"
+}
+```
+
+libLuna generuje wtedy `$XDG_DATA_HOME/applications/luna-plugin-<id>.desktop`
+(`Exec=luna-plugin-view --plugin <id>`, `StartupWMClass=luna-plugin-<id>`),
+więc kliknięcie ikony w launcherze otwiera okno z treścią `detail(ctx)`
+(np. pełną prognozę pogody). Wpis jest aktualizowany przy instalacji/aktualizacji
+i usuwany przy odinstalowaniu (albo wyłączeniu wtyczki). W **Ustawienia →
+Wtyczki** każdą wtyczkę można też włączyć/wyłączyć przełącznikiem „Aplikacja w
+launcherze” (zapis w `prefs.json`, niezależnie od `pseudo_app` w manifeście).
 
 ### Okno szczegółów (`detail(ctx)`)
 
@@ -257,12 +308,27 @@ krawędzi.
 
 Przykład: `plugins/weather` ma ustawienie `auto_location` — po podaniu miasta w
 Ustawieniach wtyczka geokoduje je przez Open-Meteo i zwraca ikony, obrazek
-pogody oraz prognozę 7-dniową w `detail(ctx)`; układ karty (w tym kompaktowy w
+pogody, prognozę godzinową (24 h) i 14-dniową w `detail(ctx)`; układ karty (w tym kompaktowy w
 popupach) i okno szczegółów ustala libLuna.
 
-**Piaskownica:** `os`, `io`, `package`, `debug`, `require`, `dofile`,
-`loadfile`, `load`, `collectgarbage` są ustawione na `nil`. Wtyczka nie ma
-dostępu do plików ani procesów. Sieć jest tylko przez `luna.http_get`.
+**Piaskownica i limity:** `os`, `io`, `package`, `debug`, `require`, `dofile`,
+`loadfile`, `load` i `collectgarbage` są ustawione na `nil` — wtyczka nie ma
+dostępu do plików ani procesów. Pamięć jest ograniczona do 16 MiB, **czas
+wykonania jednego `render`/`detail` do 2 s** (pętla typu `while true do end`
+zostaje przerwana i pokazany jest błąd, bez zamrożenia powłoki), a skrypt
+wejściowy może mieć max 512 KiB. `luna.json_decode` przyjmuje tekst do 2 MiB.
+Sieć jest tylko przez `luna.http_get` (polityka opisana wyżej).
+
+**Przykład:** `plugins/resources` używa `luna.system()` do widżetu i okna
+szczegółów z CPU, GPU, RAM, dyskami i siecią.
+
+**Instalacja i rejestr:** archiwum z katalogu jest weryfikowane sumą `sha256` i
+musi mieć ten sam `id` co wpis w katalogu (żadnej podmiany wtyczki). Instalator
+odrzuca ścieżki `..`, dowiązania symboliczne/twarde, urządzenia, FIFO, duplikaty
+ścieżek, pliki ponad limity i `plugin.json` większy niż 256 KiB. Rejestr przy
+uploadzie odrzuca skrypty Lua używające `os.`, `io.`, `package.`, `debug.`,
+`require(`, `dofile(`, `loadfile(`, `loadstring(`, `load(`, `collectgarbage(` lub
+`string.dump` (skan pomija komentarze i napisy).
 
 ### Pola widgetu
 

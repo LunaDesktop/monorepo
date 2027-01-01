@@ -254,7 +254,7 @@ pub(crate) struct FtFace {
     /// Bitmap cache by glyph index (harfrust shaping).
     rasters_by_id: HashMap<(u32, u32), Arc<GlyphRaster>>,
     /// Font bytes when the face was opened from memory — they must outlive `face`.
-    _memory: Option<Arc<[u8]>>,
+    _memory: Option<luna_text::FontBytes>,
 }
 
 // SAFETY: dostęp do twarzy serializuje `Mutex` w `Face::Ft`, a FreeType pozwala
@@ -302,14 +302,14 @@ impl FtFace {
     ///
     /// Opens a face from the bytes shared with shaping; the `Arc` is kept alive
     /// in `memory` for as long as FreeType uses it.
-    pub(crate) fn open_shared(bytes: Arc<[u8]>) -> Option<Self> {
+    pub(crate) fn open_shared(bytes: luna_text::FontBytes) -> Option<Self> {
         let api = ft_api()?;
         if bytes.is_empty() {
             return None;
         }
         let mut library: FtLibraryPtr = ptr::null_mut();
         let mut face: FtFacePtr = ptr::null_mut();
-        // SAFETY: `bytes` żyje w `Arc` trzymanym niżej; FreeType tylko czyta.
+        // SAFETY: `bytes` żyje w `FontBytes` trzymanym niżej; FreeType tylko czyta.
         unsafe {
             if (api.init)(&mut library) != 0 {
                 return None;
@@ -733,11 +733,11 @@ pub(crate) struct GlyphRasterizer {
 
 impl GlyphRasterizer {
     /// Opens a rasterizer over font bytes shared with shaping.
-    pub(crate) fn open_shared(bytes: Arc<[u8]>) -> Option<Self> {
-        let raster = if let Some(ft) = FtFace::open_shared(Arc::clone(&bytes)) {
+    pub(crate) fn open_shared(bytes: luna_text::FontBytes) -> Option<Self> {
+        let raster = if let Some(ft) = FtFace::open_shared(bytes.clone()) {
             Raster::Ft(Mutex::new(ft))
         } else {
-            let font = Font::from_bytes(bytes.to_vec(), FontSettings::default()).ok()?;
+            let font = Font::from_bytes(&*bytes, FontSettings::default()).ok()?;
             Raster::Fd(font)
         };
         Some(Self { raster })
@@ -1002,7 +1002,7 @@ mod tests {
         let Some(face) = FontFace::from_file(path) else {
             return;
         };
-        let Some(rasterizer) = GlyphRasterizer::open_shared(Arc::clone(face.bytes())) else {
+        let Some(rasterizer) = GlyphRasterizer::open_shared(face.bytes().clone()) else {
             return;
         };
         let glyph = rasterizer.raster('A', 14.0).expect("glif 'A'");

@@ -26,7 +26,7 @@ use crate::{
         SeleneState,
     },
     ui,
-    wm::{WindowElement, WindowId, WindowRenderElement},
+    wm::{FullscreenSurface, WindowElement, WindowId, WindowRenderElement},
 };
 #[cfg(feature = "egl")]
 use smithay::backend::renderer::ImportEgl;
@@ -45,7 +45,7 @@ use smithay::{
             exporter::gbm::GbmFramebufferExporter,
             output::{DrmOutput, DrmOutputManager, DrmOutputRenderElements},
             CreateDrmNodeError, DrmAccessError, DrmDevice, DrmDeviceFd, DrmError, DrmEvent,
-            DrmEventMetadata, DrmEventTime, DrmNode, DrmSurface, NodeType,
+            DrmEventMetadata, DrmEventTime, DrmNode, DrmSurface, NodeType, VrrSupport,
         },
         egl::{self, context::ContextPriority, EGLDevice, EGLDisplay},
         input::InputEvent,
@@ -146,7 +146,7 @@ pub struct UdevData {
     ///
     /// Cursor buffer cache: `(image, integer scale, buffer)`. The theme may reuse
     /// one bitmap for several requested sizes, so the scale must be part of the key.
-    pointer_images: Vec<(xcursor::parser::Image, i32, MemoryRenderBuffer)>,
+    pointer_images: Vec<(usize, i32, MemoryRenderBuffer)>,
     pointer_element: PointerElement,
     #[cfg(feature = "debug")]
     fps_texture: Option<MultiTexture>,
@@ -674,7 +674,9 @@ pub fn run_udev(config: SeleneConfig) -> Result<(), Box<dyn std::error::Error>> 
      */
 
     while state.running.load(Ordering::SeqCst) {
-        let result = event_loop.dispatch(Some(Duration::from_millis(16)), &mut state);
+        // Wszystkie źródła (Wayland, libinput, udev, DRM, timery, IPC, XWayland)
+        // są w `calloop`, więc w bezruchu kompozytor śpi bez wybudzeń co 16 ms.
+        let result = event_loop.dispatch(None, &mut state);
         if result.is_err() {
             state.running.store(false, Ordering::SeqCst);
         } else {
@@ -784,6 +786,9 @@ struct SurfaceData {
         DrmDeviceFd,
     >,
     disable_direct_scanout: bool,
+    disable_hw_cursor: bool,
+    vrr_support: VrrSupport,
+    vrr_enabled: bool,
     /// Tryby zgłoszone przez złącze (pełne dane DRM do `use_mode`).
     modes: Vec<DrmMode>,
     #[cfg(feature = "debug")]
@@ -1274,18 +1279,30 @@ impl SeleneState<UdevData> {
             };
 
             let disable_direct_scanout = std::env::var("SELENE_DISABLE_DIRECT_SCANOUT").is_ok();
+            let disable_hw_cursor = std::env::var("SELENE_DISABLE_HW_CURSOR")
+                .ok()
+                .is_some_and(|v| matches!(v.trim(), "1" | "true" | "TRUE" | "on" | "ON"));
 
-            let dmabuf_feedback = drm_output.with_compositor(|compositor| {
+            let (dmabuf_feedback, vrr_support) = drm_output.with_compositor(|compositor| {
                 compositor.set_debug_flags(self.backend_data.debug_flags);
 
-                get_surface_dmabuf_feedback(
+                let vrr = compositor
+                    .vrr_supported(connector.handle())
+                    .unwrap_or(VrrSupport::NotSupported);
+
+                let feedback = get_surface_dmabuf_feedback(
                     self.backend_data.primary_gpu,
                     device.render_node,
                     node,
                     &mut self.backend_data.gpus,
                     compositor.surface(),
-                )
+                );
+                (feedback, vrr)
             });
+
+            if !matches!(vrr_support, VrrSupport::NotSupported) {
+                info!(output = %output.name(), ?vrr_support, "VRR (Adaptive Sync) dostępny");
+            }
 
             let surface = SurfaceData {
                 dh: self.display_handle.clone(),
@@ -1294,6 +1311,9 @@ impl SeleneState<UdevData> {
                 global: Some(global),
                 drm_output,
                 disable_direct_scanout,
+                disable_hw_cursor,
+                vrr_support,
+                vrr_enabled: false,
                 modes: connector.modes().to_vec(),
                 #[cfg(feature = "debug")]
                 fps: fps_ticker::Fps::default(),
@@ -1764,11 +1784,13 @@ impl SeleneState<UdevData> {
         // Load the cursor at the integer (ceil) scale and tag the buffer with it:
         // at 125% a 2× source is downsampled to 1.25× instead of upscaling 1×.
         let cursor_scale = output.current_scale().integer_scale().max(1);
-        self.backend_data.pointer_image.refresh();
-        let frame = self
+        if self.backend_data.pointer_image.refresh() {
+            self.backend_data.pointer_images.clear();
+        }
+        let (frame_idx, frame) = self
             .backend_data
             .pointer_image
-            .get_image(cursor_scale as u32, self.clock.now().into());
+            .get_image_ref(cursor_scale as u32, self.clock.now().into());
 
         let primary_gpu = self.backend_data.primary_gpu;
         let render_node = surface.render_node.unwrap_or(primary_gpu);
@@ -1785,8 +1807,8 @@ impl SeleneState<UdevData> {
         let pointer_images = &mut self.backend_data.pointer_images;
         let pointer_image = pointer_images
             .iter()
-            .find_map(|(image, scale, texture)| {
-                if image == &frame && *scale == cursor_scale {
+            .find_map(|(idx, scale, texture)| {
+                if *idx == frame_idx && *scale == cursor_scale {
                     Some(texture.clone())
                 } else {
                     None
@@ -1801,7 +1823,7 @@ impl SeleneState<UdevData> {
                     Transform::Normal,
                     None,
                 );
-                pointer_images.push((frame, cursor_scale, buffer.clone()));
+                pointer_images.push((frame_idx, cursor_scale, buffer.clone()));
                 buffer
             });
 
@@ -1835,6 +1857,19 @@ impl SeleneState<UdevData> {
             .position(|job| job.output == output.name())
             .map(|index| self.screencopy.jobs.remove(index));
 
+        let now_instant = Instant::now();
+        let output_width_px = output.current_mode().map(|m| m.size.w).unwrap_or(1920);
+        let workspace_slide_px = if let Some(tr) = self.workspace_transition {
+            let offset = tr.offset_px(now_instant, output_width_px);
+            if tr.is_finished(now_instant) {
+                self.workspace_transition = None;
+            }
+            offset
+        } else {
+            0
+        };
+        let workspace_animating = self.workspace_transition.is_some();
+
         let result = render_surface(
             surface,
             &mut renderer,
@@ -1859,6 +1894,7 @@ impl SeleneState<UdevData> {
                 .map(|(job, window)| (job.nonce, job.path.as_path(), window)),
             record,
             screencopy_job,
+            workspace_slide_px,
         );
         let reschedule = match result {
             Ok((has_rendered, states)) => {
@@ -1900,7 +1936,7 @@ impl SeleneState<UdevData> {
             }
         };
 
-        if reschedule || recording {
+        if reschedule || recording || workspace_animating {
             let output_refresh = match output.current_mode() {
                 Some(mode) => mode.refresh,
                 None => return,
@@ -1954,6 +1990,7 @@ fn render_surface<'a>(
     preview: Option<(u64, &std::path::Path, &WindowElement)>,
     record: Option<&mut crate::record::Recorder>,
     screencopy: Option<crate::handlers::screencopy::ScreencopyJob>,
+    workspace_slide_px: i32,
 ) -> Result<(bool, RenderElementStates), SwapBuffersError> {
     let output_geometry = space.output_geometry(output).unwrap();
     let scale = Scale::from(output.current_scale().fractional_scale());
@@ -2044,6 +2081,7 @@ fn render_surface<'a>(
         ),
         overview,
         region,
+        workspace_slide_px,
         renderer,
     );
 
@@ -2079,11 +2117,32 @@ fn render_surface<'a>(
         }
     }
 
-    let frame_mode = if surface.disable_direct_scanout {
-        FrameFlags::empty()
-    } else {
-        FrameFlags::DEFAULT
-    };
+    let fullscreen = output
+        .user_data()
+        .get::<FullscreenSurface>()
+        .and_then(FullscreenSurface::get)
+        .is_some();
+    let want_vrr = vrr_should_enable(vrr_policy(), surface.vrr_support, fullscreen);
+    if want_vrr != surface.vrr_enabled {
+        let applied = surface
+            .drm_output
+            .with_compositor(|compositor| compositor.use_vrr(want_vrr));
+        match applied {
+            Ok(()) => {
+                surface.vrr_enabled = want_vrr;
+                info!(output = %output.name(), enabled = want_vrr, "przełączono VRR");
+            }
+            Err(err) => {
+                debug!(output = %output.name(), ?err, "nie udało się przełączyć VRR");
+            }
+        }
+    }
+
+    let frame_mode = frame_flags_for(
+        surface.disable_direct_scanout,
+        surface.disable_hw_cursor,
+        surface.vrr_enabled,
+    );
     let (rendered, states) = surface
         .drm_output
         .render_frame(renderer, &elements, clear_color, frame_mode)
@@ -2127,6 +2186,56 @@ fn render_surface<'a>(
     Ok((rendered, states))
 }
 
+/// Polityka VRR (Adaptive Sync / FreeSync / G-Sync):
+/// domyślnie włączane bez modesetu na pełnym ekranie (`SELENE_VRR=off|fullscreen|always`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum VrrPolicy {
+    Off,
+    Fullscreen,
+    Always,
+}
+
+fn vrr_policy() -> VrrPolicy {
+    static POLICY: std::sync::OnceLock<VrrPolicy> = std::sync::OnceLock::new();
+    *POLICY.get_or_init(|| match std::env::var("SELENE_VRR").ok().as_deref().map(str::trim) {
+        Some("0" | "off" | "OFF" | "false" | "FALSE") => VrrPolicy::Off,
+        Some("1" | "always" | "ALWAYS" | "on" | "ON" | "true" | "TRUE") => VrrPolicy::Always,
+        _ => VrrPolicy::Fullscreen,
+    })
+}
+
+fn vrr_should_enable(policy: VrrPolicy, support: VrrSupport, fullscreen: bool) -> bool {
+    match policy {
+        VrrPolicy::Off => false,
+        VrrPolicy::Fullscreen => fullscreen && matches!(support, VrrSupport::Supported),
+        VrrPolicy::Always => {
+            matches!(support, VrrSupport::Supported | VrrSupport::RequiresModeset)
+        }
+    }
+}
+
+/// Flagi skanowania płaszczyzn DRM: nawet przy wyłączonym direct scanout
+/// zachowujemy sprzętową płaszczyznę kursora (`ALLOW_CURSOR_PLANE_SCANOUT`),
+/// chyba że wyłączono ją jawnie przez `SELENE_DISABLE_HW_CURSOR=1`.
+fn frame_flags_for(
+    disable_direct_scanout: bool,
+    disable_hw_cursor: bool,
+    vrr_enabled: bool,
+) -> FrameFlags {
+    let mut flags = if disable_direct_scanout {
+        FrameFlags::ALLOW_CURSOR_PLANE_SCANOUT
+    } else {
+        FrameFlags::DEFAULT
+    };
+    if disable_hw_cursor {
+        flags.remove(FrameFlags::ALLOW_CURSOR_PLANE_SCANOUT);
+    }
+    if vrr_enabled {
+        flags.insert(FrameFlags::SKIP_CURSOR_ONLY_UPDATES);
+    }
+    flags
+}
+
 /// Skala UI wyjścia: `SELENE_SCALE` (nadpisanie do testów) → `displays.conf`.
 ///
 /// `None` = skala natywna (1.0), czyli brak jawnego `OutputScale`.
@@ -2167,7 +2276,54 @@ fn gamma_ramp(size: u32, strength: f64) -> (Vec<u16>, Vec<u16>, Vec<u16>) {
 
 #[cfg(test)]
 mod tests {
-    use super::gamma_ramp;
+    use super::{frame_flags_for, gamma_ramp, vrr_should_enable, VrrPolicy};
+    use smithay::backend::drm::{compositor::FrameFlags, VrrSupport};
+
+    #[test]
+    fn hw_cursor_plane_stays_enabled_without_direct_scanout() {
+        let normal = frame_flags_for(false, false, false);
+        assert!(normal.contains(FrameFlags::ALLOW_CURSOR_PLANE_SCANOUT));
+        assert!(normal.contains(FrameFlags::ALLOW_PRIMARY_PLANE_SCANOUT));
+
+        let no_ds = frame_flags_for(true, false, false);
+        assert!(no_ds.contains(FrameFlags::ALLOW_CURSOR_PLANE_SCANOUT));
+        assert!(!no_ds.contains(FrameFlags::ALLOW_PRIMARY_PLANE_SCANOUT));
+
+        let no_cursor = frame_flags_for(false, true, false);
+        assert!(!no_cursor.contains(FrameFlags::ALLOW_CURSOR_PLANE_SCANOUT));
+
+        let vrr = frame_flags_for(false, false, true);
+        assert!(vrr.contains(FrameFlags::SKIP_CURSOR_ONLY_UPDATES));
+    }
+
+    #[test]
+    fn vrr_fullscreen_policy_avoids_modeset_and_desktop_flicker() {
+        assert!(!vrr_should_enable(
+            VrrPolicy::Fullscreen,
+            VrrSupport::Supported,
+            false
+        ));
+        assert!(vrr_should_enable(
+            VrrPolicy::Fullscreen,
+            VrrSupport::Supported,
+            true
+        ));
+        assert!(!vrr_should_enable(
+            VrrPolicy::Fullscreen,
+            VrrSupport::RequiresModeset,
+            true
+        ));
+        assert!(vrr_should_enable(
+            VrrPolicy::Always,
+            VrrSupport::RequiresModeset,
+            false
+        ));
+        assert!(!vrr_should_enable(
+            VrrPolicy::Off,
+            VrrSupport::Supported,
+            true
+        ));
+    }
 
     #[test]
     fn neutral_gamma_is_identity() {

@@ -279,14 +279,37 @@ impl SwapChoice {
 /// Bootloader.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Bootloader {
+    /// GRUB on UEFI, EXTLINUX on legacy BIOS.
     Grub,
+    /// systemd-boot (`bootctl`) — UEFI only.
+    SystemdBoot,
+    /// Limine — UEFI and legacy BIOS.
+    Limine,
     None,
 }
 
 impl Bootloader {
+    /// Choices offered for the current firmware (systemd-boot is UEFI-only).
+    pub const fn choices(uefi: bool) -> &'static [Bootloader] {
+        const UEFI: [Bootloader; 4] = [
+            Bootloader::Grub,
+            Bootloader::SystemdBoot,
+            Bootloader::Limine,
+            Bootloader::None,
+        ];
+        const BIOS: [Bootloader; 3] = [Bootloader::Grub, Bootloader::Limine, Bootloader::None];
+        if uefi {
+            &UEFI
+        } else {
+            &BIOS
+        }
+    }
+
     pub fn as_arg(self) -> &'static str {
         match self {
             Self::Grub => "grub",
+            Self::SystemdBoot => "systemd-boot",
+            Self::Limine => "limine",
             Self::None => "none",
         }
     }
@@ -294,7 +317,21 @@ impl Bootloader {
     pub fn label(self, i18n: &LunaI18n) -> String {
         match self {
             Self::Grub => i18n.tr("GRUB").to_owned(),
+            Self::SystemdBoot => "systemd-boot".to_owned(),
+            Self::Limine => "Limine".to_owned(),
             Self::None => i18n.tr("Do not install a boot loader").to_owned(),
+        }
+    }
+
+    /// Label shown on the form and summary with the real firmware target.
+    pub fn display_label(self, i18n: &LunaI18n, uefi: bool) -> String {
+        match self {
+            Self::Grub if uefi => format!("{} (UEFI)", self.label(i18n)),
+            // On legacy BIOS the backend installs EXTLINUX, not GRUB.
+            Self::Grub => "EXTLINUX (BIOS)".to_owned(),
+            Self::SystemdBoot => "systemd-boot (UEFI)".to_owned(),
+            Self::Limine => format!("Limine ({})", if uefi { "UEFI" } else { "BIOS" }),
+            Self::None => self.label(i18n),
         }
     }
 }
@@ -546,13 +583,10 @@ impl InstallPlan {
         } else {
             i18n.tr("No encryption").to_owned()
         };
-        let bootloader = if self.options.bootloader == Bootloader::None {
-            i18n.tr("Do not install a boot loader").to_owned()
-        } else if self.options.uefi {
-            format!("{} (UEFI)", self.options.bootloader.label(i18n))
-        } else {
-            format!("{} (BIOS)", self.options.bootloader.label(i18n))
-        };
+        let bootloader = self
+            .options
+            .bootloader
+            .display_label(i18n, self.options.uefi);
         let root_mode = match self.account.root_mode {
             RootMode::Locked => RootMode::Locked.label(i18n),
             RootMode::SamePassword => RootMode::SamePassword.label(i18n),
@@ -768,14 +802,76 @@ pub fn validate_options(options: &InstallOptions, i18n: &LunaI18n) -> Vec<Issue>
         )),
         _ => {}
     }
-    if options.bootloader == Bootloader::Grub && !crate::checks::in_path("grub-install") {
-        issues.push(Issue::new(
-            Field::Disk,
-            i18n.tr("grub-install is not available on this live image")
-                .to_owned(),
-        ));
+    match options.bootloader {
+        Bootloader::Grub if options.uefi => {
+            if !crate::checks::in_path("grub-install") {
+                issues.push(Issue::new(
+                    Field::Disk,
+                    i18n.tr("grub-install is not available on this live image")
+                        .to_owned(),
+                ));
+            }
+        }
+        Bootloader::Grub => {
+            if !crate::checks::in_path("extlinux") {
+                issues.push(Issue::new(
+                    Field::Disk,
+                    i18n.tr("extlinux is not available on this live image")
+                        .to_owned(),
+                ));
+            }
+        }
+        Bootloader::SystemdBoot => {
+            if !options.uefi {
+                issues.push(Issue::new(
+                    Field::Disk,
+                    i18n.tr("systemd-boot requires UEFI firmware").to_owned(),
+                ));
+            } else if !crate::checks::in_path("bootctl")
+                && !asset_exists(&[
+                    "/usr/lib/systemd/boot/efi/systemd-bootx64.efi",
+                    "/usr/share/systemd/boot/efi/systemd-bootx64.efi",
+                ])
+            {
+                issues.push(Issue::new(
+                    Field::Disk,
+                    i18n.tr("systemd-boot is not available on this live image")
+                        .to_owned(),
+                ));
+            }
+        }
+        Bootloader::Limine => {
+            let available = if options.uefi {
+                asset_exists(&[
+                    "/usr/share/limine/BOOTX64.EFI",
+                    "/usr/local/share/limine/BOOTX64.EFI",
+                ]) || crate::checks::in_path("limine")
+            } else {
+                crate::checks::in_path("limine")
+                    && asset_exists(&[
+                        "/usr/share/limine/limine-bios.sys",
+                        "/usr/local/share/limine/limine-bios.sys",
+                        "/usr/lib/limine/limine-bios.sys",
+                    ])
+            };
+            if !available {
+                issues.push(Issue::new(
+                    Field::Disk,
+                    i18n.tr("Limine is not available on this live image")
+                        .to_owned(),
+                ));
+            }
+        }
+        Bootloader::None => {}
     }
     issues
+}
+
+/// Whether any of the candidate payload files exists on the live image.
+fn asset_exists(candidates: &[&str]) -> bool {
+    candidates
+        .iter()
+        .any(|path| std::path::Path::new(path).is_file())
 }
 
 /// Waliduje plan z uwzględnieniem wolnego miejsca na dysku.
@@ -1128,6 +1224,26 @@ mod tests {
         assert!(args.contains("--disk /dev/sda"));
         assert!(!args.contains("tajne-haslo"));
         assert_eq!(plan.secrets()[0], "tajne-haslo");
+    }
+
+    #[test]
+    fn bootloader_choices_follow_firmware_and_use_explicit_labels() {
+        let i18n = crate::i18n::new("en");
+        let uefi = Bootloader::choices(true);
+        assert!(uefi.contains(&Bootloader::SystemdBoot));
+        assert!(uefi.contains(&Bootloader::Limine));
+        let bios = Bootloader::choices(false);
+        assert!(!bios.contains(&Bootloader::SystemdBoot));
+        assert!(bios.contains(&Bootloader::Limine));
+        assert_eq!(Bootloader::SystemdBoot.as_arg(), "systemd-boot");
+        assert_eq!(Bootloader::Limine.as_arg(), "limine");
+        assert_eq!(Bootloader::Grub.display_label(&i18n, true), "GRUB (UEFI)");
+        assert_eq!(Bootloader::Grub.display_label(&i18n, false), "EXTLINUX (BIOS)");
+        assert_eq!(
+            Bootloader::SystemdBoot.display_label(&i18n, true),
+            "systemd-boot (UEFI)"
+        );
+        assert_eq!(Bootloader::Limine.display_label(&i18n, false), "Limine (BIOS)");
     }
 
     #[test]

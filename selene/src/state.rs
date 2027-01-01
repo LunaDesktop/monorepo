@@ -513,6 +513,8 @@ pub struct SeleneState<BackendData: Backend + 'static> {
     /// Bieżący układ przestrzeni roboczych.
     pub workspace_layout: WorkspaceLayout,
     pub current_workspace: usize,
+    /// Active workspace-switch slide transition, if any.
+    pub workspace_transition: Option<crate::wm::workspace::WorkspaceTransition>,
     /// IPC socket path, removed when the compositor shuts down.
     /// Ścieżka gniazda IPC; usuwana przy zamknięciu kompozytora.
     pub ipc_path: Option<PathBuf>,
@@ -753,6 +755,7 @@ impl<BackendData: Backend + 'static> SeleneState<BackendData> {
             pending_initial_placement: HashMap::new(),
             workspace_layout,
             current_workspace: 0,
+            workspace_transition: None,
             ipc_path,
             control_path,
             overview: None,

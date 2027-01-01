@@ -8,13 +8,16 @@
 //! `popup-settings`, `popup-notifications`, `panel`) and returns a declarative
 //! widget table from Lua. The host paints it with the active theme; Lua never
 //! gets filesystem or process access. Network access is opt-in via the
-//! `"network"` permission (`luna.http_get`).
+//! `"network"` permission (`luna.http_get`) and read-only system metrics via
+//! the `"system"` permission (`luna.system()`).
 
 pub mod install;
 pub mod manifest;
 pub mod net;
 pub mod prefs;
+pub mod pseudo_app;
 pub mod runtime;
+pub mod system;
 pub mod ui;
 
 pub use install::{
@@ -28,6 +31,11 @@ pub use manifest::{
 pub use prefs::{
     apply_detail_style, apply_style, PluginPreference, PluginPrefs, StylePatch, WidgetPosition,
     WidgetStyle, PREFS_FILE,
+};
+pub use pseudo_app::{
+    default_apps_dir, desktop_entry as pseudo_app_desktop_entry,
+    desktop_file_name as pseudo_app_desktop_file, pseudo_app_enabled, pseudo_app_id,
+    sync_pseudo_apps, sync_pseudo_apps_in, DESKTOP_PREFIX,
 };
 pub use runtime::{
     load_plugin_default_style, load_plugin_locale, load_plugin_placement_style, DetailRow,

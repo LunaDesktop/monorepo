@@ -1,0 +1,13 @@
+{
+  "title": "Currency Rates",
+  "rates": "Exchange rates",
+  "table": "Table",
+  "effective_date": "Effective date",
+  "rate_line": "1 {code} = {mid} PLN",
+  "settings.codes": "Currency codes",
+  "settings.codes_desc": "Comma-separated ISO codes from NBP table A (e.g. EUR,USD,CHF).",
+  "error_network": "Missing network permission",
+  "error_connection": "NBP service unavailable",
+  "error_api": "Invalid NBP response",
+  "empty": "No matching currencies in table A"
+}

@@ -96,11 +96,8 @@ pub fn load_path(path: &Path) -> Option<ImageData> {
 /// `None` when bytes are not a valid PNG or memory is insufficient.
 pub fn decode_png(bytes: &[u8]) -> Option<ImageData> {
     let pixmap = Pixmap::decode_png(bytes).ok()?;
-    Some(ImageData::new(
-        pixmap.width(),
-        pixmap.height(),
-        pixmap.data().to_vec(),
-    ))
+    let (w, h) = (pixmap.width(), pixmap.height());
+    Some(ImageData::new(w, h, pixmap.take()))
 }
 
 /// Encodes straight RGBA8 bytes as a PNG.
@@ -151,7 +148,7 @@ pub fn cover(src: &ImageData, w: u32, h: u32) -> ImageData {
     for px in dst.data_mut().chunks_exact_mut(4) {
         px[3] = 0xff;
     }
-    ImageData::new(w, h, dst.data().to_vec())
+    ImageData::new(w, h, dst.take())
 }
 
 #[cfg(test)]

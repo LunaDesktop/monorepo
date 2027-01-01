@@ -15,6 +15,71 @@ use crate::path_cache::PathCache;
 use crate::scene::{DrawCommand, ImageData, Scene};
 use crate::text::TextEngine;
 
+/// Physical pixel clipping rectangle (`[x0, x1) × [y0, y1)`), clamped to the pixmap.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Scissor {
+    x0: i32,
+    y0: i32,
+    x1: i32,
+    y1: i32,
+}
+
+impl Scissor {
+    fn full(w: u32, h: u32) -> Self {
+        Self {
+            x0: 0,
+            y0: 0,
+            x1: w as i32,
+            y1: h as i32,
+        }
+    }
+
+    fn from_logical(rect: Rect, scale: f64, w: u32, h: u32) -> Self {
+        let (dw, dh) = (w as f64, h as f64);
+        let x0 = (rect.x() * scale).round().clamp(0.0, dw) as i32;
+        let y0 = (rect.y() * scale).round().clamp(0.0, dh) as i32;
+        let x1 = (rect.right() * scale).round().clamp(0.0, dw) as i32;
+        let y1 = (rect.bottom() * scale).round().clamp(0.0, dh) as i32;
+        Self { x0, y0, x1, y1 }
+    }
+
+    fn from_logical_conservative(rect: Rect, scale: f64, w: u32, h: u32, pad: i32) -> Self {
+        let x0 = ((rect.x() * scale).floor() as i32 - pad).clamp(0, w as i32);
+        let y0 = ((rect.y() * scale).floor() as i32 - pad).clamp(0, h as i32);
+        let x1 = ((rect.right() * scale).ceil() as i32 + pad).clamp(0, w as i32);
+        let y1 = ((rect.bottom() * scale).ceil() as i32 + pad).clamp(0, h as i32);
+        Self { x0, y0, x1, y1 }
+    }
+
+    fn intersect(self, other: Self) -> Self {
+        Self {
+            x0: self.x0.max(other.x0),
+            y0: self.y0.max(other.y0),
+            x1: self.x1.min(other.x1),
+            y1: self.y1.min(other.y1),
+        }
+    }
+
+    #[inline]
+    fn is_empty(self) -> bool {
+        self.x0 >= self.x1 || self.y0 >= self.y1
+    }
+
+    #[inline]
+    fn is_full(self, w: u32, h: u32) -> bool {
+        self.x0 == 0 && self.y0 == 0 && self.x1 == w as i32 && self.y1 == h as i32
+    }
+
+    fn to_text_clip(self) -> crate::text::ClipRect {
+        crate::text::ClipRect {
+            x0: i64::from(self.x0),
+            y0: i64::from(self.y0),
+            x1: i64::from(self.x1),
+            y1: i64::from(self.y1),
+        }
+    }
+}
+
 /// Software renderer: holds its own pixel buffer.
 pub struct SoftwareRenderer {
     pixmap: Pixmap,
@@ -24,6 +89,14 @@ pub struct SoftwareRenderer {
     ///
     /// Whether the text engine uses a fixed-width font (terminal/editor).
     mono: bool,
+    /// Reusable clip mask (allocated lazily only for rounded clips or tiny-skia fallbacks).
+    clip_mask: Option<Mask>,
+    /// Bounding box of non-zero pixels in `clip_mask` so clearing avoids zeroing the whole buffer.
+    mask_dirty: Option<(u32, u32, u32, u32)>,
+    /// Whether `pixmap` holds a valid previous frame for incremental `draw_damage`.
+    has_frame: bool,
+    /// Physical rectangle actually touched by the last draw (for narrowing `diff_bounds_in`).
+    last_damage: Option<Rect>,
 }
 
 impl SoftwareRenderer {
@@ -34,6 +107,10 @@ impl SoftwareRenderer {
             text: TextEngine::system(),
             paths: PathCache::new(),
             mono: false,
+            clip_mask: None,
+            mask_dirty: None,
+            has_frame: false,
+            last_damage: None,
         }
     }
 
@@ -44,6 +121,10 @@ impl SoftwareRenderer {
             text: TextEngine::mono(),
             paths: PathCache::new(),
             mono: true,
+            clip_mask: None,
+            mask_dirty: None,
+            has_frame: false,
+            last_damage: None,
         }
     }
 
@@ -51,6 +132,10 @@ impl SoftwareRenderer {
     pub fn resize(&mut self, width: u32, height: u32) {
         if self.pixmap.width() != width.max(1) || self.pixmap.height() != height.max(1) {
             self.pixmap = Pixmap::new(width.max(1), height.max(1)).expect("buffer reallocation");
+            self.clip_mask = None;
+            self.mask_dirty = None;
+            self.has_frame = false;
+            self.last_damage = None;
         }
     }
 
@@ -98,158 +183,112 @@ impl SoftwareRenderer {
 
     /// Rasterizes the scene. `scale` converts the scene's logical pixels to physical.
     pub fn draw(&mut self, scene: &Scene, scale: f64, background: Color) {
+        self.draw_with_damage(scene, scale, background, None);
+    }
+
+    /// Rasterizes only the `damage` region when a previous frame is already present.
+    pub fn draw_damage(
+        &mut self,
+        scene: &Scene,
+        scale: f64,
+        background: Color,
+        damage: Option<Rect>,
+    ) {
+        let effective_damage = if self.has_frame { damage } else { None };
+        self.draw_with_damage(scene, scale, background, effective_damage);
+    }
+
+    fn draw_with_damage(
+        &mut self,
+        scene: &Scene,
+        scale: f64,
+        background: Color,
+        damage: Option<Rect>,
+    ) {
         let SoftwareRenderer {
             pixmap,
             text,
             paths,
             mono: _,
+            clip_mask,
+            mask_dirty,
+            has_frame,
+            last_damage,
         } = self;
+        let (pw, ph) = (pixmap.width(), pixmap.height());
         let scale = Scale::new(scale);
-        let transform = Transform::from_scale(scale.factor() as f32, scale.factor() as f32);
+        let k = scale.factor();
+        let transform = Transform::from_scale(k as f32, k as f32);
+        let full_scissor = Scissor::full(pw, ph);
+
+        let damage_scissor = match damage {
+            Some(d) => {
+                if d.width() <= 0.0 || d.height() <= 0.0 {
+                    *last_damage = Some(Rect::ZERO);
+                    return;
+                }
+                let ds = Scissor::from_logical_conservative(d, k, pw, ph, 2);
+                if ds.is_empty() {
+                    *last_damage = Some(Rect::ZERO);
+                    return;
+                }
+                if ds.is_full(pw, ph) {
+                    None
+                } else {
+                    Some(ds)
+                }
+            }
+            None => None,
+        };
+        let base_scissor = damage_scissor.unwrap_or(full_scissor);
+        *last_damage = damage_scissor.map(|ds| {
+            Rect::from_xywh(
+                f64::from(ds.x0),
+                f64::from(ds.y0),
+                f64::from(ds.x1 - ds.x0),
+                f64::from(ds.y1 - ds.y0),
+            )
+        });
 
         // Gdy scena zaczyna się od tła pokrywającego cały bufor, wypełnianie kolorem
         // jest zbyteczne — tło i tak nadpisze wszystkie piksele.
         let bg_covers = scene.commands().iter().any(|c| {
             matches!(c, DrawCommand::Background { data }
-                if data.width == pixmap.width() && data.height == pixmap.height())
+                if data.width == pw && data.height == ph)
         });
         if !bg_covers {
-            pixmap.fill(ts_color(background));
+            match damage_scissor {
+                Some(ds) => clear_scissor(pixmap, ds, background),
+                None => pixmap.fill(ts_color(background)),
+            }
         }
 
         let mut clip_stack: Vec<(Rect, f64)> = Vec::new();
-        let mut mask: Option<Mask> = None;
+        let mut active_scissor = base_scissor;
+        let mut has_rounded_clip = false;
+        // Whether `clip_mask` currently reflects `(clip_stack.last(), damage_scissor)`.
+        let mut mask_ready = false;
+
+        let recompute_clip = |clip_stack: &[(Rect, f64)],
+                              active_scissor: &mut Scissor,
+                              has_rounded_clip: &mut bool,
+                              mask_ready: &mut bool| {
+            *mask_ready = false;
+            match clip_stack.last().copied() {
+                Some((rect, radius)) => {
+                    *active_scissor =
+                        base_scissor.intersect(Scissor::from_logical(rect, k, pw, ph));
+                    *has_rounded_clip = radius > 0.0;
+                }
+                None => {
+                    *active_scissor = base_scissor;
+                    *has_rounded_clip = false;
+                }
+            }
+        };
 
         for cmd in scene.commands() {
             match cmd {
-                DrawCommand::FillRect { rect, color } => {
-                    // Ścieżka dla zwykłego prostokąta to zbędny narzut: tiny-skia
-                    // ma szybkie `fill_rect` (skan linii, bez budowania `Path`).
-                    if color.a > 0.0 {
-                        // Jednolity, osiowo wyrównany prostokąt (tak rysujemy tło,
-                        // przygaszenie okien i paski) blendujemy bezpośrednio —
-                        // pomijamy generyczny pipeline tiny-skia z f32 na piksel.
-                        if !fast_solid_rect(pixmap, *rect, *color, scale.factor(), mask.as_ref()) {
-                            if let Some(r) = ts_rect(*rect) {
-                                pixmap.fill_rect(r, &paint_rect(*color), transform, mask.as_ref());
-                            }
-                        }
-                    }
-                }
-                DrawCommand::FillRoundedRect {
-                    rect,
-                    radius,
-                    color,
-                } => {
-                    if *radius <= 0.0 {
-                        if color.a > 0.0 {
-                            if !fast_solid_rect(
-                                pixmap,
-                                *rect,
-                                *color,
-                                scale.factor(),
-                                mask.as_ref(),
-                            ) {
-                                if let Some(r) = ts_rect(*rect) {
-                                    pixmap.fill_rect(
-                                        r,
-                                        &paint_rect(*color),
-                                        transform,
-                                        mask.as_ref(),
-                                    );
-                                }
-                            }
-                        }
-                    } else if !fast_rounded_fill(
-                        pixmap,
-                        *rect,
-                        *radius,
-                        *color,
-                        scale.factor(),
-                        mask.as_ref(),
-                    ) {
-                        if let Some(path) = paths.rect(*rect, *radius) {
-                            fill(pixmap, path, *color, transform, mask.as_ref());
-                        }
-                    }
-                }
-                DrawCommand::StrokeRoundedRect {
-                    rect,
-                    radius,
-                    width,
-                    color,
-                } => {
-                    if !fast_rounded_stroke(
-                        pixmap,
-                        *rect,
-                        *radius,
-                        *width,
-                        *color,
-                        scale.factor(),
-                        mask.as_ref(),
-                    ) {
-                        if let Some(path) = paths.rect(*rect, *radius) {
-                            stroke(pixmap, path, *width, *color, transform, mask.as_ref());
-                        }
-                    }
-                }
-                DrawCommand::StrokeLine {
-                    from,
-                    to,
-                    width,
-                    color,
-                } => {
-                    if color.a > 0.0 && *width > 0.0 {
-                        if let Some(path) = paths.line(*from, *to) {
-                            let stroke = Stroke {
-                                width: *width as f32,
-                                line_cap: LineCap::Round,
-                                line_join: LineJoin::Round,
-                                ..Default::default()
-                            };
-                            pixmap.stroke_path(
-                                path,
-                                &paint(*color),
-                                &stroke,
-                                transform,
-                                mask.as_ref(),
-                            );
-                        }
-                    }
-                }
-                DrawCommand::FillCircle {
-                    center,
-                    radius,
-                    color,
-                } => {
-                    if let Some(path) = paths.circle(*center, *radius) {
-                        fill(pixmap, path, *color, transform, mask.as_ref());
-                    }
-                }
-                DrawCommand::StrokeCircle {
-                    center,
-                    radius,
-                    width,
-                    color,
-                } => {
-                    if let Some(path) = paths.circle(*center, *radius) {
-                        stroke(pixmap, path, *width, *color, transform, mask.as_ref());
-                    }
-                }
-                DrawCommand::StrokePolyline {
-                    points,
-                    width,
-                    color,
-                } => {
-                    if let Some(path) = paths.polyline(points) {
-                        stroke(pixmap, path, *width, *color, transform, mask.as_ref());
-                    }
-                }
-                DrawCommand::FillPolygon { points, color } => {
-                    if let Some(path) = paths.polygon(points) {
-                        fill(pixmap, path, *color, transform, mask.as_ref());
-                    }
-                }
                 DrawCommand::PushClip { rect } => {
                     let (effective, radius) = match clip_stack.last() {
                         Some((current, _)) => {
@@ -258,9 +297,12 @@ impl SoftwareRenderer {
                         None => (*rect, 0.0),
                     };
                     clip_stack.push((effective, radius));
-                    mask = paths
-                        .rect(effective, radius)
-                        .and_then(|path| build_mask(pixmap, path, transform));
+                    recompute_clip(
+                        &clip_stack,
+                        &mut active_scissor,
+                        &mut has_rounded_clip,
+                        &mut mask_ready,
+                    );
                 }
                 DrawCommand::PushClipRounded { rect, radius } => {
                     let (effective, effective_radius) = match clip_stack.last() {
@@ -280,28 +322,400 @@ impl SoftwareRenderer {
                         None => (*rect, *radius),
                     };
                     clip_stack.push((effective, effective_radius));
-                    mask = paths
-                        .rect(effective, effective_radius)
-                        .and_then(|path| build_mask(pixmap, path, transform));
+                    recompute_clip(
+                        &clip_stack,
+                        &mut active_scissor,
+                        &mut has_rounded_clip,
+                        &mut mask_ready,
+                    );
                 }
                 DrawCommand::PopClip => {
                     clip_stack.pop();
-                    mask = clip_stack.last().copied().and_then(|(rect, radius)| {
-                        paths
-                            .rect(rect, radius)
-                            .and_then(|path| build_mask(pixmap, path, transform))
-                    });
+                    recompute_clip(
+                        &clip_stack,
+                        &mut active_scissor,
+                        &mut has_rounded_clip,
+                        &mut mask_ready,
+                    );
+                }
+                _ if active_scissor.is_empty() => continue,
+                DrawCommand::FillRect { rect, color } => {
+                    if color.a > 0.0 {
+                        let mask_ref = if has_rounded_clip {
+                            ensure_clip_mask(
+                                clip_mask,
+                                mask_dirty,
+                                &mut mask_ready,
+                                pw,
+                                ph,
+                                active_scissor,
+                                clip_stack.last().copied(),
+                                paths,
+                                transform,
+                            )
+                        } else {
+                            None
+                        };
+                        if !fast_solid_rect(pixmap, *rect, *color, k, active_scissor, mask_ref) {
+                            let fallback_mask = if !active_scissor.is_full(pw, ph)
+                                || has_rounded_clip
+                            {
+                                ensure_clip_mask(
+                                    clip_mask,
+                                    mask_dirty,
+                                    &mut mask_ready,
+                                    pw,
+                                    ph,
+                                    active_scissor,
+                                    clip_stack.last().copied(),
+                                    paths,
+                                    transform,
+                                )
+                            } else {
+                                None
+                            };
+                            if let Some(r) = ts_rect(*rect) {
+                                pixmap.fill_rect(r, &paint_rect(*color), transform, fallback_mask);
+                            }
+                        }
+                    }
+                }
+                DrawCommand::FillRoundedRect {
+                    rect,
+                    radius,
+                    color,
+                } => {
+                    if color.a <= 0.0 {
+                        continue;
+                    }
+                    let mask_ref = if has_rounded_clip {
+                        ensure_clip_mask(
+                            clip_mask,
+                            mask_dirty,
+                            &mut mask_ready,
+                            pw,
+                            ph,
+                            active_scissor,
+                            clip_stack.last().copied(),
+                            paths,
+                            transform,
+                        )
+                    } else {
+                        None
+                    };
+                    if *radius <= 0.0 {
+                        if !fast_solid_rect(pixmap, *rect, *color, k, active_scissor, mask_ref) {
+                            let fallback_mask = if !active_scissor.is_full(pw, ph)
+                                || has_rounded_clip
+                            {
+                                ensure_clip_mask(
+                                    clip_mask,
+                                    mask_dirty,
+                                    &mut mask_ready,
+                                    pw,
+                                    ph,
+                                    active_scissor,
+                                    clip_stack.last().copied(),
+                                    paths,
+                                    transform,
+                                )
+                            } else {
+                                None
+                            };
+                            if let Some(r) = ts_rect(*rect) {
+                                pixmap.fill_rect(r, &paint_rect(*color), transform, fallback_mask);
+                            }
+                        }
+                    } else if !fast_rounded_fill(
+                        pixmap,
+                        *rect,
+                        *radius,
+                        *color,
+                        k,
+                        active_scissor,
+                        mask_ref,
+                    ) {
+                        let fallback_mask =
+                            if !active_scissor.is_full(pw, ph) || has_rounded_clip {
+                                ensure_clip_mask(
+                                    clip_mask,
+                                    mask_dirty,
+                                    &mut mask_ready,
+                                    pw,
+                                    ph,
+                                    active_scissor,
+                                    clip_stack.last().copied(),
+                                    paths,
+                                    transform,
+                                )
+                            } else {
+                                None
+                            };
+                        if let Some(path) = paths.rect(*rect, *radius) {
+                            fill(pixmap, path, *color, transform, fallback_mask);
+                        }
+                    }
+                }
+                DrawCommand::StrokeRoundedRect {
+                    rect,
+                    radius,
+                    width,
+                    color,
+                } => {
+                    if color.a <= 0.0 || *width <= 0.0 {
+                        continue;
+                    }
+                    let mask_ref = if has_rounded_clip {
+                        ensure_clip_mask(
+                            clip_mask,
+                            mask_dirty,
+                            &mut mask_ready,
+                            pw,
+                            ph,
+                            active_scissor,
+                            clip_stack.last().copied(),
+                            paths,
+                            transform,
+                        )
+                    } else {
+                        None
+                    };
+                    if !fast_rounded_stroke(
+                        pixmap,
+                        *rect,
+                        *radius,
+                        *width,
+                        *color,
+                        k,
+                        active_scissor,
+                        mask_ref,
+                    ) {
+                        let fallback_mask =
+                            if !active_scissor.is_full(pw, ph) || has_rounded_clip {
+                                ensure_clip_mask(
+                                    clip_mask,
+                                    mask_dirty,
+                                    &mut mask_ready,
+                                    pw,
+                                    ph,
+                                    active_scissor,
+                                    clip_stack.last().copied(),
+                                    paths,
+                                    transform,
+                                )
+                            } else {
+                                None
+                            };
+                        if let Some(path) = paths.rect(*rect, *radius) {
+                            stroke(pixmap, path, *width, *color, transform, fallback_mask);
+                        }
+                    }
+                }
+                DrawCommand::StrokeLine {
+                    from,
+                    to,
+                    width,
+                    color,
+                } => {
+                    if color.a > 0.0 && *width > 0.0 {
+                        if let Some(ds) = damage_scissor {
+                            let pad = *width * 0.5 + 2.0;
+                            let bbox = Rect::from_xywh(
+                                from.x.min(to.x) - pad,
+                                from.y.min(to.y) - pad,
+                                (from.x - to.x).abs() + 2.0 * pad,
+                                (from.y - to.y).abs() + 2.0 * pad,
+                            );
+                            if ds
+                                .intersect(Scissor::from_logical_conservative(bbox, k, pw, ph, 1))
+                                .is_empty()
+                            {
+                                continue;
+                            }
+                        }
+                        let mask_ref = if !active_scissor.is_full(pw, ph) || has_rounded_clip {
+                            ensure_clip_mask(
+                                clip_mask,
+                                mask_dirty,
+                                &mut mask_ready,
+                                pw,
+                                ph,
+                                active_scissor,
+                                clip_stack.last().copied(),
+                                paths,
+                                transform,
+                            )
+                        } else {
+                            None
+                        };
+                        if let Some(path) = paths.line(*from, *to) {
+                            let stroke = Stroke {
+                                width: *width as f32,
+                                line_cap: LineCap::Round,
+                                line_join: LineJoin::Round,
+                                ..Default::default()
+                            };
+                            pixmap.stroke_path(path, &paint(*color), &stroke, transform, mask_ref);
+                        }
+                    }
+                }
+                DrawCommand::FillCircle {
+                    center,
+                    radius,
+                    color,
+                } => {
+                    if color.a <= 0.0 || *radius <= 0.0 {
+                        continue;
+                    }
+                    if let Some(ds) = damage_scissor {
+                        let bbox = Rect::from_xywh(
+                            center.x - *radius,
+                            center.y - *radius,
+                            2.0 * *radius,
+                            2.0 * *radius,
+                        );
+                        if ds
+                            .intersect(Scissor::from_logical_conservative(bbox, k, pw, ph, 1))
+                            .is_empty()
+                        {
+                            continue;
+                        }
+                    }
+                    let mask_ref = if !active_scissor.is_full(pw, ph) || has_rounded_clip {
+                        ensure_clip_mask(
+                            clip_mask,
+                            mask_dirty,
+                            &mut mask_ready,
+                            pw,
+                            ph,
+                            active_scissor,
+                            clip_stack.last().copied(),
+                            paths,
+                            transform,
+                        )
+                    } else {
+                        None
+                    };
+                    if let Some(path) = paths.circle(*center, *radius) {
+                        fill(pixmap, path, *color, transform, mask_ref);
+                    }
+                }
+                DrawCommand::StrokeCircle {
+                    center,
+                    radius,
+                    width,
+                    color,
+                } => {
+                    if color.a <= 0.0 || *radius <= 0.0 || *width <= 0.0 {
+                        continue;
+                    }
+                    if let Some(ds) = damage_scissor {
+                        let r = *radius + *width * 0.5 + 1.0;
+                        let bbox = Rect::from_xywh(center.x - r, center.y - r, 2.0 * r, 2.0 * r);
+                        if ds
+                            .intersect(Scissor::from_logical_conservative(bbox, k, pw, ph, 1))
+                            .is_empty()
+                        {
+                            continue;
+                        }
+                    }
+                    let mask_ref = if !active_scissor.is_full(pw, ph) || has_rounded_clip {
+                        ensure_clip_mask(
+                            clip_mask,
+                            mask_dirty,
+                            &mut mask_ready,
+                            pw,
+                            ph,
+                            active_scissor,
+                            clip_stack.last().copied(),
+                            paths,
+                            transform,
+                        )
+                    } else {
+                        None
+                    };
+                    if let Some(path) = paths.circle(*center, *radius) {
+                        stroke(pixmap, path, *width, *color, transform, mask_ref);
+                    }
+                }
+                DrawCommand::StrokePolyline {
+                    points,
+                    width,
+                    color,
+                } => {
+                    if color.a <= 0.0 || *width <= 0.0 || points.len() < 2 {
+                        continue;
+                    }
+                    if let Some(ds) = damage_scissor {
+                        if let Some(bbox) = crate::scene::command_area(cmd, text) {
+                            if ds
+                                .intersect(Scissor::from_logical_conservative(bbox, k, pw, ph, 1))
+                                .is_empty()
+                            {
+                                continue;
+                            }
+                        }
+                    }
+                    let mask_ref = if !active_scissor.is_full(pw, ph) || has_rounded_clip {
+                        ensure_clip_mask(
+                            clip_mask,
+                            mask_dirty,
+                            &mut mask_ready,
+                            pw,
+                            ph,
+                            active_scissor,
+                            clip_stack.last().copied(),
+                            paths,
+                            transform,
+                        )
+                    } else {
+                        None
+                    };
+                    if let Some(path) = paths.polyline(points) {
+                        stroke(pixmap, path, *width, *color, transform, mask_ref);
+                    }
+                }
+                DrawCommand::FillPolygon { points, color } => {
+                    if color.a <= 0.0 || points.len() < 3 {
+                        continue;
+                    }
+                    if let Some(ds) = damage_scissor {
+                        if let Some(bbox) = crate::scene::command_area(cmd, text) {
+                            if ds
+                                .intersect(Scissor::from_logical_conservative(bbox, k, pw, ph, 1))
+                                .is_empty()
+                            {
+                                continue;
+                            }
+                        }
+                    }
+                    let mask_ref = if !active_scissor.is_full(pw, ph) || has_rounded_clip {
+                        ensure_clip_mask(
+                            clip_mask,
+                            mask_dirty,
+                            &mut mask_ready,
+                            pw,
+                            ph,
+                            active_scissor,
+                            clip_stack.last().copied(),
+                            paths,
+                            transform,
+                        )
+                    } else {
+                        None
+                    };
+                    if let Some(path) = paths.polygon(points) {
+                        fill(pixmap, path, *color, transform, mask_ref);
+                    }
                 }
                 DrawCommand::Text(run) => {
-                    let (w, h) = (pixmap.width() as usize, pixmap.height() as usize);
+                    let (w, h) = (pw as usize, ph as usize);
                     // Tekst nie korzysta z maski kształtów — obcinamy wprost piksele.
-                    let k = scale.factor();
-                    let clip = clip_stack.last().map(|(r, _)| crate::text::ClipRect {
-                        x0: (r.x() * k).floor() as i64,
-                        y0: (r.y() * k).floor() as i64,
-                        x1: (r.right() * k).ceil() as i64,
-                        y1: (r.bottom() * k).ceil() as i64,
-                    });
+                    let clip = if !active_scissor.is_full(pw, ph) {
+                        Some(active_scissor.to_text_clip())
+                    } else {
+                        None
+                    };
                     text.draw_style(
                         pixmap.data_mut(),
                         w,
@@ -313,7 +727,7 @@ impl SoftwareRenderer {
                         run.weight,
                         run.italic,
                         run.color,
-                        scale.factor(),
+                        k,
                         clip,
                     );
                 }
@@ -326,55 +740,88 @@ impl SoftwareRenderer {
                     else {
                         continue;
                     };
-                    let k = scale.factor() as f32;
-                    let is_1to1 = (scale.factor() - 1.0).abs() < 0.001
+                    let kf = k as f32;
+                    let is_1to1 = (k - 1.0).abs() < 0.001
                         && (rect.width().round() as u32) == data.width
                         && (rect.height().round() as u32) == data.height;
 
                     if is_1to1 && data.opaque {
                         let (px, py) = (
-                            (rect.x() * k as f64).round() as i32,
-                            (rect.y() * k as f64).round() as i32,
+                            (rect.x() * k).round() as i32,
+                            (rect.y() * k).round() as i32,
                         );
-                        match mask.as_ref() {
-                            // Nieprzezroczysty obraz pod clipem: nadal można pominąć
-                            // generyczny pipeline tiny-skia i blendować tylko piksele
-                            // objęte maską (większość bufora to pełne krycie → kopiowanie).
-                            Some(m) => blit_opaque_masked(pixmap, data, px, py, m),
-                            None => blit_opaque(pixmap, data, px, py),
-                        }
+                        let mask_ref = if has_rounded_clip {
+                            ensure_clip_mask(
+                                clip_mask,
+                                mask_dirty,
+                                &mut mask_ready,
+                                pw,
+                                ph,
+                                active_scissor,
+                                clip_stack.last().copied(),
+                                paths,
+                                transform,
+                            )
+                        } else {
+                            None
+                        };
+                        blit_opaque_impl(pixmap, data, px, py, active_scissor, mask_ref);
                         continue;
                     }
 
-                    if is_1to1 && mask.is_none() && data.sparse {
+                    if is_1to1 && !has_rounded_clip && data.sparse {
                         // Rzadki obraz (panel, popup): większość pikseli ma `alpha == 0`.
                         // Blit z pomijaniem zer jest znacznie tańszy niż blendowanie
                         // całego prostokąta 1920×680 (~7 ms/klatkę).
                         blend_sparse(
                             pixmap,
                             data,
-                            (rect.x() * k as f64).round() as i32,
-                            (rect.y() * k as f64).round() as i32,
+                            (rect.x() * k).round() as i32,
+                            (rect.y() * k).round() as i32,
+                            active_scissor,
                         );
                         continue;
                     }
 
-                    if is_1to1 && mask.is_none() {
+                    if is_1to1 && active_scissor.is_full(pw, ph) && !has_rounded_clip {
                         // Błyskawiczna ścieżka tiny-skia: bezpośredni blit zoptymalizowany pod SIMD
                         // bez narzutu macierzy transformacji i interpolacji.
                         pixmap.draw_pixmap(
-                            (rect.x() * k as f64).round() as i32,
-                            (rect.y() * k as f64).round() as i32,
+                            (rect.x() * k).round() as i32,
+                            (rect.y() * k).round() as i32,
                             src,
                             &PixmapPaint::default(),
                             Transform::identity(),
                             None,
                         );
                     } else {
-                        let sx = (rect.width() as f32 / data.width as f32) * k;
-                        let sy = (rect.height() as f32 / data.height as f32) * k;
+                        if let Some(ds) = damage_scissor {
+                            if ds
+                                .intersect(Scissor::from_logical_conservative(*rect, k, pw, ph, 1))
+                                .is_empty()
+                            {
+                                continue;
+                            }
+                        }
+                        let mask_ref = if !active_scissor.is_full(pw, ph) || has_rounded_clip {
+                            ensure_clip_mask(
+                                clip_mask,
+                                mask_dirty,
+                                &mut mask_ready,
+                                pw,
+                                ph,
+                                active_scissor,
+                                clip_stack.last().copied(),
+                                paths,
+                                transform,
+                            )
+                        } else {
+                            None
+                        };
+                        let sx = (rect.width() as f32 / data.width as f32) * kf;
+                        let sy = (rect.height() as f32 / data.height as f32) * kf;
                         let t = Transform::from_scale(sx, sy)
-                            .post_translate(rect.x() as f32 * k, rect.y() as f32 * k);
+                            .post_translate(rect.x() as f32 * kf, rect.y() as f32 * kf);
                         let paint = PixmapPaint {
                             quality: if data.nearest {
                                 FilterQuality::Nearest
@@ -383,19 +830,34 @@ impl SoftwareRenderer {
                             },
                             ..PixmapPaint::default()
                         };
-                        pixmap.draw_pixmap(0, 0, src, &paint, t, mask.as_ref());
+                        pixmap.draw_pixmap(0, 0, src, &paint, t, mask_ref);
                     }
                 }
                 DrawCommand::ImageDmabuf { rect, .. } => {
                     // CPU nie potrafi odczytać dmabuf — rysujemy neutralny zastępczy
                     // prostokąt. W praktyce Selene ogłasza dmabuf tylko z GPU.
                     if rect.width() > 0.0 && rect.height() > 0.0 {
+                        let mask_ref = if !active_scissor.is_full(pw, ph) || has_rounded_clip {
+                            ensure_clip_mask(
+                                clip_mask,
+                                mask_dirty,
+                                &mut mask_ready,
+                                pw,
+                                ph,
+                                active_scissor,
+                                clip_stack.last().copied(),
+                                paths,
+                                transform,
+                            )
+                        } else {
+                            None
+                        };
                         if let Some(r) = ts_rect(*rect) {
                             pixmap.fill_rect(
                                 r,
                                 &paint(Color::from_rgba8(0x22, 0x24, 0x2c, 0xff)),
                                 transform,
-                                mask.as_ref(),
+                                mask_ref,
                             );
                         }
                     }
@@ -404,22 +866,50 @@ impl SoftwareRenderer {
                     // Tło pulpitu: pełnoekranowy obraz kopiujemy wprost (jeden `memcpy`)
                     // zamiast mieszać 2 mln pikseli. Gdy rozmiar nie zgadza się z buforem
                     // (np. podgląd), rysujemy ze skalowaniem.
-                    if data.width == pixmap.width() && data.height == pixmap.height() {
-                        pixmap.data_mut().copy_from_slice(&data.rgba);
+                    if data.width == pw && data.height == ph {
+                        if let Some(ds) = damage_scissor {
+                            let stride = pw as usize * 4;
+                            let x0 = ds.x0 as usize * 4;
+                            let x1 = ds.x1 as usize * 4;
+                            let dst = pixmap.data_mut();
+                            for y in ds.y0 as usize..ds.y1 as usize {
+                                let base = y * stride;
+                                dst[base + x0..base + x1]
+                                    .copy_from_slice(&data.rgba[base + x0..base + x1]);
+                            }
+                        } else {
+                            pixmap.data_mut().copy_from_slice(&data.rgba);
+                        }
                     } else if let Some(src) =
                         PixmapRef::from_bytes(&data.rgba, data.width, data.height)
                     {
-                        let sx = pixmap.width() as f32 / data.width as f32;
-                        let sy = pixmap.height() as f32 / data.height as f32;
+                        let sx = pw as f32 / data.width as f32;
+                        let sy = ph as f32 / data.height as f32;
                         let paint = PixmapPaint {
                             quality: FilterQuality::Bilinear,
                             ..PixmapPaint::default()
                         };
-                        pixmap.draw_pixmap(0, 0, src, &paint, Transform::from_scale(sx, sy), None);
+                        let mask_ref = if !active_scissor.is_full(pw, ph) || has_rounded_clip {
+                            ensure_clip_mask(
+                                clip_mask,
+                                mask_dirty,
+                                &mut mask_ready,
+                                pw,
+                                ph,
+                                active_scissor,
+                                clip_stack.last().copied(),
+                                paths,
+                                transform,
+                            )
+                        } else {
+                            None
+                        };
+                        pixmap.draw_pixmap(0, 0, src, &paint, Transform::from_scale(sx, sy), mask_ref);
                     }
                 }
             }
         }
+        *has_frame = true;
     }
 }
 
@@ -446,6 +936,14 @@ impl crate::Renderer for SoftwareRenderer {
 
     fn draw(&mut self, scene: &Scene, scale: f64, background: Color) {
         SoftwareRenderer::draw(self, scene, scale, background);
+    }
+
+    fn draw_damage(&mut self, scene: &Scene, scale: f64, background: Color, damage: Option<Rect>) {
+        SoftwareRenderer::draw_damage(self, scene, scale, background, damage);
+    }
+
+    fn last_readback(&self) -> Option<Rect> {
+        self.last_damage
     }
 
     fn encode_png(&self) -> Option<Vec<u8>> {
@@ -522,10 +1020,98 @@ fn stroke(
     pixmap.stroke_path(path, &paint(color), &stroke, transform, mask);
 }
 
-fn build_mask(pixmap: &Pixmap, path: &Path, transform: Transform) -> Option<Mask> {
-    let mut mask = Mask::new(pixmap.width(), pixmap.height())?;
-    mask.fill_path(path, FillRule::Winding, true, transform);
-    Some(mask)
+fn clear_scissor(pixmap: &mut Pixmap, scissor: Scissor, background: Color) {
+    let (sr, sg, sb, sa) = premultiplied(background);
+    let pattern = [sr as u8, sg as u8, sb as u8, sa as u8];
+    let stride = pixmap.width() as usize * 4;
+    let x0 = scissor.x0 as usize * 4;
+    let x1 = scissor.x1 as usize * 4;
+    let dst = pixmap.data_mut();
+    for y in scissor.y0 as usize..scissor.y1 as usize {
+        let base = y * stride;
+        for px in dst[base + x0..base + x1].chunks_exact_mut(4) {
+            px.copy_from_slice(&pattern);
+        }
+    }
+}
+
+fn clear_mask(mask: &mut Mask, dirty: &mut Option<(u32, u32, u32, u32)>) {
+    if let Some((x0, y0, x1, y1)) = dirty.take() {
+        let stride = mask.width() as usize;
+        let data = mask.data_mut();
+        for y in y0 as usize..y1 as usize {
+            let base = y * stride;
+            data[base + x0 as usize..base + x1 as usize].fill(0);
+        }
+    }
+}
+
+/// Lazily populates the reusable clip mask for rounded clips or tiny-skia fallbacks.
+///
+/// For pure rectangular clips, fills the `scissor` rectangle directly via slice `fill(255)`
+/// without invoking path rasterization; clears only the previous dirty bbox before reuse.
+#[allow(clippy::too_many_arguments)]
+fn ensure_clip_mask<'a>(
+    clip_mask: &'a mut Option<Mask>,
+    mask_dirty: &mut Option<(u32, u32, u32, u32)>,
+    mask_ready: &mut bool,
+    pw: u32,
+    ph: u32,
+    scissor: Scissor,
+    clip: Option<(Rect, f64)>,
+    paths: &mut PathCache,
+    transform: Transform,
+) -> Option<&'a Mask> {
+    if *mask_ready {
+        return clip_mask.as_ref();
+    }
+    let mask = clip_mask.get_or_insert_with(|| Mask::new(pw, ph).expect("clip mask allocation"));
+    clear_mask(mask, mask_dirty);
+    let stride = mask.width() as usize;
+    let sx0 = scissor.x0.max(0) as u32;
+    let sy0 = scissor.y0.max(0) as u32;
+    let sx1 = scissor.x1.max(0).min(pw as i32) as u32;
+    let sy1 = scissor.y1.max(0).min(ph as i32) as u32;
+
+    if let Some((rect, radius)) = clip.filter(|&(_, r)| r > 0.0) {
+        if let Some(path) = paths.rect(rect, radius) {
+            mask.fill_path(path, FillRule::Winding, true, transform);
+            // Compute conservative bounding box of the filled rounded rect so we clear
+            // anything outside `scissor` (when incremental `draw_damage` is active) and
+            // know the exact dirty bbox to zero on the next reuse.
+            let k = f64::from(transform.sx);
+            let rx0 = ((rect.x() * k).floor() as i32 - 1).clamp(0, pw as i32) as u32;
+            let ry0 = ((rect.y() * k).floor() as i32 - 1).clamp(0, ph as i32) as u32;
+            let rx1 = ((rect.right() * k).ceil() as i32 + 1).clamp(0, pw as i32) as u32;
+            let ry1 = ((rect.bottom() * k).ceil() as i32 + 1).clamp(0, ph as i32) as u32;
+            let data = mask.data_mut();
+            if rx0 < sx0 || ry0 < sy0 || rx1 > sx1 || ry1 > sy1 {
+                for y in ry0 as usize..ry1 as usize {
+                    let base = y * stride;
+                    if (y as u32) < sy0 || (y as u32) >= sy1 {
+                        data[base + rx0 as usize..base + rx1 as usize].fill(0);
+                    } else {
+                        if rx0 < sx0 {
+                            data[base + rx0 as usize..base + sx0 as usize].fill(0);
+                        }
+                        if sx1 < rx1 {
+                            data[base + sx1 as usize..base + rx1 as usize].fill(0);
+                        }
+                    }
+                }
+            }
+            *mask_dirty = Some((rx0.max(sx0), ry0.max(sy0), rx1.min(sx1), ry1.min(sy1)));
+        }
+    } else if sx0 < sx1 && sy0 < sy1 {
+        let data = mask.data_mut();
+        for y in sy0 as usize..sy1 as usize {
+            let base = y * stride;
+            data[base + sx0 as usize..base + sx1 as usize].fill(255);
+        }
+        *mask_dirty = Some((sx0, sy0, sx1, sy1));
+    }
+    *mask_ready = true;
+    clip_mask.as_ref()
 }
 
 /// Division by 255 rounded up (fast, without FP).
@@ -553,17 +1139,17 @@ fn fast_solid_rect(
     rect: Rect,
     color: Color,
     scale: f64,
+    scissor: Scissor,
     mask: Option<&Mask>,
 ) -> bool {
     if scale <= f64::EPSILON {
         return false;
     }
     let snap = |v: f64| (v * scale).round() as i64;
-    let (dw, dh) = (pixmap.width() as i64, pixmap.height() as i64);
-    let x0 = snap(rect.x()).max(0);
-    let y0 = snap(rect.y()).max(0);
-    let x1 = snap(rect.x() + rect.width()).min(dw);
-    let y1 = snap(rect.y() + rect.height()).min(dh);
+    let x0 = snap(rect.x()).max(i64::from(scissor.x0));
+    let y0 = snap(rect.y()).max(i64::from(scissor.y0));
+    let x1 = snap(rect.x() + rect.width()).min(i64::from(scissor.x1));
+    let y1 = snap(rect.y() + rect.height()).min(i64::from(scissor.y1));
     if x0 >= x1 || y0 >= y1 {
         return true;
     }
@@ -794,6 +1380,7 @@ fn fast_rounded_fill(
     radius: f64,
     color: Color,
     scale: f64,
+    scissor: Scissor,
     mask: Option<&Mask>,
 ) -> bool {
     if !scale.is_finite() || scale <= f64::EPSILON {
@@ -809,19 +1396,22 @@ fn fast_rounded_fill(
         (rect.y() + rect.height()) * scale,
     );
     let r = (radius * scale).max(0.0);
-    let (dw, dh) = (pixmap.width() as i32, pixmap.height() as i32);
-    let start_y = y0.floor() as i32;
-    let end_y = y1.ceil() as i32;
+    let start_y = (y0.floor() as i32).max(scissor.y0);
+    let end_y = (y1.ceil() as i32).min(scissor.y1);
+    if start_y >= end_y || (x1.ceil() as i32) <= scissor.x0 || (x0.floor() as i32) >= scissor.x1 {
+        return true;
+    }
     let (sr, sg, sb, sa) = premultiplied(color);
-    let lut = blend_lut(255 - sa);
+    let lut = if sa == 255 && mask.is_none() {
+        [0u8; 256]
+    } else {
+        blend_lut(255 - sa)
+    };
     let dw_usize = pixmap.width() as usize;
     let mask_stride = mask.map(|m| m.width() as usize);
     let mask_data = mask.map(|m| m.data());
     let dst = pixmap.data_mut();
     for py in start_y..end_y {
-        if py < 0 || py >= dh {
-            continue;
-        }
         let cy = py as f64 + 0.5;
         if cy < y0 - 0.5 || cy > y1 + 0.5 {
             continue;
@@ -832,8 +1422,8 @@ fn fast_rounded_fill(
         let full_end = rr.floor() as i32;
         let row_base = py as usize * dw_usize;
         if full_y && full_start < full_end {
-            let fx0 = full_start.max(0);
-            let fx1 = full_end.min(dw);
+            let fx0 = full_start.max(scissor.x0);
+            let fx1 = full_end.min(scissor.x1);
             if fx0 < fx1 {
                 let dst_start = (row_base + fx0 as usize) * 4;
                 let dst_end = (row_base + fx1 as usize) * 4;
@@ -845,23 +1435,33 @@ fn fast_rounded_fill(
                 fill_full_row(&mut dst[dst_start..dst_end], mask_row, sr, sg, sb, sa, &lut);
             }
         }
-        let cand_left = (l.floor() as i32 - 1).max(0);
-        let cand_right = (rr.ceil() as i32 + 1).min(dw);
-        for x in cand_left..cand_right {
-            if full_y && x >= full_start && x < full_end {
-                continue;
+        let cand_left = (l.floor() as i32 - 1).max(scissor.x0);
+        let cand_right = (rr.ceil() as i32 + 1).min(scissor.x1);
+        if cand_left >= cand_right {
+            continue;
+        }
+        let ranges = if full_y && full_start < full_end {
+            [
+                (cand_left, full_start.min(cand_right)),
+                (full_end.max(cand_left), cand_right),
+            ]
+        } else {
+            [(cand_left, cand_right), (0, 0)]
+        };
+        for &(rx0, rx1) in &ranges {
+            for x in rx0..rx1 {
+                let cov = rounded_coverage(x as f64 + 0.5, cy, x0, y0, x1, y1, r);
+                if cov <= 0.0 {
+                    continue;
+                }
+                let m = mask_coverage(mask, x as usize, py as usize);
+                if m == 0 {
+                    continue;
+                }
+                let cov = div255((cov * 255.0).round() as u32 * m);
+                let idx = (row_base + x as usize) * 4;
+                blend_cov(&mut dst[idx..idx + 4], sr, sg, sb, sa, cov);
             }
-            let cov = rounded_coverage(x as f64 + 0.5, cy, x0, y0, x1, y1, r);
-            if cov <= 0.0 {
-                continue;
-            }
-            let m = mask_coverage(mask, x as usize, py as usize);
-            if m == 0 {
-                continue;
-            }
-            let cov = div255((cov * 255.0).round() as u32 * m);
-            let idx = (row_base + x as usize) * 4;
-            blend_cov(&mut dst[idx..idx + 4], sr, sg, sb, sa, cov);
         }
     }
     true
@@ -876,6 +1476,7 @@ fn fast_rounded_stroke(
     width: f64,
     color: Color,
     scale: f64,
+    scissor: Scissor,
     mask: Option<&Mask>,
 ) -> bool {
     if !scale.is_finite() || scale <= f64::EPSILON {
@@ -890,7 +1491,10 @@ fn fast_rounded_stroke(
         (rect.x() + rect.width()) * scale,
         (rect.y() + rect.height()) * scale,
     );
-    let r = (radius * scale).max(0.0);
+    let r = (radius * scale)
+        .min((x1 - x0) * 0.5)
+        .min((y1 - y0) * 0.5)
+        .max(0.0);
     let half = width * scale * 0.5;
     let (ox0, oy0, ox1, oy1) = (x0 - half, y0 - half, x1 + half, y1 + half);
     let orad = r + half;
@@ -904,18 +1508,23 @@ fn fast_rounded_stroke(
     );
     let irad = (r - half - 0.5).max(0.0);
     let has_inner = ix1 > ix0 && iy1 > iy0;
-    let (dw, dh) = (pixmap.width() as i32, pixmap.height() as i32);
-    let start_y = oy0.floor() as i32;
-    let end_y = oy1.ceil() as i32;
+    let start_y = (oy0.floor() as i32).max(scissor.y0);
+    let end_y = (oy1.ceil() as i32).min(scissor.y1);
+    if start_y >= end_y || (ox1.ceil() as i32) <= scissor.x0 || (ox0.floor() as i32) >= scissor.x1 {
+        return true;
+    }
     let (sr, sg, sb, sa) = premultiplied(color);
     let dw_usize = pixmap.width() as usize;
     let mask_stride = mask.map(|m| m.width() as usize);
     let mask_data = mask.map(|m| m.data());
     let dst = pixmap.data_mut();
+    // Straight horizontal segment bounds where SDF depends only on vertical distance to y0/y1.
+    let flat_margin = r.max(half + 0.5);
+    let flat_x_start = (x0 + flat_margin).ceil() as i32;
+    let flat_x_end = (x1 - flat_margin).floor() as i32;
+    let has_flat_h = flat_x_start < flat_x_end;
+
     for py in start_y..end_y {
-        if py < 0 || py >= dh {
-            continue;
-        }
         let cy = py as f64 + 0.5;
         if cy < oy0 - 0.5 || cy > oy1 + 0.5 {
             continue;
@@ -929,9 +1538,9 @@ fn fast_rounded_stroke(
         // Straight vertical sides (between corner arcs): 1-D coverage, no SDF.
         if r <= 0.0 || (cy >= y0 + r && cy <= y1 - r) {
             for edge in [x0, x1] {
-                let x_start = ((edge - half - 1.0).floor() as i32 + 1).max(0);
-                let x_end = ((edge + half).floor() as i32 + 1).min(dw);
-                for x in (x_start..x_end).filter(|&x| x >= 0 && x < dw) {
+                let x_start = ((edge - half - 1.0).floor() as i32 + 1).max(scissor.x0);
+                let x_end = ((edge + half).floor() as i32 + 1).min(scissor.x1);
+                for x in x_start..x_end {
                     let dist = (x as f64 + 0.5 - edge).abs();
                     let cov = (0.5 + half - dist).clamp(0.0, 1.0);
                     if cov <= 0.0 {
@@ -965,12 +1574,76 @@ fn fast_rounded_stroke(
                 count = 2;
             }
         }
+        // Straight horizontal top/bottom band: constant 1-D coverage across [flat_x_start..flat_x_end).
+        let flat_edge_y = if has_flat_h && count == 1 {
+            if cy <= y0 + half + 0.5 && cy < (y0 + y1) * 0.5 {
+                Some(y0)
+            } else if cy >= y1 - half - 0.5 && cy >= (y0 + y1) * 0.5 {
+                Some(y1)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
         for &(l, rr) in &intervals[..count] {
             if rr <= l {
                 continue;
             }
-            let x_start = (l.floor() as i32 - 1).max(0);
-            let x_end = (rr.ceil() as i32 + 1).min(dw);
+            let x_start = (l.floor() as i32 - 1).max(scissor.x0);
+            let x_end = (rr.ceil() as i32 + 1).min(scissor.x1);
+            if x_start >= x_end {
+                continue;
+            }
+            if let Some(edge_y) = flat_edge_y {
+                let fx0 = flat_x_start.max(x_start);
+                let fx1 = flat_x_end.min(x_end);
+                if fx0 < fx1 {
+                    let h_cov = (0.5 + half - (cy - edge_y).abs()).clamp(0.0, 1.0);
+                    let h_cov_u = (h_cov * 255.0).round() as u32;
+                    if h_cov_u > 0 {
+                        let a_s = div255(sa * h_cov_u);
+                        let eff_r = div255(sr * h_cov_u);
+                        let eff_g = div255(sg * h_cov_u);
+                        let eff_b = div255(sb * h_cov_u);
+                        let lut = if a_s == 255 && mask_row.is_none() {
+                            [0u8; 256]
+                        } else {
+                            blend_lut(255 - a_s)
+                        };
+                        let dst_start = (row_base + fx0 as usize) * 4;
+                        let dst_end = (row_base + fx1 as usize) * 4;
+                        let sub_mask = mask_row.map(|row| &row[fx0 as usize..fx1 as usize]);
+                        fill_full_row(
+                            &mut dst[dst_start..dst_end],
+                            sub_mask,
+                            eff_r,
+                            eff_g,
+                            eff_b,
+                            a_s,
+                            &lut,
+                        );
+                    }
+                    for &(cx0, cx1) in &[(x_start, fx0), (fx1, x_end)] {
+                        for x in cx0..cx1 {
+                            let sd = rounded_sdf(x as f64 + 0.5, cy, x0, y0, x1, y1, r);
+                            let cov = (0.5 - (sd.abs() - half)).clamp(0.0, 1.0);
+                            if cov <= 0.0 {
+                                continue;
+                            }
+                            let m = mask_row.map_or(255, |row| u32::from(row[x as usize]));
+                            if m == 0 {
+                                continue;
+                            }
+                            let cov = div255((cov * 255.0).round() as u32 * m);
+                            let idx = (row_base + x as usize) * 4;
+                            blend_cov(&mut dst[idx..idx + 4], sr, sg, sb, sa, cov);
+                        }
+                    }
+                    continue;
+                }
+            }
             for x in x_start..x_end {
                 let sd = rounded_sdf(x as f64 + 0.5, cy, x0, y0, x1, y1, r);
                 let cov = (0.5 - (sd.abs() - half)).clamp(0.0, 1.0);
@@ -990,26 +1663,21 @@ fn fast_rounded_stroke(
     true
 }
 
-/// Copies an opaque image 1:1 (without a mask) directly into the buffer.
-fn blit_opaque(pixmap: &mut Pixmap, src: &ImageData, dx: i32, dy: i32) {
-    blit_opaque_impl(pixmap, src, dx, dy, None)
-}
-
-/// Variant with a clip mask: pixels outside the mask remain untouched, and at edges
-/// we blend the source with the background by coverage (clip antialiasing).
-fn blit_opaque_masked(pixmap: &mut Pixmap, src: &ImageData, dx: i32, dy: i32, mask: &Mask) {
-    blit_opaque_impl(pixmap, src, dx, dy, Some(mask))
-}
-
-fn blit_opaque_impl(pixmap: &mut Pixmap, src: &ImageData, dx: i32, dy: i32, mask: Option<&Mask>) {
+fn blit_opaque_impl(
+    pixmap: &mut Pixmap,
+    src: &ImageData,
+    dx: i32,
+    dy: i32,
+    scissor: Scissor,
+    mask: Option<&Mask>,
+) {
     let dw = pixmap.width() as i32;
-    let dh = pixmap.height() as i32;
     let sw = src.width as i32;
     let sh = src.height as i32;
-    let x0 = dx.max(0);
-    let x1 = (dx + sw).min(dw);
-    let y0 = dy.max(0);
-    let y1 = (dy + sh).min(dh);
+    let x0 = dx.max(scissor.x0);
+    let x1 = (dx + sw).min(scissor.x1);
+    let y0 = dy.max(scissor.y0);
+    let y1 = (dy + sh).min(scissor.y1);
     if x0 >= x1 || y0 >= y1 {
         return;
     }
@@ -1056,17 +1724,16 @@ fn blit_opaque_impl(pixmap: &mut Pixmap, src: &ImageData, dx: i32, dy: i32, mask
 /// Format: premultiplied RGBA8. For `alpha == 255` it is a plain copy,
 /// for the others — source-over. Pixels with `alpha == 0` are skipped, which gives
 /// a large saving on the panel/popups (transparent background).
-fn blend_sparse(pixmap: &mut Pixmap, src: &ImageData, dx: i32, dy: i32) {
+fn blend_sparse(pixmap: &mut Pixmap, src: &ImageData, dx: i32, dy: i32, scissor: Scissor) {
     let dw = pixmap.width() as i32;
-    let dh = pixmap.height() as i32;
     let sw = src.width as i32;
     let sh = src.height as i32;
     let stride = dw as usize * 4;
     let dst = pixmap.data_mut();
-    let x0 = dx.max(0);
-    let x1 = (dx + sw).min(dw);
-    let y0 = dy.max(0);
-    let y1 = (dy + sh).min(dh);
+    let x0 = dx.max(scissor.x0);
+    let x1 = (dx + sw).min(scissor.x1);
+    let y0 = dy.max(scissor.y0);
+    let y1 = (dy + sh).min(scissor.y1);
     if x0 >= x1 || y0 >= y1 {
         return;
     }
@@ -1127,7 +1794,7 @@ mod tests {
         // (1,1): premultiplied biały 50%.
         rgba[(3) * 4..(3) * 4 + 4].copy_from_slice(&[128, 128, 128, 128]);
         let img = ImageData::new(2, 2, rgba).with_sparse(true);
-        blend_sparse(&mut pm, &img, 0, 0);
+        blend_sparse(&mut pm, &img, 0, 0, Scissor::full(2, 2));
         let d = pm.data();
         assert_eq!(
             &d[0..4],
@@ -1531,5 +2198,65 @@ mod tests {
         r.draw(&scene, 1.0, Color::WHITE);
         assert_eq!(pixel(&r, 10, 10), [255, 0, 0, 255]);
         assert_eq!(pixel(&r, 1, 1), [255, 255, 255, 255]);
+    }
+
+    #[test]
+    fn rectangular_clip_fast_paths_allocate_no_mask() {
+        let mut r = SoftwareRenderer::new(64, 64);
+        let mut scene = Scene::new();
+        scene
+            .push_clip(Rect::from_xywh(8.0, 8.0, 32.0, 32.0))
+            .fill_rect(
+                Rect::from_xywh(0.0, 0.0, 64.0, 64.0),
+                Color::from_rgba8(20, 80, 200, 255),
+            )
+            .fill_rounded_rect(
+                Rect::from_xywh(4.0, 4.0, 40.0, 40.0),
+                6.0,
+                Color::from_rgba8(200, 40, 40, 255),
+            )
+            .stroke_rounded_rect(
+                Rect::from_xywh(4.0, 4.0, 40.0, 40.0),
+                6.0,
+                2.0,
+                Color::from_rgba8(0, 0, 0, 255),
+            )
+            .pop_clip();
+        r.draw(&scene, 1.0, Color::WHITE);
+        assert!(
+            r.clip_mask.is_none(),
+            "prostokątny clip na szybkich ścieżkach nie powinien alokować maski"
+        );
+        assert_eq!(pixel(&r, 2, 2), [255, 255, 255, 255]);
+        assert_eq!(pixel(&r, 24, 24), [200, 40, 40, 255]);
+    }
+
+    #[test]
+    fn draw_damage_matches_full_redraw_for_changed_region() {
+        let mut full = SoftwareRenderer::new(80, 60);
+        let mut inc = SoftwareRenderer::new(80, 60);
+
+        let mut s1 = Scene::new();
+        s1.fill_rounded_rect(
+            Rect::from_xywh(4.0, 4.0, 30.0, 24.0),
+            6.0,
+            Color::from_rgba8(40, 120, 220, 255),
+        )
+        .fill_rect(
+            Rect::from_xywh(45.0, 10.0, 20.0, 20.0),
+            Color::from_rgba8(220, 60, 60, 180),
+        );
+        full.draw(&s1, 1.0, Color::WHITE);
+        inc.draw(&s1, 1.0, Color::WHITE);
+
+        let mut s2 = s1.clone();
+        s2.fill_rect(
+            Rect::from_xywh(50.0, 14.0, 10.0, 12.0),
+            Color::from_rgba8(20, 180, 80, 200),
+        );
+        let dmg = s1.damage_bounds(&s2, full.text_layout());
+        full.draw(&s2, 1.0, Color::WHITE);
+        inc.draw_damage(&s2, 1.0, Color::WHITE, dmg);
+        assert_eq!(inc.data(), full.data());
     }
 }

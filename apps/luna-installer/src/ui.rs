@@ -1166,7 +1166,7 @@ fn paint_disk(app: &App, ctx: &mut PaintCtx, lay: &Layout) {
         paint_select_row(
             ctx,
             rect,
-            &app.options.bootloader.label(&i18n),
+            &app.options.bootloader.display_label(&i18n, app.options.uefi),
             app.hover == Some(Hit::OpenPicker(PickerKind::Bootloader)),
         );
     }

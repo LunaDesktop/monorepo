@@ -528,6 +528,71 @@ class SiteTests(unittest.TestCase):
         )
         self.assertEqual(status, 400, raw)
 
+    def test_pseudo_app_fields_are_kept_in_manifest(self) -> None:
+        normalized = self.registry.validate_manifest(
+            base_manifest(pseudo_app=True, app_icon="weather")
+        )
+        self.assertTrue(normalized["pseudo_app"])
+        self.assertEqual(normalized["app_icon"], "weather")
+        self.assertFalse(self.registry.validate_manifest(base_manifest())["pseudo_app"])
+        with self.assertRaises(site.SiteError):
+            self.registry.validate_manifest(base_manifest(pseudo_app="yes"))
+
+    def test_network_hosts_validation(self) -> None:
+        normalized = self.registry.validate_manifest(
+            base_manifest(
+                permissions=["network"],
+                network_hosts=["api.open-meteo.com", "*.open-meteo.com"],
+            )
+        )
+        self.assertEqual(
+            normalized["network_hosts"], ["api.open-meteo.com", "*.open-meteo.com"]
+        )
+        self.assertEqual(self.registry.validate_manifest(base_manifest())["network_hosts"], [])
+        with self.assertRaises(site.SiteError):
+            self.registry.validate_manifest(
+                base_manifest(permissions=["network"], network_hosts=["https://api.open-meteo.com"])
+            )
+        with self.assertRaises(site.SiteError):
+            self.registry.validate_manifest(
+                base_manifest(network_hosts=["api.open-meteo.com"])
+            )
+        with self.assertRaises(site.SiteError):
+            self.registry.validate_manifest(
+                base_manifest(
+                    permissions=["network"],
+                    network_hosts=[f"h{i}.example" for i in range(17)],
+                )
+            )
+
+    def test_lua_scan_rejects_blocked_apis_but_ignores_comments_and_strings(self) -> None:
+        for index, script in enumerate(
+            [
+                "function render(ctx) os.execute('id') end",
+                "local f = load('return 1')",
+                "local t = require('socket')",
+                "debug.getinfo(1)",
+            ]
+        ):
+            with self.assertRaises(site.SiteError, msg=script):
+                self.registry.inspect_archive(
+                    plugin_archive(
+                        base_manifest(id=f"evil{index}"),
+                        files={"main.lua": script.encode("utf-8")},
+                    )
+                )
+        safe = plugin_archive(
+            base_manifest(id="safescan"),
+            files={
+                "main.lua": (
+                    "-- os.execute is not used here\n"
+                    'function render(ctx) return { title = "os.execute(1) io.open" } end\n'
+                ).encode("utf-8")
+            },
+        )
+        manifest, plugin_id = self.registry.inspect_archive(safe)
+        self.assertEqual(plugin_id, "safescan")
+
     def test_zip_upload_is_accepted_and_normalized_to_targz(self) -> None:
         token = self.register_and_login("zipdev", "zipdev@example.org")
         archive = plugin_zip(base_manifest(id="zipwidget", version="1.0.0"))

@@ -213,3 +213,7 @@ Detected NVIDIA GPU — the proprietary driver is already installed in the live 
 Detected NVIDIA GPU — the proprietary driver is missing and can be installed automatically. = Detected NVIDIA GPU — the proprietary driver is missing and can be installed automatically.
 No NVIDIA GPU detected. = No NVIDIA GPU detected.
 Install NVIDIA driver (nvidia-kernel, nvidia, nvidia-vaapi-driver) = Install NVIDIA driver (nvidia-kernel, nvidia, nvidia-vaapi-driver)
+extlinux is not available on this live image = extlinux is not available on this live image
+systemd-boot requires UEFI firmware = systemd-boot requires UEFI firmware
+systemd-boot is not available on this live image = systemd-boot is not available on this live image
+Limine is not available on this live image = Limine is not available on this live image

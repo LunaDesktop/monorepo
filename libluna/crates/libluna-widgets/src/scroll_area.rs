@@ -61,7 +61,7 @@ impl ScrollArea {
     pub fn configure(&mut self, viewport: Rect, content_height: f64) {
         self.viewport = viewport;
         self.view.set_content_height(content_height);
-        self.view.set_offset(self.view.offset(), viewport);
+        self.view.clamp_to_viewport(viewport);
     }
 
     pub fn viewport(&self) -> Rect {
@@ -132,6 +132,29 @@ impl ScrollArea {
             .on_scroll(scroll.notches_y() * SCROLL_STEP, self.viewport)
     }
 
+    /// Smooth wheel scroll over the area; returns `true` when the scroll target moved.
+    ///
+    /// Call [`Self::tick`] each frame while it returns `true` to advance the glide.
+    pub fn handle_wheel_smooth(&mut self, event: &Event, reduced_motion: bool) -> bool {
+        let Event::Scroll(scroll) = event else {
+            return false;
+        };
+        if !self.viewport.contains(scroll.position) {
+            return false;
+        }
+        self.view.on_scroll_smooth(
+            scroll.notches_y() * SCROLL_STEP,
+            self.viewport,
+            reduced_motion,
+        )
+    }
+
+    /// Advances smooth scrolling and inertia by `dt` seconds.
+    /// Returns `true` while another animation frame should be requested.
+    pub fn tick(&mut self, dt: f64) -> bool {
+        self.view.tick(dt, self.viewport)
+    }
+
     /// PageUp/PageDown/Home/End; returns `true` when the key was consumed.
     ///
     /// Arrows are left to applications — in lists they often move the selection,
@@ -154,6 +177,35 @@ impl ScrollArea {
             0xff57 => {
                 self.view
                     .set_offset(self.view.max_offset(self.viewport), self.viewport);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Smooth PageUp/PageDown/Home/End variant (respects `reduced_motion`).
+    pub fn handle_key_smooth(&mut self, keysym: u32, reduced_motion: bool) -> bool {
+        let page = (self.viewport.height() * 0.85).max(1.0);
+        match keysym {
+            0xff55 => {
+                self.view
+                    .on_scroll_smooth(-page, self.viewport, reduced_motion);
+                true
+            }
+            0xff56 => {
+                self.view
+                    .on_scroll_smooth(page, self.viewport, reduced_motion);
+                true
+            }
+            0xff50 => {
+                self.view
+                    .on_scroll_smooth(-self.view.target_offset(), self.viewport, reduced_motion);
+                true
+            }
+            0xff57 => {
+                let delta = self.view.max_offset(self.viewport) - self.view.target_offset();
+                self.view
+                    .on_scroll_smooth(delta, self.viewport, reduced_motion);
                 true
             }
             _ => false,
@@ -265,5 +317,25 @@ mod tests {
         assert_eq!(area.offset(), area.max_offset(viewport));
         assert!(area.handle_key(0xff55));
         assert!(area.offset() < area.max_offset(viewport));
+    }
+
+    #[test]
+    fn smooth_wheel_glides_with_tick() {
+        let (mut area, _viewport) = area();
+        let wheel = Event::Scroll(libluna_core::ScrollEvent {
+            position: Point::new(50.0, 50.0),
+            dx: 0.0,
+            dy: 50.0,
+            ..Default::default()
+        });
+        assert!(area.handle_wheel_smooth(&wheel, false));
+        assert!(area.is_animating());
+        assert!(area.tick(1.0 / 60.0));
+        assert!(area.offset() > 0.0 && area.offset() < area.target_offset());
+        for _ in 0..45 {
+            area.tick(1.0 / 60.0);
+        }
+        assert!(!area.is_animating());
+        assert!((area.offset() - area.target_offset()).abs() < 1e-6);
     }
 }

@@ -1,0 +1,13 @@
+{
+  "title": "Kursy walut",
+  "rates": "Kursy walut",
+  "table": "Tabela",
+  "effective_date": "Data publikacji",
+  "rate_line": "1 {code} = {mid} PLN",
+  "settings.codes": "Kody walut",
+  "settings.codes_desc": "Kody ISO z tabeli A NBP oddzielone przecinkami (np. EUR,USD,CHF).",
+  "error_network": "Brak uprawnienia network",
+  "error_connection": "Brak połączenia z NBP",
+  "error_api": "Nieprawidłowa odpowiedź NBP",
+  "empty": "Brak wybranych walut w tabeli A"
+}

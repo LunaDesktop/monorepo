@@ -10,7 +10,9 @@
 
 use std::cell::RefCell;
 use std::error::Error;
+use std::ffi::CString;
 use std::fmt;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::{
@@ -29,7 +31,9 @@ use libluna_render::{
 };
 
 use smithay_client_toolkit::primary_selection::offer::PrimarySelectionOffer;
-use smithay_client_toolkit::reexports::calloop::{EventLoop, LoopHandle};
+use smithay_client_toolkit::reexports::calloop::{
+    generic::Generic, EventLoop, Interest, LoopHandle, Mode, PostAction,
+};
 use smithay_client_toolkit::reexports::calloop_wayland_source::WaylandSource;
 use smithay_client_toolkit::reexports::csd_frame::WindowState;
 use smithay_client_toolkit::reexports::protocols::wp::fractional_scale::v1::client::{
@@ -97,20 +101,15 @@ use wayland_client::{
     Connection, Dispatch, Proxy, QueueHandle,
 };
 
-/// Minimum interval between frames triggered **only** by cursor movement.
-/// Without this, every mouse movement (hundreds of events/s) would send the entire 1920×680 buffer.
-const MOTION_FRAME: Duration = Duration::from_millis(12);
-
-/// Maximum presentation rate of the shell (~60 Hz). Without this, the loop could send
-/// several hundred buffers per second: every wake-up from `wl_buffer.release` ended with
-/// another `commit` while the compositor had just released the buffer. The shell burned CPU, yet the image
-/// was no faster than the monitor refresh anyway.
+/// Fallback retry interval when an application calls `request_frame()` without producing
+/// any pixel changes (so no `wl_surface.frame` callback is in flight).
 const FRAME_INTERVAL: Duration = Duration::from_millis(16);
 
-/// How often the loop checks configuration files (`theme.conf`, `window.conf`, `icons.conf`,
-/// `font.conf`, `system-dark`) and the environment for changes made by other processes.
-/// Every wake-up used to hit the filesystem several times (also during 60 Hz animations),
-/// even though these settings change rarely.
+/// Maximum time to wait for a compositor `wl_surface.frame` callback before allowing a
+/// redraw anyway (e.g. when the surface is occluded or minimized).
+const FRAME_CALLBACK_TIMEOUT: Duration = Duration::from_millis(60);
+
+/// Fallback interval for polling configuration files when `inotify` is unavailable.
 const APPEARANCE_POLL: Duration = Duration::from_millis(250);
 
 /// Closure that draws a single frame (including event handling).
@@ -223,6 +222,10 @@ pub struct LayerConfig {
     /// `true` sets `KeyboardInteractivity::Exclusive` and lets the compositor
     /// grant focus immediately after mapping, without a click.
     pub keyboard_exclusive: bool,
+    /// When `true` and the surface is transparent with `wp_viewporter`, an empty
+    /// scene commits a 1×1 transparent buffer stretched to the logical output size
+    /// instead of holding a full-resolution framebuffer (ideal for `luna-desktop`).
+    pub compact_when_empty: bool,
 }
 
 impl LayerConfig {
@@ -237,6 +240,7 @@ impl LayerConfig {
             exclusive_zone: if exclusive { thickness as i32 } else { 0 },
             keyboard: true,
             keyboard_exclusive: false,
+            compact_when_empty: false,
         }
     }
 
@@ -251,6 +255,7 @@ impl LayerConfig {
             exclusive_zone: 0,
             keyboard: false,
             keyboard_exclusive: false,
+            compact_when_empty: false,
         }
     }
 
@@ -272,6 +277,7 @@ impl LayerConfig {
             exclusive_zone: bar as i32,
             keyboard: true,
             keyboard_exclusive: false,
+            compact_when_empty: false,
         }
     }
 
@@ -291,6 +297,7 @@ impl LayerConfig {
             exclusive_zone: bar as i32,
             keyboard: true,
             keyboard_exclusive: false,
+            compact_when_empty: false,
         }
     }
 
@@ -310,6 +317,7 @@ impl LayerConfig {
             exclusive_zone: bar as i32,
             keyboard: true,
             keyboard_exclusive: false,
+            compact_when_empty: false,
         }
     }
 
@@ -329,6 +337,7 @@ impl LayerConfig {
             exclusive_zone: bar as i32,
             keyboard: true,
             keyboard_exclusive: false,
+            compact_when_empty: false,
         }
     }
 
@@ -348,6 +357,7 @@ impl LayerConfig {
             exclusive_zone: 0,
             keyboard: false,
             keyboard_exclusive: false,
+            compact_when_empty: true,
         }
     }
 
@@ -363,6 +373,7 @@ impl LayerConfig {
             exclusive_zone: 0,
             keyboard: true,
             keyboard_exclusive: true,
+            compact_when_empty: false,
         }
     }
 }
@@ -507,6 +518,7 @@ pub struct Frame<'a> {
     frame_deadline: &'a mut Option<Instant>,
     motion_redraw: &'a mut bool,
     input_region: &'a RefCell<InputRegion>,
+    layer_size: &'a RefCell<Option<(u32, u32)>>,
     system_dark: bool,
     /// Handle for waking the loop from another thread (e.g. after a D-Bus notification).
     waker: WakeHandle,
@@ -641,6 +653,13 @@ impl Frame<'_> {
     pub fn set_input_region(&self, region: InputRegion) {
         *self.input_region.borrow_mut() = region;
     }
+
+    /// Requests a new logical size for a `wlr-layer-shell` surface (`0` along an
+    /// anchored axis stretches to the output edge). Applied on the next `commit`
+    /// without altering the exclusive zone; no-op for regular `xdg` windows.
+    pub fn set_layer_size(&self, width: u32, height: u32) {
+        *self.layer_size.borrow_mut() = Some((width, height));
+    }
     /// Current appearance settings (a copy).
     pub fn settings(&self) -> ThemeSettings {
         self.settings.clone()
@@ -748,6 +767,52 @@ fn gpu_requested(value: Option<&str>) -> bool {
         None => true,
         Some(value) => !value.is_empty() && value != "0",
     }
+}
+
+/// Whether `LUNA_EGL_WINDOW` allows native Wayland `wl_egl_window` zero-copy presentation
+/// (unset = preferred, `0`/empty = fall back to `wl_shm` readback).
+fn egl_window_requested(value: Option<&str>) -> bool {
+    match value {
+        None => true,
+        Some(value) => !value.is_empty() && value != "0",
+    }
+}
+
+/// Creates a drawing backend bound directly to the Wayland surface via `wl_egl_window`
+/// (zero-copy GPU swapchain, no `glReadPixels`, no `wl_shm`), falling back seamlessly to
+/// surfaceless GPU or CPU `wl_shm` if EGL Wayland is unavailable.
+fn new_wayland_renderer(
+    conn: &Connection,
+    surface: &WlSurface,
+    monospace: bool,
+    width: u32,
+    height: u32,
+) -> Box<dyn Renderer> {
+    let want_gpu = gpu_requested(std::env::var("LUNA_GPU").ok().as_deref());
+    let want_egl_win = egl_window_requested(std::env::var("LUNA_EGL_WINDOW").ok().as_deref());
+    if want_gpu && want_egl_win {
+        let wl_display = conn.backend().display_ptr() as *mut std::ffi::c_void;
+        let wl_surface = surface.id().as_ptr() as *mut std::ffi::c_void;
+        // SAFETY: `renderer` is dropped before `target` (`wl_surface`) and `conn` (`wl_display`)
+        // in `struct App`.
+        match unsafe { GpuRenderer::new_wayland(wl_display, wl_surface, width, height, monospace) }
+        {
+            Ok(r) => {
+                if std::env::var("LUNA_STATS").is_ok() {
+                    eprintln!("libluna-platform: backend={} (wl_egl_window zero-copy)", r.name());
+                }
+                return Box::new(r);
+            }
+            Err(e) => {
+                if std::env::var("LUNA_STATS").is_ok() {
+                    eprintln!(
+                        "libluna-platform: wl_egl_window niedostępne ({e}) — fallback wl_shm"
+                    );
+                }
+            }
+        }
+    }
+    new_renderer(monospace, width, height)
 }
 
 /// Creates the drawing backend.
@@ -944,32 +1009,54 @@ where
     };
 
     // Powierzchnia z `size = (0, 0)` dostaje rozmiar dopiero w `configure`;
-    // początkowy pool bierzemy z `initial_size`, żeby nie alokować 1×1 piksela.
-    let (iw, ih) = match &config.layer {
-        Some(l) => (
-            if l.size.0 == 0 {
-                config.initial_size.0
-            } else {
-                l.size.0
-            }
-            .max(1),
-            if l.size.1 == 0 {
-                config.initial_size.1
-            } else {
-                l.size.1
-            }
-            .max(1),
-        ),
-        None => config.initial_size,
+    // dla pustego pulpitu (`compact_when_empty`) zaczynamy od 1×1 zamiast alokować
+    // pełnoekranowy bufor przed pierwszą klatką.
+    let compact_when_empty = config
+        .layer
+        .as_ref()
+        .is_some_and(|l| l.compact_when_empty);
+    let initial_layer_size = config.layer.as_ref().map(|l| l.size);
+    let (iw, ih) = if compact_when_empty && config.transparent && viewport.is_some() {
+        (1, 1)
+    } else {
+        match &config.layer {
+            Some(l) => (
+                if l.size.0 == 0 {
+                    config.initial_size.0
+                } else {
+                    l.size.0
+                }
+                .max(1),
+                if l.size.1 == 0 {
+                    config.initial_size.1
+                } else {
+                    l.size.1
+                }
+                .max(1),
+            ),
+            None => config.initial_size,
+        }
     };
-    let pool = SlotPool::new((iw as usize * ih as usize * 4).max(1024), &shm)?;
+    let renderer = new_wayland_renderer(&conn, target.surface(), config.monospace, iw, ih);
+    // W trybie `wl_egl_window` (zero-copy) nie alokujemy w ogóle `SlotPool` `wl_shm`
+    // (oszczędność ~15,8 MiB SHM na okno 1080p).
+    let pool = if renderer.is_direct_present() {
+        None
+    } else {
+        Some(SlotPool::new((iw as usize * ih as usize * 4).max(1024), &shm)?)
+    };
 
     // Wybrany zestaw i styl ikon są wspólne dla wszystkich procesów libLuny.
     let icons = IconSettings::load();
     libluna_core::icons::set_active_icon_set(icons.effective_external());
     libluna_core::icons::set_active_icon_theme(icons.theme);
 
+    // Watch `$XDG_CONFIG_HOME/luna` with `inotify` so idle windows sleep with 0 CPU wakeups
+    // instead of polling `stat()`/`read()` every 100–250 ms.
+    let has_inotify = register_config_inotify(&event_loop.handle());
+
     let mut app = App {
+        renderer,
         registry_state: RegistryState::new(&globals),
         seat_state,
         output_state,
@@ -979,11 +1066,14 @@ where
         pool,
         width: iw,
         height: ih,
+        buffer_size: (iw, ih),
         scale: 1.0,
         system_dark: config.system_dark,
         theme_stamp: None,
         window_stamp: None,
         last_appearance_check: Instant::now() - APPEARANCE_POLL,
+        has_inotify,
+        appearance_dirty: true,
         icons_stamp: IconSettings::config_path()
             .and_then(|p| std::fs::metadata(p).ok())
             .and_then(|m| m.modified().ok()),
@@ -991,10 +1081,14 @@ where
             .and_then(|p| std::fs::metadata(p).ok())
             .and_then(|m| m.modified().ok()),
         transparent: config.transparent,
-        buffer: None,
+        compact_when_empty,
+        buffers: [None, None],
+        has_presented_frame: false,
+        last_scene_damage: None,
         buffer_format: None,
         target,
         configured: config.layer.is_none(),
+        window_configured: false,
         compositor: compositor.clone(),
         viewport,
         fractional_scale,
@@ -1026,7 +1120,6 @@ where
         paste_seq: 0,
         pending_paste: None,
         modifiers: Modifiers::NONE,
-        renderer: new_renderer(config.monospace, iw, ih),
         last_frame: Vec::new(),
         last_scene: Scene::new(),
         last_scene_key: None,
@@ -1040,12 +1133,16 @@ where
         motion_present: false,
         actions: WindowActions::default(),
         frame_requested: false,
+        frame_callback_pending: None,
         frame_deadline: None,
         motion_redraw: false,
         input_region: RefCell::new(InputRegion::Auto),
         // Domyślnie regionu **nie dotykamy** (okna mają pełny obszar, panele liczą go
         // z alfy). Dopiero jawna zmiana tworzy `wl_region`.
         applied_input_region: Some(InputRegion::Auto),
+        layer_size: RefCell::new(None),
+        applied_layer_size: initial_layer_size,
+        applied_opaque_size: None,
         stats: std::env::var("LUNA_STATS").is_ok(),
         stat_frames: 0,
         stat_skipped: 0,
@@ -1053,7 +1150,6 @@ where
         stat_ms_present: 0.0,
         stat_report: Instant::now(),
         last_tick: Instant::now(),
-        last_present: Instant::now() - Duration::from_millis(100),
         maximized: false,
         window_app_id: config.app_id.clone(),
         window_title: config.title.clone(),
@@ -1065,50 +1161,59 @@ where
     };
 
     while !app.exit {
-        // Gdy trwa animacja (aplikacja prosi o klatki), odświeżamy płynnie (~60 Hz).
-        let mut timeout = if app.needs_redraw {
-            Duration::from_millis(16)
-        } else {
-            Duration::from_millis(100)
-        };
-        // Ruch kursora nie może wysyłać bufora częściej niż ~80 Hz — inaczej setki
-        // zdarzeń na sekundę zamieniają powłokę w młynkiem commitów (1–5 FPS).
-        if app.needs_redraw && app.motion_only_pending() {
-            let since = app.last_present.elapsed();
-            if since < MOTION_FRAME {
-                timeout = timeout.min(MOTION_FRAME - since);
-            }
-        }
-        // Ogólny limit ~60 Hz: dotyczy też animacji i odpowiedzi na zdarzenia.
-        if app.needs_redraw {
-            let since = app.last_present.elapsed();
-            if since < FRAME_INTERVAL {
-                timeout = timeout.min(FRAME_INTERVAL - since);
-            }
-        }
-        // Zaplanowana klatka (np. zegar co kilka sekund) — budzimy pętlę na czas.
+        let now = Instant::now();
+        // Zaplanowana klatka (np. zegar) — sprawdzamy **przed** wyliczeniem timeoutu,
+        // żeby przeterminowany deadline narysował się od razu zamiast spać 100 ms.
         if let Some(deadline) = app.frame_deadline {
-            let now = Instant::now();
             if now >= deadline {
                 app.frame_deadline = None;
                 app.needs_redraw = true;
-            } else {
-                timeout = timeout.min(deadline - now);
             }
         }
-        event_loop.dispatch(timeout, &mut app)?;
-        // Motyw/system „auto” mogą zmienić się w innym procesie — sprawdzaj okresowo
-        // (z limitem `APPEARANCE_POLL`), żeby zmiana działała też bez zdarzeń.
-        app.refresh_appearance();
+        if let Some(sent_at) = app.frame_callback_pending {
+            if now.saturating_duration_since(sent_at) >= FRAME_CALLBACK_TIMEOUT {
+                app.frame_callback_pending = None;
+            }
+        }
+
+        let can_draw_now =
+            app.needs_redraw && app.configured && app.frame_callback_pending.is_none();
+        let mut timeout = if can_draw_now {
+            Some(Duration::ZERO)
+        } else if app.has_inotify {
+            None
+        } else {
+            Some(APPEARANCE_POLL)
+        };
+
         if app.needs_redraw && app.configured {
-            if app.motion_only_pending() && app.last_present.elapsed() < MOTION_FRAME {
-                // Za wcześnie — kolejna iteracja pętli dokończy klatkę.
-                continue;
+            if let Some(sent_at) = app.frame_callback_pending {
+                let remain =
+                    FRAME_CALLBACK_TIMEOUT.saturating_sub(now.saturating_duration_since(sent_at));
+                timeout = min_timeout(timeout, remain);
             }
-            if app.last_present.elapsed() < FRAME_INTERVAL {
-                // Kompozytor nie pokaże szybciej niż monitor i tak; nie zalewajmy go.
-                continue;
+        }
+        if let Some(deadline) = app.frame_deadline {
+            timeout = min_timeout(timeout, deadline.saturating_duration_since(now));
+        }
+
+        event_loop.dispatch(timeout, &mut app)?;
+
+        let after = Instant::now();
+        if let Some(deadline) = app.frame_deadline {
+            if after >= deadline {
+                app.frame_deadline = None;
+                app.needs_redraw = true;
             }
+        }
+        if let Some(sent_at) = app.frame_callback_pending {
+            if after.saturating_duration_since(sent_at) >= FRAME_CALLBACK_TIMEOUT {
+                app.frame_callback_pending = None;
+            }
+        }
+
+        app.refresh_appearance();
+        if app.needs_redraw && app.configured && app.frame_callback_pending.is_none() {
             app.redraw();
         }
     }
@@ -1129,7 +1234,20 @@ enum PasteKind {
     Primary,
 }
 
+/// One slot in the 2-buffer `wl_shm` ring, tracking buffer-age damage so double-buffering
+/// copies only the union of missed damage rects instead of the entire framebuffer.
+struct ShmSlot {
+    buffer: Buffer,
+    /// `None` = fresh slot (must receive a full copy).
+    /// `Some(None)` = slot matches `last_frame` completely.
+    /// `Some(Some(rect))` = slot is stale only inside `rect`.
+    stale: Option<Option<DamageRect>>,
+}
+
 struct App {
+    /// MUST stay declared before `target` (`wl_surface`) and `conn` (`wl_display`)
+    /// so `EGLSurface` and `wl_egl_window` are destroyed before the Wayland objects.
+    renderer: Box<dyn Renderer>,
     registry_state: RegistryState,
     seat_state: SeatState,
     output_state: OutputState,
@@ -1137,9 +1255,13 @@ struct App {
     #[allow(dead_code)]
     loop_handle: LoopHandle<'static, App>,
     exit: bool,
-    pool: SlotPool,
+    /// `wl_shm` pool — lazily omitted when `renderer.is_direct_present()` (zero-copy EGL).
+    pool: Option<SlotPool>,
     width: u32,
     height: u32,
+    /// Physical pixel size of the currently allocated renderer/SHM buffer
+    /// (`(1, 1)` when `compact_when_empty` collapses an empty transparent layer).
+    buffer_size: (u32, u32),
     scale: f64,
     system_dark: bool,
     /// `theme.conf` timestamp — detects theme changes in other processes.
@@ -1150,16 +1272,29 @@ struct App {
     icons_stamp: Option<std::time::SystemTime>,
     /// `font.conf` timestamp — font from Settings takes effect without restart.
     font_stamp: Option<std::time::SystemTime>,
-    /// When configuration files were last polled (see [`APPEARANCE_POLL`]).
+    /// When configuration files were last polled (fallback when `inotify` is unavailable).
     last_appearance_check: Instant,
+    /// Whether `$XDG_CONFIG_HOME/luna` is watched via `inotify` (zero idle wakeups).
+    has_inotify: bool,
+    /// Set by `inotify` (or at startup) when config files may have changed.
+    appearance_dirty: bool,
     /// Whether the surface background should be transparent (panels/OSD).
     transparent: bool,
-    buffer: Option<Buffer>,
+    /// Collapse empty transparent layers to a 1×1 `wp_viewporter` buffer.
+    compact_when_empty: bool,
+    /// Persistent 2-slot `wl_shm` ring buffer with per-slot buffer-age damage tracking.
+    buffers: [Option<ShmSlot>; 2],
+    /// Whether at least one frame for the current size/scale has already been presented.
+    has_presented_frame: bool,
+    /// Physical damage rect from `Scene::damage_bounds` for `eglSwapBuffersWithDamage`.
+    last_scene_damage: Option<DamageRect>,
     /// Format chosen for shm buffers (`Abgr/Xbgr` = no swizzle; `Argb` = fallback).
     buffer_format: Option<wl_shm::Format>,
     target: Target,
     /// A layer surface makes sense only after the first configure.
     configured: bool,
+    /// Whether an `xdg_toplevel` has received at least one `configure`.
+    window_configured: bool,
     compositor: CompositorState,
     /// `wp_viewport` — maps a physically sized buffer to the logical surface size.
     viewport: Option<WpViewport>,
@@ -1221,7 +1356,6 @@ struct App {
     /// Paste that could not start yet because no selection offer was available.
     pending_paste: Option<PasteKind>,
     modifiers: Modifiers,
-    renderer: Box<dyn Renderer>,
     /// Previous frame (RGBA8888) — for determining the damage rectangle.
     last_frame: Vec<u8>,
     /// Previously drawn scene — for skipping `renderer.draw` when commands
@@ -1254,6 +1388,8 @@ struct App {
     actions: WindowActions,
     /// The application requested another frame (animation in progress).
     frame_requested: bool,
+    /// Timestamp when a `wl_surface.frame` callback was attached to the last commit.
+    frame_callback_pending: Option<Instant>,
     /// Deadline for the next frame scheduled by the application (e.g. clock).
     frame_deadline: Option<Instant>,
     /// Whether cursor motion alone should trigger redraw (see [`Frame::set_motion_redraw`]).
@@ -1262,6 +1398,12 @@ struct App {
     input_region: RefCell<InputRegion>,
     /// Region actually set (so we do not create a new `wl_region` every frame).
     applied_input_region: Option<InputRegion>,
+    /// Pending logical size requested via [`Frame::set_layer_size`].
+    layer_size: RefCell<Option<(u32, u32)>>,
+    /// Logical size last sent to `zwlr_layer_surface_v1.set_size`.
+    applied_layer_size: Option<(u32, u32)>,
+    /// Logical size last sent to `wl_surface.set_opaque_region` (for opaque `wl_egl_window` surfaces).
+    applied_opaque_size: Option<(u32, u32)>,
     /// Diagnostics (`LUNA_STATS=1`): cost of drawing and presenting the buffer.
     stats: bool,
     stat_frames: u64,
@@ -1272,8 +1414,6 @@ struct App {
     stat_report: Instant,
     /// Timestamp of the previous frame (for computing `dt`).
     last_tick: Instant,
-    /// When we last presented a buffer (motion redraw frame limit).
-    last_present: Instant,
     maximized: bool,
     /// Last window app id and title — used by the minimize fallback.
     ///
@@ -1369,13 +1509,26 @@ impl App {
         }));
     }
 
+    /// Clears persistent SHM buffers and forces a full present on the next frame
+    /// (called only when the physical buffer size or scale actually changes).
+    fn clear_buffers(&mut self) {
+        self.buffers = [None, None];
+        self.has_presented_frame = false;
+    }
+
     /// Detects theme changes saved by another process (e.g. Quick Panel in the shell)
     /// and updates the "system dark" state for Auto mode.
     ///
-    /// Filesystem checks are throttled to [`APPEARANCE_POLL`]; the application's
-    /// own `on_poll` callback still runs on every wake-up.
+    /// When `inotify` watches `$XDG_CONFIG_HOME/luna`, filesystem checks only run when
+    /// the kernel notifies of a change (zero idle wakeups). Otherwise falls back to
+    /// [`APPEARANCE_POLL`].
     fn refresh_appearance(&mut self) {
-        if self.last_appearance_check.elapsed() >= APPEARANCE_POLL {
+        if self.has_inotify {
+            if self.appearance_dirty {
+                self.appearance_dirty = false;
+                self.refresh_appearance_files();
+            }
+        } else if self.last_appearance_check.elapsed() >= APPEARANCE_POLL {
             self.last_appearance_check = Instant::now();
             self.refresh_appearance_files();
         }
@@ -1485,7 +1638,7 @@ impl App {
         self.settings.clear_dirty();
         let mut theme = self.resolved_theme();
         let t_draw = Instant::now();
-        self.render_frame(theme, &events, dt);
+        let mut rendered_any = self.render_frame(theme, &events, dt);
 
         // Jeśli domknięcie zmieniło motyw w trakcie, przerysuj bez zdarzeń.
         let mut guard = 0;
@@ -1493,7 +1646,7 @@ impl App {
             self.settings.clear_dirty();
             self.theme_cache = None;
             theme = self.resolved_theme();
-            self.render_frame(theme, &[], dt);
+            rendered_any |= self.render_frame(theme, &[], dt);
             guard += 1;
         }
         if self.settings.is_dirty() {
@@ -1506,9 +1659,11 @@ impl App {
             && events
                 .iter()
                 .all(|e| matches!(e, Event::PointerMotion { .. } | Event::PointerLeave));
-        // Region wejścia ustawiamy **przed** ewentualnym wczesnym powrotem — zmiana
-        // regionu (otwarcie/zamknięcie popupu) musi zostać wysłana do kompozytora.
+        // Region wejścia i rozmiar warstwy ustawiamy **przed** ewentualnym wczesnym powrotem —
+        // zmiana regionu lub rozmiaru (otwarcie/zamknięcie popupu) musi trafić do kompozytora.
         let input_changed = self.apply_input_region();
+        let layer_resized = self.apply_layer_size();
+        let surface_changed = input_changed || layer_resized;
         let force_present = std::mem::take(&mut self.force_present);
         let motion_present = std::mem::take(&mut self.motion_present);
         if is_layer
@@ -1522,14 +1677,23 @@ impl App {
             // kompozytora. Gdy powłoka prosi o odświeżanie na ruch (`motion_redraw`,
             // otwarty launcher/popup), klatkę jednak wysyłamy — inaczej podświetlenie
             // pod kursorem nie nadążało za myszą.
-            if input_changed {
+            if surface_changed {
                 self.target.commit();
             }
             return;
         }
 
         let t_present = Instant::now();
-        let presented = self.present(input_changed);
+        // Gdy `Scene::same_as` pominął rysowanie i poprzednia klatka już jest na ekranie,
+        // pomijamy `present()` razem z pełnym skanem `diff_bounds` (~8 MiB przy 1080p).
+        let presented = if !rendered_any && self.has_presented_frame {
+            if surface_changed {
+                self.target.commit();
+            }
+            false
+        } else {
+            self.present(surface_changed)
+        };
         let ms_present = t_present.elapsed().as_secs_f64() * 1000.0;
         self.apply_actions();
 
@@ -1561,9 +1725,21 @@ impl App {
             }
         }
 
-        // Aplikacja poprosiła o kolejną klatkę (animacja) — odśwież ponownie.
+        // Aplikacja poprosiła o kolejną klatkę (animacja):
+        // - gdy klatka została wysłana (`presented`), czekamy na `wl_surface.frame`
+        //   (zsynchronizowane z odświeżaniem monitora: 60/120/144 Hz),
+        // - gdy nic się wizualnie nie zmieniło (`!presented`), taktujemy ponowienie
+        //   przez `frame_deadline` (~60 Hz), żeby nie kręcić się w pętli 100% CPU.
         if self.frame_requested {
-            self.needs_redraw = true;
+            if presented {
+                self.needs_redraw = true;
+            } else {
+                let next = Instant::now() + FRAME_INTERVAL;
+                self.frame_deadline = Some(match self.frame_deadline {
+                    Some(existing) => existing.min(next),
+                    None => next,
+                });
+            }
         }
     }
 
@@ -1853,12 +2029,11 @@ impl App {
         }
     }
 
-    fn render_frame(&mut self, theme: Theme, events: &[Event], dt: f64) {
+    fn render_frame(&mut self, theme: Theme, events: &[Event], dt: f64) -> bool {
         let (width, height, scale, system_dark) =
             (self.width, self.height, self.scale, self.system_dark);
         let phys_w = (width as f64 * scale).round().max(1.0) as u32;
         let phys_h = (height as f64 * scale).round().max(1.0) as u32;
-        self.renderer.resize(phys_w, phys_h);
 
         // Scena jest wielokrotnego użytku, więc **musi** zostać wyczyszczona przed każdym
         // wywołaniem domknięcia. Bez tego komendy rysowania sumowały się z klatki na
@@ -1881,6 +2056,7 @@ impl App {
                 frame_deadline,
                 motion_redraw,
                 input_region,
+                layer_size,
                 wake,
                 ..
             } = self;
@@ -1898,6 +2074,7 @@ impl App {
                 frame_deadline,
                 motion_redraw,
                 input_region: &*input_region,
+                layer_size: &*layer_size,
                 system_dark,
                 waker: wake.clone(),
             };
@@ -1933,12 +2110,30 @@ impl App {
             && motion_only
             && !self.frame_requested
         {
-            return;
+            return false;
         }
 
+        // Dla pustej przezroczystej warstwy tła (`luna-desktop` bez ikon/widgetów/menu)
+        // używamy bufora 1×1 rozciągniętego przez `wp_viewporter` na pełny ekran —
+        // 4 bajty VRAM/RAM zamiast 16–96 MiB przy zachowaniu kliknięć i DnD.
+        let compact_empty = self.transparent
+            && self.compact_when_empty
+            && self.scene.is_empty()
+            && self.viewport.is_some();
+        let (buf_w, buf_h) = if compact_empty {
+            (1, 1)
+        } else {
+            (phys_w, phys_h)
+        };
+        if (buf_w, buf_h) != self.buffer_size {
+            self.clear_buffers();
+            self.buffer_size = (buf_w, buf_h);
+        }
+        self.renderer.resize(buf_w, buf_h);
+
         // Scena identyczna z poprzednią (i ten sam rozmiar/skala/tło) → nie ma po co
-        // rasteryzować. `present` i tak pominie commit, ale to oszczędza `draw`.
-        let key = (phys_w, phys_h, scale.to_bits(), bg);
+        // rasteryzować. `redraw()` pominie też `present()`, gdy klatka już jest na ekranie.
+        let key = (buf_w, buf_h, scale.to_bits(), bg);
         let same_key = self.last_scene_key == Some(key);
         let same = same_key && self.scene.same_as(&self.last_scene);
         if !same {
@@ -1951,33 +2146,94 @@ impl App {
             } else {
                 None
             };
+            self.last_scene_damage = if self.has_presented_frame {
+                damage.and_then(|r| {
+                    if r.width() <= 0.0 || r.height() <= 0.0 {
+                        None
+                    } else {
+                        let x0 = ((r.x() * scale).floor() as i64 - 2).clamp(0, i64::from(buf_w))
+                            as u32;
+                        let y0 = ((r.y() * scale).floor() as i64 - 2).clamp(0, i64::from(buf_h))
+                            as u32;
+                        let x1 = ((r.right() * scale).ceil() as i64 + 2)
+                            .clamp(0, i64::from(buf_w)) as u32;
+                        let y1 = ((r.bottom() * scale).ceil() as i64 + 2)
+                            .clamp(0, i64::from(buf_h)) as u32;
+                        (x1 > x0 && y1 > y0).then_some(DamageRect {
+                            x: x0,
+                            y: y0,
+                            width: x1 - x0,
+                            height: y1 - y0,
+                        })
+                    }
+                })
+            } else {
+                None
+            };
             self.renderer.draw_damage(&self.scene, scale, bg, damage);
             std::mem::swap(&mut self.scene, &mut self.last_scene);
             self.last_scene_key = Some(key);
+            true
+        } else {
+            false
         }
     }
 
     fn present(&mut self, force_commit: bool) -> bool {
-        let (width, height, scale) = (self.width, self.height, self.scale);
-        let phys_w = (width as f64 * scale).round().max(1.0) as u32;
-        let phys_h = (height as f64 * scale).round().max(1.0) as u32;
+        let (width, height) = (self.width, self.height);
+        let (phys_w, phys_h) = self.buffer_size;
+
+        // Zero-copy native Wayland EGL (`wl_egl_window` + `eglSwapBuffersWithDamage`):
+        // omija `glReadPixels`, `diff_bounds`, `last_frame` i kopiowanie do `wl_shm`.
+        if self.renderer.is_direct_present() {
+            if !self.transparent {
+                self.apply_opaque_region(width, height);
+            }
+            let surface = self.target.surface();
+            if let Some(viewport) = &self.viewport {
+                viewport.set_destination(width as i32, height as i32);
+            } else {
+                surface.set_buffer_scale(self.scale.round().max(1.0) as i32);
+            }
+            surface.frame(&self.qh, surface.clone());
+            self.frame_callback_pending = Some(Instant::now());
+            let dmg = self.last_scene_damage.take();
+            if self.renderer.present_surface(dmg) {
+                self.has_presented_frame = true;
+                return true;
+            }
+        }
+
         let stride = phys_w as i32 * 4;
+        let pool = self.pool.get_or_insert_with(|| {
+            SlotPool::new((phys_w as usize * phys_h as usize * 4).max(1024), &self.shm)
+                .expect("lazy shm pool allocation")
+        });
 
         // Damage lite: porównanie z poprzednią klatką pozwala pominąć commit,
         // gdy nic się nie zmieniło, i zawęzić `damage_buffer` do realnego obszaru.
         let pixels = self.renderer.data();
         // Backend mógł odczytać z GPU tylko fragment klatki — wtedy i diff robimy
         // w tym fragmencie (reszta bufora jest identyczna z poprzednią klatką).
-        let damage = match self.renderer.last_readback() {
-            Some(r) if r.width() < 1.0 || r.height() < 1.0 => None,
-            Some(r) => diff_bounds_in(
-                &self.last_frame,
-                pixels,
-                phys_w,
-                phys_h,
-                readback_region(r, phys_w, phys_h),
-            ),
-            None => diff_bounds(&self.last_frame, pixels, phys_w, phys_h),
+        let damage = if !self.has_presented_frame {
+            Some(DamageRect {
+                x: 0,
+                y: 0,
+                width: phys_w,
+                height: phys_h,
+            })
+        } else {
+            match self.renderer.last_readback() {
+                Some(r) if r.width() < 1.0 || r.height() < 1.0 => None,
+                Some(r) => diff_bounds_in(
+                    &self.last_frame,
+                    pixels,
+                    phys_w,
+                    phys_h,
+                    readback_region(r, phys_w, phys_h),
+                ),
+                None => diff_bounds(&self.last_frame, pixels, phys_w, phys_h),
+            }
         };
         let Some(damage) = damage else {
             // Klatka identyczna — bez kopiowania i bez nowego bufora. Commit jest
@@ -1986,8 +2242,6 @@ impl App {
             if force_commit {
                 self.target.commit();
             }
-            // Aktualizujemy czas, żeby pętla nie próbowała odświeżać w kółko (~60 Hz).
-            self.last_present = Instant::now();
             return false;
         };
 
@@ -2016,58 +2270,67 @@ impl App {
             }
         };
 
-        let buffer = {
-            let mut fresh = false;
-            let buffer = self.buffer.get_or_insert_with(|| {
-                fresh = true;
-                self.pool
-                    .create_buffer(phys_w as i32, phys_h as i32, stride, format)
-                    .expect("shm buffer allocation")
-                    .0
+        // Prawdziwy 2-slotowy ring buforów `wl_shm`: wybieramy wolny slot (zwolniony
+        // przez kompozytor) albo alokujemy drugi, jeśli pierwszy jest wciąż w użyciu.
+        let slot_idx = if let Some(idx) = self.buffers.iter().position(|slot| {
+            slot.as_ref()
+                .is_some_and(|s| pool.canvas(&s.buffer).is_some())
+        }) {
+            idx
+        } else if let Some(idx) = self.buffers.iter().position(|slot| slot.is_none()) {
+            let (buffer, _) = pool
+                .create_buffer(phys_w as i32, phys_h as i32, stride, format)
+                .expect("shm buffer allocation");
+            self.buffers[idx] = Some(ShmSlot {
+                buffer,
+                stale: None,
             });
-            (buffer, fresh)
+            idx
+        } else {
+            // Bardzo rzadki przypadek: oba bufory zajęte przez kompozytor → odśwież slot 0.
+            let (buffer, _) = pool
+                .create_buffer(phys_w as i32, phys_h as i32, stride, format)
+                .expect("fallback shm buffer allocation");
+            self.buffers[0] = Some(ShmSlot {
+                buffer,
+                stale: None,
+            });
+            0
         };
-        let (buffer, mut fresh) = buffer;
 
-        let canvas = match self.pool.canvas(buffer) {
-            Some(canvas) => canvas,
-            None => {
-                // Kompozytor wciąż trzyma poprzedni bufor — potrzebny drugi (double buffering).
-                let (second, canvas) = self
-                    .pool
-                    .create_buffer(phys_w as i32, phys_h as i32, stride, format)
-                    .expect("second shm buffer allocation");
-                *buffer = second;
-                fresh = true;
-                canvas
-            }
-        };
+        let slot = self.buffers[slot_idx].as_mut().expect("selected shm slot");
+        let canvas = pool
+            .canvas(&slot.buffer)
+            .expect("selected shm slot canvas must be writable");
 
         let count = (phys_w as usize * phys_h as usize)
             .min(canvas.len() / 4)
             .min(pixels.len() / 4);
         let direct = matches!(format, wl_shm::Format::Abgr8888 | wl_shm::Format::Xbgr8888);
         let rows = (count / phys_w.max(1) as usize) as u32;
-        let mut damage = clamp_damage(damage, phys_w, rows);
-        // Świeży bufor shm nie zawiera poprzedniej klatki — trzeba skopiować **całość**.
-        // Wcześniej kopiowaliśmy tylko damage, więc po przełączeniu buforów (kompozytor
-        // trzymał poprzedni) reszta panelu/okna była pusta i „migała” tapetą.
-        if fresh {
-            damage = DamageRect {
+        let surface_damage = clamp_damage(damage, phys_w, rows);
+        if surface_damage.width == 0 || surface_damage.height == 0 {
+            if force_commit {
+                self.target.commit();
+            }
+            return false;
+        }
+
+        // Buffer-age = 2: do bufora SHM kopiujemy tylko brakujący obszar (dla świeżego
+        // slotu cały ekran, dla reużytego sumę zmian od jego ostatniej prezentacji),
+        // natomiast kompozytorowi zgłaszamy wyłącznie bieżący `surface_damage`.
+        let copy_damage = match slot.stale {
+            None => DamageRect {
                 x: 0,
                 y: 0,
                 width: phys_w,
                 height: rows,
-            };
-        }
-        if damage.width == 0 || damage.height == 0 {
-            if force_commit {
-                self.target.commit();
-            }
-            self.last_present = Instant::now();
-            return false;
-        }
-        copy_region(canvas, pixels, phys_w, damage, direct);
+            },
+            Some(None) => surface_damage,
+            Some(Some(prev)) => clamp_damage(union_damage(prev, surface_damage), phys_w, rows),
+        };
+        copy_region(canvas, pixels, phys_w, copy_damage, direct);
+        slot.stale = Some(None);
 
         let surface = self.target.surface();
         if let Some(viewport) = &self.viewport {
@@ -2081,20 +2344,36 @@ impl App {
             surface.set_buffer_scale(self.scale.round().max(1.0) as i32);
         }
         surface.damage_buffer(
-            damage.x as i32,
-            damage.y as i32,
-            damage.width as i32,
-            damage.height as i32,
+            surface_damage.x as i32,
+            surface_damage.y as i32,
+            surface_damage.width as i32,
+            surface_damage.height as i32,
         );
-        buffer.attach_to(surface).expect("buffer attach");
+        // Prosimy kompozytor o callback po zeskanowaniu klatki (synchronizacja z VSync
+        // 60/120/144 Hz zamiast stałego timera 16 ms).
+        surface.frame(&self.qh, surface.clone());
+        self.frame_callback_pending = Some(Instant::now());
+        slot.buffer.attach_to(surface).expect("buffer attach");
         self.target.commit();
+
+        // Drugi slot w ringu musi pamiętać, że pominięto na nim `surface_damage`.
+        let other_idx = 1 - slot_idx;
+        if let Some(other) = self.buffers[other_idx].as_mut() {
+            if let Some(ref mut prev) = other.stale {
+                *prev = Some(match *prev {
+                    Some(old) => union_damage(old, surface_damage),
+                    None => surface_damage,
+                });
+            }
+        }
+
         if self.last_frame.len() == pixels.len() {
-            copy_region(&mut self.last_frame, pixels, phys_w, damage, true);
+            copy_region(&mut self.last_frame, pixels, phys_w, surface_damage, true);
         } else {
             self.last_frame.clear();
             self.last_frame.extend_from_slice(pixels);
         }
-        self.last_present = Instant::now();
+        self.has_presented_frame = true;
         true
     }
 
@@ -2125,14 +2404,113 @@ impl App {
         true
     }
 
-    /// Whether pending events are only cursor motion (no clicks/keys).
-    fn motion_only_pending(&self) -> bool {
-        !self.pending_events.is_empty()
-            && self
-                .pending_events
-                .iter()
-                .all(|e| matches!(e, Event::PointerMotion { .. } | Event::PointerLeave))
+    /// Updates `zwlr_layer_surface_v1.set_size` when [`Frame::set_layer_size`]
+    /// requested a different logical size. Takes effect on the next `commit`.
+    fn apply_layer_size(&mut self) -> bool {
+        let Some(desired) = self.layer_size.borrow_mut().take() else {
+            return false;
+        };
+        if self.applied_layer_size == Some(desired) {
+            return false;
+        }
+        if let Target::Layer(ls) = &self.target {
+            ls.set_size(desired.0, desired.1);
+            self.applied_layer_size = Some(desired);
+            return true;
+        }
+        false
     }
+
+    /// Announces the full window area as opaque to the compositor so an RGBA8
+    /// `wl_egl_window` surface still qualifies for occlusion culling & direct scanout.
+    fn apply_opaque_region(&mut self, width: u32, height: u32) {
+        if self.applied_opaque_size == Some((width, height)) {
+            return;
+        }
+        let surface = self.target.surface().clone();
+        let region = self.compositor.wl_compositor().create_region(&self.qh, ());
+        region.add(0, 0, width as i32, height as i32);
+        surface.set_opaque_region(Some(&region));
+        region.destroy();
+        self.applied_opaque_size = Some((width, height));
+    }
+
+}
+
+fn min_timeout(current: Option<Duration>, candidate: Duration) -> Option<Duration> {
+    Some(match current {
+        Some(c) => c.min(candidate),
+        None => candidate,
+    })
+}
+
+fn union_damage(a: DamageRect, b: DamageRect) -> DamageRect {
+    if a.width == 0 || a.height == 0 {
+        return b;
+    }
+    if b.width == 0 || b.height == 0 {
+        return a;
+    }
+    let x0 = a.x.min(b.x);
+    let y0 = a.y.min(b.y);
+    let x1 = a.x.saturating_add(a.width).max(b.x.saturating_add(b.width));
+    let y1 = a
+        .y
+        .saturating_add(a.height)
+        .max(b.y.saturating_add(b.height));
+    DamageRect {
+        x: x0,
+        y: y0,
+        width: x1 - x0,
+        height: y1 - y0,
+    }
+}
+
+/// Registers a Linux `inotify` watch on `$XDG_CONFIG_HOME/luna` inside `calloop` so
+/// idle windows wake up **only** when a configuration file actually changes.
+fn register_config_inotify(handle: &LoopHandle<'static, App>) -> bool {
+    let Some(dir) = ThemeSettings::config_path().and_then(|p| p.parent().map(PathBuf::from)) else {
+        return false;
+    };
+    let _ = std::fs::create_dir_all(&dir);
+    let Ok(c_dir) = CString::new(dir.as_os_str().as_encoded_bytes()) else {
+        return false;
+    };
+    let raw_fd = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
+    if raw_fd < 0 {
+        return false;
+    }
+    let fd = unsafe { OwnedFd::from_raw_fd(raw_fd) };
+    let mask = libc::IN_CLOSE_WRITE
+        | libc::IN_MOVED_TO
+        | libc::IN_CREATE
+        | libc::IN_DELETE
+        | libc::IN_MODIFY
+        | libc::IN_ATTRIB;
+    let wd = unsafe { libc::inotify_add_watch(fd.as_raw_fd(), c_dir.as_ptr(), mask) };
+    if wd < 0 {
+        return false;
+    }
+    let source = Generic::new(fd, Interest::READ, Mode::Level);
+    handle
+        .insert_source(source, |_, fd, app| {
+            let mut buf = [0u8; 4096];
+            loop {
+                let n = unsafe {
+                    libc::read(
+                        fd.as_raw_fd(),
+                        buf.as_mut_ptr() as *mut libc::c_void,
+                        buf.len(),
+                    )
+                };
+                if n <= 0 {
+                    break;
+                }
+            }
+            app.appearance_dirty = true;
+            Ok(PostAction::Continue)
+        })
+        .is_ok()
 }
 
 /// Appends an event to the pending queue, coalescing consecutive pointer-motion events.
@@ -2497,7 +2875,7 @@ impl CompositorHandler for App {
         if (self.scale - scale).abs() > f64::EPSILON {
             self.scale = scale;
             // Bufor ma rozmiar fizyczny — po zmianie skali trzeba go zaalokować od nowa.
-            self.buffer = None;
+            self.clear_buffers();
             self.queue(Event::Window(WindowEvent::ScaleChanged(scale)));
         }
     }
@@ -2518,7 +2896,10 @@ impl CompositorHandler for App {
         _surface: &wl_surface::WlSurface,
         _time: u32,
     ) {
-        self.needs_redraw = true;
+        self.frame_callback_pending = None;
+        if self.frame_requested || !self.pending_events.is_empty() {
+            self.needs_redraw = true;
+        }
     }
 
     fn surface_enter(
@@ -2591,17 +2972,29 @@ impl WindowHandler for App {
                 configure.new_size, configure.suggested_bounds, configure.state
             );
         }
-        self.buffer = None;
-        self.width = width;
-        self.height = height;
+        let size_changed = width != self.width || height != self.height;
+        let first_configure = !self.window_configured;
+        self.window_configured = true;
+        if size_changed {
+            self.clear_buffers();
+            self.frame_callback_pending = None;
+            self.width = width;
+            self.height = height;
+        }
         // Synchronizuj stan z kompozytorem — okno może zostać zmaksymalizowane
         // także z panelu/przełącznika, nie tylko przyciskiem w HeaderBarze.
-        self.maximized = configure.state.contains(WindowState::MAXIMIZED)
+        let maximized = configure.state.contains(WindowState::MAXIMIZED)
             || configure.state.contains(WindowState::FULLSCREEN);
-        self.queue(Event::Window(WindowEvent::Resize(Size::new(
-            self.width as f64,
-            self.height as f64,
-        ))));
+        if maximized != self.maximized {
+            self.maximized = maximized;
+            self.needs_redraw = true;
+        }
+        if size_changed || first_configure {
+            self.queue(Event::Window(WindowEvent::Resize(Size::new(
+                self.width as f64,
+                self.height as f64,
+            ))));
+        }
     }
 }
 
@@ -2618,14 +3011,23 @@ impl LayerShellHandler for App {
         configure: LayerSurfaceConfigure,
         _serial: u32,
     ) {
-        self.buffer = None;
-        self.width = configure.new_size.0.max(1);
-        self.height = configure.new_size.1.max(1);
+        let width = configure.new_size.0.max(1);
+        let height = configure.new_size.1.max(1);
+        let size_changed = width != self.width || height != self.height;
+        let first_configure = !self.configured;
+        if size_changed {
+            self.clear_buffers();
+            self.frame_callback_pending = None;
+            self.width = width;
+            self.height = height;
+        }
         self.configured = true;
-        self.queue(Event::Window(WindowEvent::Resize(Size::new(
-            self.width as f64,
-            self.height as f64,
-        ))));
+        if size_changed || first_configure {
+            self.queue(Event::Window(WindowEvent::Resize(Size::new(
+                self.width as f64,
+                self.height as f64,
+            ))));
+        }
     }
 }
 
@@ -3263,7 +3665,7 @@ impl Dispatch<WpFractionalScaleV1, (), App> for App {
             if (state.scale - factor).abs() > 1e-4 {
                 state.scale = factor;
                 // Bufor ma rozmiar fizyczny — po zmianie skali trzeba go zaalokować od nowa.
-                state.buffer = None;
+                state.clear_buffers();
                 state.queue(Event::Window(WindowEvent::ScaleChanged(factor)));
             }
         }
@@ -3613,6 +4015,10 @@ mod tests {
         assert!(gpu_requested(Some("yes")));
         assert!(!gpu_requested(Some("")));
         assert!(!gpu_requested(Some("0")));
+        assert!(egl_window_requested(None));
+        assert!(egl_window_requested(Some("1")));
+        assert!(!egl_window_requested(Some("0")));
+        assert!(!egl_window_requested(Some("")));
     }
 
     #[test]
@@ -3660,5 +4066,47 @@ mod tests {
         assert_eq!(map_button(0x115), PointerButton::Forward);
         assert_eq!(map_button(0x112), PointerButton::Middle);
         assert_eq!(map_button(0x999), PointerButton::Other(0x999));
+    }
+
+    #[test]
+    fn union_damage_combines_bounding_boxes_and_skips_empty() {
+        let empty = DamageRect {
+            x: 0,
+            y: 0,
+            width: 0,
+            height: 0,
+        };
+        let a = DamageRect {
+            x: 10,
+            y: 20,
+            width: 30,
+            height: 40,
+        };
+        let b = DamageRect {
+            x: 25,
+            y: 5,
+            width: 50,
+            height: 15,
+        };
+        assert_eq!(union_damage(empty, a), a);
+        assert_eq!(union_damage(a, empty), a);
+        assert_eq!(
+            union_damage(a, b),
+            DamageRect {
+                x: 10,
+                y: 5,
+                width: 65,
+                height: 55,
+            }
+        );
+    }
+
+    #[test]
+    fn min_timeout_picks_shortest_duration() {
+        let d10 = Duration::from_millis(10);
+        let d50 = Duration::from_millis(50);
+        assert_eq!(min_timeout(None, d50), Some(d50));
+        assert_eq!(min_timeout(Some(d50), d10), Some(d10));
+        assert_eq!(min_timeout(Some(d10), d50), Some(d10));
     }
 }

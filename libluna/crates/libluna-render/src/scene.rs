@@ -470,24 +470,101 @@ impl Scene {
     /// The rectangles are **conservative**, never too small: excess costs reading a few
     /// extra pixels, while too narrow a rectangle would leave old pixels on screen.
     pub fn damage_bounds(&self, next: &Scene, text: &dyn TextLayout) -> Option<Rect> {
-        if self.commands.len() != next.commands.len() {
-            return None;
+        let a = &self.commands;
+        let b = &next.commands;
+        let min_len = a.len().min(b.len());
+        let mut prefix = 0;
+        while prefix < min_len && same_command(&a[prefix], &b[prefix]) {
+            prefix += 1;
         }
+        if prefix == a.len() && prefix == b.len() {
+            return Some(Rect::ZERO);
+        }
+
+        let mut suffix = 0;
+        while suffix < min_len - prefix
+            && same_command(&a[a.len() - 1 - suffix], &b[b.len() - 1 - suffix])
+        {
+            suffix += 1;
+        }
+
+        let a_mid = &a[prefix..a.len() - suffix];
+        let b_mid = &b[prefix..b.len() - suffix];
+
         let mut acc: Option<Rect> = None;
-        for (a, b) in self.commands.iter().zip(next.commands.iter()) {
-            if same_command(a, b) {
-                continue;
-            }
-            let (Some(ra), Some(rb)) = (command_area(a, text), command_area(b, text)) else {
-                return None;
-            };
-            let area = ra.union(&rb);
+        let mut push_area = |area: Rect| {
             acc = Some(match acc {
                 Some(r) => r.union(&area),
                 None => area,
             });
+        };
+
+        if a_mid.len() == b_mid.len() {
+            let mut depth_a = 0i32;
+            let mut depth_b = 0i32;
+            for (ca, cb) in a_mid.iter().zip(b_mid.iter()) {
+                if same_command(ca, cb) && depth_a == 0 && depth_b == 0 {
+                    continue;
+                }
+                if !accumulate_slice_cmd(ca, text, &mut depth_a, &mut push_area)
+                    || !accumulate_slice_cmd(cb, text, &mut depth_b, &mut push_area)
+                {
+                    return None;
+                }
+            }
+            if depth_a != depth_b {
+                return None;
+            }
+        } else {
+            let mut depth_a = 0i32;
+            for ca in a_mid {
+                if !accumulate_slice_cmd(ca, text, &mut depth_a, &mut push_area) {
+                    return None;
+                }
+            }
+            let mut depth_b = 0i32;
+            for cb in b_mid {
+                if !accumulate_slice_cmd(cb, text, &mut depth_b, &mut push_area) {
+                    return None;
+                }
+            }
+            if depth_a != depth_b {
+                return None;
+            }
         }
+
         Some(acc.unwrap_or(Rect::ZERO))
+    }
+}
+
+/// Accumulates the conservative area of a changed command while checking that clip
+/// nesting never underflows (`PopClip` without a matching `PushClip` in the slice).
+fn accumulate_slice_cmd(
+    cmd: &DrawCommand,
+    text: &dyn TextLayout,
+    clip_depth: &mut i32,
+    push_area: &mut impl FnMut(Rect),
+) -> bool {
+    match cmd {
+        DrawCommand::PushClip { rect } | DrawCommand::PushClipRounded { rect, .. } => {
+            *clip_depth += 1;
+            push_area(*rect);
+            true
+        }
+        DrawCommand::PopClip => {
+            if *clip_depth <= 0 {
+                return false;
+            }
+            *clip_depth -= 1;
+            true
+        }
+        _ => match command_area(cmd, text) {
+            Some(area) => {
+                push_area(area);
+                true
+            }
+            None => false,
+        },
     }
 }
 
@@ -694,10 +771,51 @@ mod tests {
             "tylko zmienione polecenie"
         );
 
-        // Inna liczba poleceń = nie da się zawęzić.
+        // Dodanie/usunięcie komendy (np. mrugnięcie kursora lub hover) zawęża damage
+        // do samego dodanego prostokąta dzięki dopasowaniu prefiksu i sufiksu.
         let mut c = a.clone();
-        c.fill_rect(Rect::from_xywh(0.0, 0.0, 1.0, 1.0), Color::BLACK);
-        assert_eq!(a.damage_bounds(&c, &text), None);
+        c.fill_rect(Rect::from_xywh(12.0, 24.0, 2.0, 16.0), Color::BLACK);
+        let added = a
+            .damage_bounds(&c, &text)
+            .expect("dodana komenda powinna zawęzić damage");
+        assert_eq!(
+            (added.x(), added.y(), added.width(), added.height()),
+            (12.0, 24.0, 2.0, 16.0)
+        );
+        let removed = c
+            .damage_bounds(&a, &text)
+            .expect("usunięta komenda powinna zawęzić damage");
+        assert_eq!(
+            (removed.x(), removed.y(), removed.width(), removed.height()),
+            (12.0, 24.0, 2.0, 16.0)
+        );
+
+        // Wstawienie zbalansowanej pary PushClip/PopClip (np. tooltip/etykieta) również się zawęża.
+        let mut with_clip = a.clone();
+        with_clip
+            .push_clip(Rect::from_xywh(80.0, 20.0, 40.0, 20.0))
+            .fill_rect(Rect::from_xywh(82.0, 22.0, 10.0, 10.0), Color::WHITE)
+            .pop_clip();
+        let clipped = a
+            .damage_bounds(&with_clip, &text)
+            .expect("zbalansowany clip powinien zawęzić damage");
+        assert_eq!(
+            (clipped.x(), clipped.y(), clipped.width(), clipped.height()),
+            (80.0, 20.0, 40.0, 20.0)
+        );
+
+        // Niezbalansowana zmiana struktury clipów musi spaść do pełnego ekranu (`None`).
+        let mut unbalanced_a = Scene::new();
+        unbalanced_a
+            .push_clip(Rect::from_xywh(0.0, 0.0, 20.0, 20.0))
+            .fill_rect(Rect::from_xywh(2.0, 2.0, 5.0, 5.0), Color::BLACK)
+            .pop_clip();
+        let mut unbalanced_b = Scene::new();
+        unbalanced_b
+            .push_clip(Rect::from_xywh(0.0, 0.0, 20.0, 20.0))
+            .pop_clip()
+            .fill_rect(Rect::from_xywh(2.0, 2.0, 5.0, 5.0), Color::BLACK);
+        assert_eq!(unbalanced_a.damage_bounds(&unbalanced_b, &text), None);
 
         // Zmiana tła może zmienić dowolny piksel.
         let mut bg1 = Scene::new();

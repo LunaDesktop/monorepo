@@ -13,6 +13,7 @@
 //! and only at the end the vector set remains.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{OnceLock, RwLock};
 
 use crate::config::{config_file, parse_pairs, save_atomic};
@@ -85,24 +86,29 @@ impl IconSet {
             "emblems",
         ];
         let target = target_px.max(1.0).ceil() as u32;
-        let mut order: Vec<u32> = SIZES
-            .iter()
-            .copied()
-            .filter(|size| *size >= target)
-            .chain(SIZES.iter().rev().copied())
-            .collect();
+        // Deduplicated size order: smallest >= target first, then larger -> smaller below target.
+        let mut order: Vec<u32> = Vec::with_capacity(SIZES.len() + 1);
+        for &size in SIZES.iter().filter(|size| **size >= target) {
+            order.push(size);
+        }
+        for &size in SIZES.iter().rev().filter(|size| **size < target) {
+            order.push(size);
+        }
         // Starsze zestawy używają też 22 px.
         order.push(22);
 
         for size in &order {
-            let dir = format!("{size}x{size}");
+            let size_dir = self.path.join(format!("{size}x{size}"));
+            if !size_dir.is_dir() {
+                continue;
+            }
             for category in CATEGORIES {
+                let cat_dir = size_dir.join(category);
+                if !cat_dir.is_dir() {
+                    continue;
+                }
                 for name in candidates {
-                    let path = self
-                        .path
-                        .join(&dir)
-                        .join(category)
-                        .join(format!("{name}.png"));
+                    let path = cat_dir.join(format!("{name}.png"));
                     if path.is_file() {
                         return Some(path);
                     }
@@ -110,13 +116,17 @@ impl IconSet {
             }
         }
         for category in CATEGORIES {
+            let cat_dir = self.path.join(category);
+            if !cat_dir.is_dir() {
+                continue;
+            }
             for size in &order {
+                let size_dir = cat_dir.join(size.to_string());
+                if !size_dir.is_dir() {
+                    continue;
+                }
                 for name in candidates {
-                    let path = self
-                        .path
-                        .join(category)
-                        .join(size.to_string())
-                        .join(format!("{name}.png"));
+                    let path = size_dir.join(format!("{name}.png"));
                     if path.is_file() {
                         return Some(path);
                     }
@@ -144,13 +154,24 @@ impl IconSet {
             "emblems",
         ];
 
+        let scalable_dir = self.path.join("scalable");
+        let has_scalable = scalable_dir.is_dir();
         for category in CATEGORIES {
-            for name in candidates {
-                for dir in [
-                    self.path.join("scalable").join(category),
-                    self.path.join(category).join("scalable"),
-                ] {
-                    let path = dir.join(format!("{name}.svg"));
+            if has_scalable {
+                let dir = scalable_dir.join(category);
+                if dir.is_dir() {
+                    for name in candidates {
+                        let path = dir.join(format!("{name}.svg"));
+                        if path.is_file() {
+                            return Some(path);
+                        }
+                    }
+                }
+            }
+            let alt_dir = self.path.join(category).join("scalable");
+            if alt_dir.is_dir() {
+                for name in candidates {
+                    let path = alt_dir.join(format!("{name}.svg"));
                     if path.is_file() {
                         return Some(path);
                     }
@@ -158,14 +179,17 @@ impl IconSet {
             }
         }
         for size in SIZES {
-            let dir = format!("{size}x{size}");
+            let size_dir = self.path.join(format!("{size}x{size}"));
+            if !size_dir.is_dir() {
+                continue;
+            }
             for category in CATEGORIES {
+                let cat_dir = size_dir.join(category);
+                if !cat_dir.is_dir() {
+                    continue;
+                }
                 for name in candidates {
-                    let path = self
-                        .path
-                        .join(&dir)
-                        .join(category)
-                        .join(format!("{name}.svg"));
+                    let path = cat_dir.join(format!("{name}.svg"));
                     if path.is_file() {
                         return Some(path);
                     }
@@ -358,6 +382,7 @@ pub fn find_icon_set(name: &str) -> Option<IconSet> {
 }
 
 static ACTIVE: OnceLock<RwLock<Option<String>>> = OnceLock::new();
+static ACTIVE_GEN: AtomicU64 = AtomicU64::new(1);
 
 fn active_lock() -> &'static RwLock<Option<String>> {
     ACTIVE.get_or_init(|| RwLock::new(None))
@@ -369,8 +394,16 @@ fn active_lock() -> &'static RwLock<Option<String>> {
 /// in `icons.conf`, so all libLuna applications draw the same set.
 pub fn set_active_icon_set(name: Option<String>) {
     if let Ok(mut active) = active_lock().write() {
-        *active = name;
+        if *active != name {
+            *active = name;
+            ACTIVE_GEN.fetch_add(1, Ordering::AcqRel);
+        }
     }
+}
+
+/// Monotonic generation bumped whenever [`set_active_icon_set`] changes the active set.
+pub fn active_icon_set_generation() -> u64 {
+    ACTIVE_GEN.load(Ordering::Acquire)
 }
 
 /// Currently selected external icon set (directory name).

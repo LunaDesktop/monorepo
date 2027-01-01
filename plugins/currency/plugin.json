@@ -1,0 +1,44 @@
+{
+  "id": "currency",
+  "name": "Currency Rates",
+  "version": "1.0.0",
+  "author": "Luna",
+  "description": "NBP exchange rates (PLN) with a detail table (no API key).",
+  "category": "Widgets",
+  "entry": "main.lua",
+  "placements": ["desktop", "popup-calendar", "popup-settings"],
+  "pseudo_app": true,
+  "app_icon": "accessories-currency",
+  "refresh_secs": 1800,
+  "permissions": ["network"],
+  "network_hosts": ["api.nbp.pl"],
+  "license": "GPL-3.0-or-later",
+  "settings": [
+    {
+      "key": "codes",
+      "type": "text",
+      "label": "Currency codes",
+      "label_key": "settings.codes",
+      "description": "Comma-separated ISO codes from NBP table A (e.g. EUR,USD,CHF).",
+      "description_key": "settings.codes_desc",
+      "default": "EUR,USD,CHF,GBP"
+    }
+  ],
+  "i18n": {
+    "pl": {
+      "name": "Kursy walut",
+      "description": "Kursy walut NBP (PLN) z tabelą szczegółów (bez klucza API).",
+      "category": "Widgety"
+    },
+    "en": {
+      "name": "Currency Rates",
+      "description": "NBP exchange rates (PLN) with a detail table (no API key).",
+      "category": "Widgets"
+    },
+    "de": {
+      "name": "Wechselkurse",
+      "description": "NBP-Wechselkurse (PLN) mit Detailtabelle (ohne API-Schlüssel).",
+      "category": "Widgets"
+    }
+  }
+}

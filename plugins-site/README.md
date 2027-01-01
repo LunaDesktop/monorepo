@@ -116,7 +116,14 @@ Ready-to-copy production files (systemd unit + nginx snippet for `/plugins` on
 - no absolute paths, `..`, symlinks, hard links, devices or FIFOs,
 - `plugin.json`: `id` (`[a-z0-9][a-z0-9._-]*`), `name`, `version`, `entry`,
   non-empty `placements`, `category` in `Widgets/System/Media/Productivity/Development/Other`,
-  `permissions` subset of `network`, `api = 1`,
+  `permissions` subset of `network`/`system`, `api = 1`,
+- optional `network_hosts` (list of up to 16 host patterns like `api.example.com`
+  or `*.example.com`; requires the `network` permission, no scheme/path/port),
+- Lua sources are scanned: comments and string literals are ignored, then code
+  using `os.`, `io.`, `package.`, `debug.`, `require(`, `dofile(`, `loadfile(`,
+  `loadstring(`, `load(`, `collectgarbage(` or `string.dump` is rejected,
+- optional `pseudo_app` (`true` registers a launcher pseudo-app that opens the
+  plugin's detail window) and `app_icon` (icon hint), preserved in the catalog,
 - optional `images`: up to 8 relative paths with `.png`/`.jpg`/`.jpeg`/`.webp`/`.gif`
   (served from the approved archive at
   `/api/v1/plugins/<id>/<version>/<image>` and exposed as `image_urls`),

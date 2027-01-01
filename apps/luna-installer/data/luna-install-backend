@@ -3,7 +3,7 @@
 #
 # Kontrakt wywołania ustala luna-installer:
 #   --mode erase|free|manual --disk /dev/sdX --filesystem ext4|btrfs|xfs
-#   --swap auto|0|2|4|8 --encrypt yes|no --bootloader grub|none
+#   --swap auto|0|2|4|8 --encrypt yes|no --bootloader grub|systemd-boot|limine|none
 #   --update yes|no --firmware uefi|bios --hostname HOST --username LOGIN
 #   --full-name "IMIĘ NAZWISKO" --locale pl_PL.UTF-8 --timezone Europe/Warsaw
 #   --keyboard-layout pl --keyboard-variant "" --keyboard-model pc105
@@ -184,7 +184,7 @@ case "$MODE" in erase|free|manual) ;; *) die "unsupported mode: $MODE" ;; esac
 case "$FILESYSTEM" in ext4|btrfs|xfs) ;; *) die "unsupported filesystem: $FILESYSTEM" ;; esac
 case "$SWAP_SIZE" in auto|0|2|4|8) ;; *) die "unsupported swap size: $SWAP_SIZE" ;; esac
 case "$ENCRYPT" in yes|no) ;; *) die "unsupported encryption flag: $ENCRYPT" ;; esac
-case "$BOOTLOADER" in grub|none) ;; *) die "unsupported boot loader: $BOOTLOADER" ;; esac
+case "$BOOTLOADER" in grub|systemd-boot|limine|none) ;; *) die "unsupported boot loader: $BOOTLOADER" ;; esac
 case "$UPDATE" in yes|no) ;; *) die "unsupported update flag: $UPDATE" ;; esac
 case "$FIRMWARE" in uefi|bios) ;; *) die "unsupported firmware: $FIRMWARE" ;; esac
 case "$AUTOLOGIN" in yes|no) ;; *) die "unsupported autologin flag: $AUTOLOGIN" ;; esac
@@ -257,7 +257,10 @@ if [ "$ENCRYPT" = yes ] && [ -z "$LUKS_PASSPHRASE" ]; then die "missing LUKS pas
 if [ "$ENCRYPT" = yes ] && [ -z "$(command -v cryptsetup || true)" ]; then die "cryptsetup is required for encryption"; fi
 [ -n "$(command -v rsync || true)" ] || die "rsync is required"
 [ -n "$(command -v blkid || true)" ] || die "blkid is required"
-if [ "$BOOTLOADER" = grub ] && [ -z "$(command -v grub-install || true)" ]; then die "grub-install is required"; fi
+if [ "$BOOTLOADER" = grub ] && [ "$FIRMWARE" = uefi ] \
+        && [ -z "$(command -v grub-install || true)" ]; then
+    die "grub-install is required"
+fi
 
 BASE=$(basename "$DISK")
 if [ -e "$SYSFS_ROOT/class/block/$BASE/partition" ]; then
@@ -1048,6 +1051,112 @@ elif chroot "$TARGET" sh -c 'command -v dracut' >/dev/null 2>&1; then
 fi
 
 progress 84
+# Wspólne wyznaczenie jądra i initramfs (systemd-boot / Limine kopiują je na ESP).
+find_kernel() {
+    KVER=""
+    KERNEL_SRC=""
+    for candidate in $(ls -1 "$TARGET"/boot/vmlinuz-* 2>/dev/null | sort -V); do
+        KERNEL_SRC="$candidate"
+        KVER=$(basename "$candidate" | sed 's/^vmlinuz-//')
+    done
+    if [ -z "$KERNEL_SRC" ] && [ -f "$TARGET/boot/vmlinuz-linux" ]; then
+        KERNEL_SRC="$TARGET/boot/vmlinuz-linux"
+        KVER="linux"
+    fi
+    [ -n "$KERNEL_SRC" ] || die "no Linux kernel image in $TARGET/boot"
+    INITRD_SRC=""
+    for name in "initramfs-$KVER.img" "initrd.img-$KVER" "initramfs-$KVER" \
+            "initrd-$KVER.img" "initramfs-linux.img" "initrd.img" "initramfs.img"; do
+        if [ -f "$TARGET/boot/$name" ]; then
+            INITRD_SRC="$TARGET/boot/$name"
+            break
+        fi
+    done
+    [ -n "$INITRD_SRC" ] || die "no initramfs image in $TARGET/boot"
+}
+
+boot_cmdline() {
+    if [ "$ENCRYPT" = "yes" ]; then
+        [ -n "$LUKS_UUID" ] || LUKS_UUID=$(cryptsetup luksUUID "$ROOT_PART")
+        BOOT_CMDLINE="cryptdevice=UUID=$LUKS_UUID:$MAPPER root=/dev/mapper/$MAPPER rw quiet"
+    else
+        BOOT_CMDLINE="root=UUID=$ROOT_UUID rw quiet"
+    fi
+}
+
+install_boot_sync_helper() {
+    mkdir -p "$TARGET/usr/local/sbin" "$TARGET/etc"
+    printf '%s\n' "$1" > "$TARGET/etc/luna-bootloader.conf"
+    cat > "$TARGET/usr/local/sbin/luna-boot-sync" <<'EOS'
+#!/bin/sh
+# luna-boot-sync — kopiuje najnowsze jądro/initramfs z /boot na ESP dla
+# systemd-boot/Limine (UEFI) zainstalowanych przez instalator Luny.
+set -eu
+FLAVOUR=""
+[ -f /etc/luna-bootloader.conf ] && FLAVOUR=$(head -n1 /etc/luna-bootloader.conf | tr -d ' \r\n')
+ESP=/boot/efi
+[ -d "$ESP" ] || exit 0
+KERNEL=""
+KVER=""
+for candidate in /boot/vmlinuz-*; do
+    [ -f "$candidate" ] || continue
+    KERNEL=$candidate
+    KVER=${candidate##*/vmlinuz-}
+done
+if [ -z "$KERNEL" ] && [ -f /boot/vmlinuz-linux ]; then
+    KERNEL=/boot/vmlinuz-linux
+    KVER=linux
+fi
+[ -n "$KERNEL" ] || exit 0
+INITRD=""
+for name in "initramfs-$KVER.img" "initrd.img-$KVER" "initramfs-$KVER" "initramfs-linux.img" "initrd.img" "initramfs.img"; do
+    if [ -f "/boot/$name" ]; then
+        INITRD="/boot/$name"
+        break
+    fi
+done
+[ -n "$INITRD" ] || exit 0
+ROOT_UUID=$(findmnt -no UUID / 2>/dev/null || true)
+case "$FLAVOUR" in
+systemd-boot)
+    DIR="$ESP/EFI/Luna"
+    mkdir -p "$DIR" "$ESP/loader/entries"
+    CMDLINE=$(sed -n 's/^options //p' "$ESP/loader/entries/"*.conf 2>/dev/null | head -n1)
+    [ -n "$CMDLINE" ] || CMDLINE="root=UUID=$ROOT_UUID rw quiet"
+    cp -f "$KERNEL" "$DIR/vmlinuz-$KVER"
+    cp -f "$INITRD" "$DIR/initramfs-$KVER.img"
+    rm -f "$ESP/loader/entries/luna-"*.conf
+    printf 'title   Luna GNU/Linux\nlinux   /EFI/Luna/vmlinuz-%s\ninitrd  /EFI/Luna/initramfs-%s.img\noptions %s\n' \
+        "$KVER" "$KVER" "$CMDLINE" > "$ESP/loader/entries/luna-$KVER.conf"
+    printf 'default luna-%s.conf\ntimeout 4\nconsole-mode max\neditor no\n' "$KVER" \
+        > "$ESP/loader/loader.conf"
+    ;;
+limine)
+    DIR="$ESP/EFI/limine"
+    [ -d "$DIR" ] || exit 0
+    cp -f "$KERNEL" "$DIR/vmlinuz-$KVER"
+    cp -f "$INITRD" "$DIR/initramfs-$KVER.img"
+    CONF="$DIR/limine.conf"
+    CMDLINE=$(sed -n 's/^[[:space:]]*kernel_cmdline:[[:space:]]*//p' "$CONF" 2>/dev/null | head -n1)
+    [ -n "$CMDLINE" ] || CMDLINE="root=UUID=$ROOT_UUID rw quiet"
+    cat > "$CONF" <<EOF
+timeout: 4
+default_entry: 1
+editor_enabled: no
+
+/Luna GNU/Linux
+    protocol: linux
+    kernel_path: boot():/EFI/limine/vmlinuz-$KVER
+    kernel_cmdline: $CMDLINE
+    module_path: boot():/EFI/limine/initramfs-$KVER.img
+EOF
+    cp -f "$CONF" "$ESP/limine.conf"
+    ;;
+esac
+EOS
+    chmod 755 "$TARGET/usr/local/sbin/luna-boot-sync"
+}
+
 if [ "$BOOTLOADER" = "grub" ]; then
     if [ "$EFI" = "1" ]; then
         step "Installing GRUB (UEFI)"
@@ -1137,6 +1246,107 @@ EOF
         fi
         PARTNUM=${PARTNUM#p}
         [ -n "$PARTNUM" ] && sgdisk -A "$PARTNUM:set:2" "$DISK" >/dev/null 2>&1 || true
+    fi
+elif [ "$BOOTLOADER" = "systemd-boot" ]; then
+    [ "$EFI" = "1" ] || die "systemd-boot requires UEFI firmware"
+    step "Installing systemd-boot (UEFI)"
+    find_kernel
+    boot_cmdline
+    SDBOOT_DIR="$TARGET/boot/efi/EFI/Luna"
+    mkdir -p "$SDBOOT_DIR" "$TARGET/boot/efi/loader/entries"
+    cp -f "$KERNEL_SRC" "$SDBOOT_DIR/vmlinuz-$KVER" \
+        || die "cannot copy the kernel to the EFI partition"
+    cp -f "$INITRD_SRC" "$SDBOOT_DIR/initramfs-$KVER.img" \
+        || die "cannot copy the initramfs to the EFI partition"
+    ENTRY="luna-$KVER.conf"
+    {
+        printf 'title   Luna GNU/Linux\n'
+        printf 'linux   /EFI/Luna/vmlinuz-%s\n' "$KVER"
+        printf 'initrd  /EFI/Luna/initramfs-%s.img\n' "$KVER"
+        printf 'options %s\n' "$BOOT_CMDLINE"
+    } > "$TARGET/boot/efi/loader/entries/$ENTRY"
+    printf 'default %s\ntimeout 4\nconsole-mode max\neditor no\n' "$ENTRY" \
+        > "$TARGET/boot/efi/loader/loader.conf"
+    if chroot "$TARGET" sh -c 'command -v bootctl' >/dev/null 2>&1; then
+        chroot "$TARGET" bootctl --esp-path=/boot/efi install >/dev/null 2>&1 \
+            || die "bootctl install failed"
+    else
+        SB_EFI=
+        for candidate in /usr/lib/systemd/boot/efi/systemd-bootx64.efi \
+                "$TARGET/usr/lib/systemd/boot/efi/systemd-bootx64.efi" \
+                /usr/share/systemd/boot/efi/systemd-bootx64.efi; do
+            if [ -f "$candidate" ]; then SB_EFI=$candidate; break; fi
+        done
+        [ -n "$SB_EFI" ] || die "systemd-boot EFI binary missing (install systemd/bootctl)"
+        mkdir -p "$TARGET/boot/efi/EFI/systemd" "$TARGET/boot/efi/EFI/BOOT"
+        cp -f "$SB_EFI" "$TARGET/boot/efi/EFI/systemd/systemd-bootx64.efi"
+        cp -f "$SB_EFI" "$TARGET/boot/efi/EFI/BOOT/BOOTX64.EFI"
+        chroot "$TARGET" sh -c 'command -v efibootmgr >/dev/null 2>&1 && efibootmgr --create --disk "$1" --label Luna --loader "\\EFI\\systemd\\systemd-bootx64.efi" >/dev/null 2>&1 || true' sh "$DISK" || true
+    fi
+    install_boot_sync_helper systemd-boot
+elif [ "$BOOTLOADER" = "limine" ]; then
+    step "Installing Limine ($( [ "$EFI" = "1" ] && echo UEFI || echo BIOS ))"
+    find_kernel
+    boot_cmdline
+    if [ "$EFI" = "1" ]; then
+        LIMINE_EFI=
+        for candidate in /usr/share/limine/BOOTX64.EFI \
+                "$TARGET/usr/share/limine/BOOTX64.EFI" \
+                /usr/local/share/limine/BOOTX64.EFI \
+                /usr/share/limine/limine-uefi-cd.bin; do
+            if [ -f "$candidate" ]; then LIMINE_EFI=$candidate; break; fi
+        done
+        [ -n "$LIMINE_EFI" ] || die "Limine UEFI binary (BOOTX64.EFI) is missing"
+        LIMINE_DIR="$TARGET/boot/efi/EFI/limine"
+        mkdir -p "$LIMINE_DIR" "$TARGET/boot/efi/EFI/BOOT"
+        cp -f "$LIMINE_EFI" "$LIMINE_DIR/BOOTX64.EFI" || die "cannot copy Limine to the EFI partition"
+        cp -f "$LIMINE_EFI" "$TARGET/boot/efi/EFI/BOOT/BOOTX64.EFI"
+        cp -f "$KERNEL_SRC" "$LIMINE_DIR/vmlinuz-$KVER" || die "cannot copy the kernel to the EFI partition"
+        cp -f "$INITRD_SRC" "$LIMINE_DIR/initramfs-$KVER.img" || die "cannot copy the initramfs to the EFI partition"
+        cat > "$LIMINE_DIR/limine.conf" <<EOF
+timeout: 4
+default_entry: 1
+editor_enabled: no
+
+/Luna GNU/Linux
+    protocol: linux
+    kernel_path: boot():/EFI/limine/vmlinuz-$KVER
+    kernel_cmdline: $BOOT_CMDLINE
+    module_path: boot():/EFI/limine/initramfs-$KVER.img
+EOF
+        cp -f "$LIMINE_DIR/limine.conf" "$TARGET/boot/efi/limine.conf"
+        chroot "$TARGET" sh -c 'command -v efibootmgr >/dev/null 2>&1 && efibootmgr --create --disk "$1" --label Limine --loader "\\EFI\\limine\\BOOTX64.EFI" >/dev/null 2>&1 || true' sh "$DISK" || true
+        install_boot_sync_helper limine
+    else
+        LIMINE_BIN=$(command -v limine 2>/dev/null || true)
+        [ -n "$LIMINE_BIN" ] || die "limine is not available on this live image"
+        LIMINE_BIOS_SYS=
+        for candidate in /usr/share/limine/limine-bios.sys \
+                "$TARGET/usr/share/limine/limine-bios.sys" \
+                /usr/local/share/limine/limine-bios.sys \
+                /usr/lib/limine/limine-bios.sys; do
+            if [ -f "$candidate" ]; then LIMINE_BIOS_SYS=$candidate; break; fi
+        done
+        [ -n "$LIMINE_BIOS_SYS" ] || die "limine-bios.sys is missing"
+        mkdir -p "$TARGET/boot/limine"
+        cp -f "$LIMINE_BIOS_SYS" "$TARGET/boot/limine/limine-bios.sys" \
+            || die "cannot copy limine-bios.sys to /boot/limine"
+        cat > "$TARGET/boot/limine/limine.conf" <<EOF
+timeout: 4
+default_entry: 1
+editor_enabled: no
+
+/Luna GNU/Linux
+    protocol: linux
+    kernel_path: boot():/boot/$(basename "$KERNEL_SRC")
+    kernel_cmdline: $BOOT_CMDLINE
+    module_path: boot():/boot/$(basename "$INITRD_SRC")
+EOF
+        if chroot "$TARGET" sh -c 'command -v limine' >/dev/null 2>&1; then
+            chroot "$TARGET" limine bios-install "$DISK" || die "limine bios-install failed"
+        else
+            "$LIMINE_BIN" bios-install "$DISK" || die "limine bios-install failed"
+        fi
     fi
 else
     step "Skipping the boot loader (requested)"

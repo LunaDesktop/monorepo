@@ -822,9 +822,14 @@ monitor_signature() {
 start_luna_surfaces
 monitor_signature > "$rt/luna-session-monitor-signature"
 (
-    last_signature=""
+    last_signature="$(cat "$rt/luna-session-monitor-signature" 2>/dev/null || true)"
     while kill -0 "$selene_pid" 2>/dev/null; do
         sleep 2
+        # Unikaj forka `awk` co 2 s, gdy plik `luna-monitors` nie był modyfikowany.
+        if [ -r "$rt/luna-monitors" ] && [ -f "$rt/luna-session-monitor-signature" ] \
+            && [ ! "$rt/luna-monitors" -nt "$rt/luna-session-monitor-signature" ]; then
+            continue
+        fi
         current_signature="$(monitor_signature)"
         if [ "$current_signature" != "$last_signature" ]; then
             if [ -n "$last_signature" ]; then
@@ -833,8 +838,8 @@ monitor_signature > "$rt/luna-session-monitor-signature"
                 start_luna_surfaces
             fi
             last_signature="$current_signature"
-            printf '%s\n' "$current_signature" > "$rt/luna-session-monitor-signature"
         fi
+        printf '%s\n' "$current_signature" > "$rt/luna-session-monitor-signature"
     done
 ) &
 monitor_supervisor_pid=$!

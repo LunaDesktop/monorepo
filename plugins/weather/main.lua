@@ -109,6 +109,13 @@ local function geocode(ctx, config_city)
             return lat, lon, first.name
         end
     end
+    -- Starszy host bez `luna.json_decode`: pierwszy wynik z surowej odpowiedzi.
+    local lat = tonumber(tostring(body):match('"latitude":([%-%d%.]+)'))
+    local lon = tonumber(tostring(body):match('"longitude":([%-%d%.]+)'))
+    if lat and lon then
+        local name = tostring(body):match('"name":"([^"]+)"')
+        return lat, lon, name
+    end
     return nil
 end
 
@@ -130,10 +137,11 @@ local function settings(ctx)
     }
 end
 
-local function load_weather(ctx)
+local function load_weather(ctx, opts)
     if not luna or not luna.http_get then
         return nil, tr(ctx, "error_network")
     end
+    opts = opts or {}
     local cfg = settings(ctx)
     local lat, lon = cfg.lat, cfg.lon
     if cfg.auto and cfg.city ~= "" then
@@ -147,13 +155,21 @@ local function load_weather(ctx)
     if cfg.imperial then
         unit_params = "&temperature_unit=fahrenheit&wind_speed_unit=mph"
     end
+    local daily_fields =
+        "weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,uv_index_max"
+    if opts.rich then
+        daily_fields = daily_fields .. ",sunrise,sunset,precipitation_sum,wind_gusts_10m_max"
+    end
+    local days = tonumber(opts.days) or 7
     local url = string.format(
         "https://api.open-meteo.com/v1/forecast?latitude=%.4f&longitude=%.4f"
             .. "&current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m,pressure_msl"
-            .. "&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,uv_index_max"
-            .. "&timezone=auto&forecast_days=7%s",
-        lat, lon, unit_params
+            .. "&daily=%s&timezone=auto&forecast_days=%d%s",
+        lat, lon, daily_fields, days, unit_params
     )
+    if opts.hourly then
+        url = url .. "&hourly=temperature_2m,precipitation_probability,weather_code"
+    end
     local ok, body = pcall(luna.http_get, url)
     if not ok or type(body) ~= "string" then
         return { city = cfg.city, imperial = cfg.imperial }, tr(ctx, "error_connection")
@@ -288,7 +304,7 @@ local function round0(value)
     return rounded
 end
 
-local function forecast_rows(ctx, data)
+local function forecast_rows(ctx, data, limit)
     local rows = {}
     local daily = data.daily or {}
     local times = daily.time or {}
@@ -296,14 +312,22 @@ local function forecast_rows(ctx, data)
     local highs = daily.temperature_2m_max or {}
     local lows = daily.temperature_2m_min or {}
     local rain = daily.precipitation_probability_max or {}
+    local amounts = daily.precipitation_sum or {}
     for index, date in ipairs(times) do
+        if limit and index > limit then
+            break
+        end
         local code = tonumber(codes[index])
         local high = tonumber(highs[index])
         local low = tonumber(lows[index])
         local chance = tonumber(rain[index])
+        local amount = tonumber(amounts[index])
         local detail = describe(ctx, code)
         if chance and chance > 0 then
             detail = detail .. string.format(" · %d%%", math.floor(chance))
+        end
+        if amount and amount >= 0.1 then
+            detail = detail .. string.format(" · %.1f mm", amount)
         end
         local value = ""
         if high and low then
@@ -321,11 +345,77 @@ local function forecast_rows(ctx, data)
     return rows
 end
 
+-- Bieżąca godzina z pola `current.time` (już w strefie miasta) — bez `os.date`,
+-- bo piaskownica Lua nie udostępnia `os`.
+local function current_hour_stamp(data)
+    local current = data.current or {}
+    local time = current.time
+    if type(time) ~= "string" then
+        return nil
+    end
+    local date, hour = time:match("^(%d+%-%d+%-%d+)T(%d+)")
+    if not date or not hour then
+        return nil
+    end
+    return string.format("%sT%02d:00", date, tonumber(hour))
+end
+
+local function hourly_rows(ctx, data, count)
+    local rows = {}
+    local hourly = data.hourly or {}
+    local times = hourly.time or {}
+    local temps = hourly.temperature_2m or {}
+    local codes = hourly.weather_code or {}
+    local rain = hourly.precipitation_probability or {}
+    if #times == 0 then
+        return rows
+    end
+    local start = 1
+    local stamp = current_hour_stamp(data)
+    if stamp then
+        for index, time in ipairs(times) do
+            if type(time) == "string" and time >= stamp then
+                start = index
+                break
+            end
+        end
+    end
+    count = tonumber(count) or 24
+    for offset = 0, count - 1 do
+        local index = start + offset
+        local time = times[index]
+        if not time then
+            break
+        end
+        local hour = tostring(time):match("T(%d+:%d+)") or tostring(time)
+        local temp = tonumber(temps[index])
+        local code = tonumber(codes[index])
+        local chance = tonumber(rain[index])
+        local detail = describe(ctx, code)
+        if chance and chance > 0 then
+            detail = detail .. string.format(" · %d%%", math.floor(chance))
+        end
+        local value = ""
+        if temp then
+            value = string.format("%d°", round0(temp))
+        end
+        table.insert(rows, {
+            label = hour,
+            value = value,
+            detail = detail,
+            icon = condition_icon(code),
+        })
+    end
+    return rows
+end
+
+-- Okno szczegółów (pseudo-aplikacja z launchera): prognoza 14-dniowa,
+-- godzina po godzinie na najbliższe 24 h oraz dodatkowe dane dnia.
 function detail(ctx)
     if not luna or not luna.http_get then
         return { title = tr(ctx, "title"), icon = "weather", error = tr(ctx, "error_network") }
     end
-    local data, err = load_weather(ctx)
+    local data, err = load_weather(ctx, { days = 14, rich = true, hourly = true })
     if not data then
         return { title = tr(ctx, "title"), icon = "weather", error = err }
     end
@@ -354,8 +444,48 @@ function detail(ctx)
             icon = asset("img/uv.svg"),
         })
     end
-    local rows = forecast_rows(ctx, data)
+    local gusts = daily.wind_gusts_10m_max and tonumber(daily.wind_gusts_10m_max[1])
+    if gusts then
+        table.insert(items, {
+            label = tr(ctx, "gusts"),
+            value = string.format("%.0f %s", gusts, info.wind_suffix),
+            icon = asset("img/gust.svg"),
+        })
+    end
+    local precip = daily.precipitation_sum and tonumber(daily.precipitation_sum[1])
+    if precip then
+        table.insert(items, {
+            label = tr(ctx, "precipitation"),
+            value = string.format("%.1f mm", precip),
+            icon = asset("img/rain_amount.svg"),
+        })
+    end
+    local sunrise = daily.sunrise and daily.sunrise[1]
+    if type(sunrise) == "string" then
+        table.insert(items, {
+            label = tr(ctx, "sunrise"),
+            value = sunrise:match("T(%d+:%d+)") or sunrise,
+            icon = asset("img/sunrise.svg"),
+        })
+    end
+    local sunset = daily.sunset and daily.sunset[1]
+    if type(sunset) == "string" then
+        table.insert(items, {
+            label = tr(ctx, "sunset"),
+            value = sunset:match("T(%d+:%d+)") or sunset,
+            icon = asset("img/sunset.svg"),
+        })
+    end
     local sections = {}
+    local hourly = hourly_rows(ctx, data, 24)
+    if #hourly > 0 then
+        table.insert(sections, {
+            title = tr(ctx, "hourly"),
+            subtitle = data.city,
+            rows = hourly,
+        })
+    end
+    local rows = forecast_rows(ctx, data, 14)
     if #rows > 0 then
         table.insert(sections, {
             title = tr(ctx, "forecast"),

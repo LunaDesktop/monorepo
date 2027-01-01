@@ -19,6 +19,7 @@ const MAX_ARCHIVE_BYTES: usize = 8 * 1024 * 1024;
 const MAX_FILES: usize = 256;
 const MAX_FILE_BYTES: usize = 2 * 1024 * 1024;
 const MAX_UNPACKED_BYTES: usize = 16 * 1024 * 1024;
+const MAX_MANIFEST_BYTES: usize = 256 * 1024;
 
 /// Default user plugin directory: `$XDG_DATA_HOME/luna/plugins`.
 pub fn default_plugins_dir() -> PathBuf {
@@ -145,13 +146,15 @@ pub fn install_archive(bytes: &[u8], plugins_dir: &Path) -> Result<Manifest, Plu
             return Err(PluginError(format!("unsafe archive path `{text_path}`")));
         }
         let kind = entry.header().entry_type();
-        if kind.is_symlink() || kind.is_hard_link() || kind.is_character_special() {
+        if kind.is_dir() {
+            continue;
+        }
+        // Only regular files are installed: no symlinks, hard links, devices,
+        // FIFOs or other special entries.
+        if !(kind.is_file() || kind == tar::EntryType::Continuous) {
             return Err(PluginError(format!(
                 "unsupported archive entry type at `{text_path}`"
             )));
-        }
-        if kind.is_dir() {
-            continue;
         }
         if files.len() >= MAX_FILES {
             return Err(PluginError("archive contains too many files".to_owned()));
@@ -181,6 +184,12 @@ pub fn install_archive(bytes: &[u8], plugins_dir: &Path) -> Result<Manifest, Plu
         .parent()
         .unwrap_or(Path::new(""))
         .to_path_buf();
+    if files[manifest_index].1.len() > MAX_MANIFEST_BYTES {
+        return Err(PluginError(format!(
+            "plugin.json is too large ({} bytes > {MAX_MANIFEST_BYTES})",
+            files[manifest_index].1.len()
+        )));
+    }
     let manifest_text = std::str::from_utf8(&files[manifest_index].1)
         .map_err(|err| PluginError(format!("plugin.json is not UTF-8: {err}")))?;
     let manifest = Manifest::from_json(manifest_text).map_err(PluginError)?;
@@ -193,7 +202,11 @@ pub fn install_archive(bytes: &[u8], plugins_dir: &Path) -> Result<Manifest, Plu
         if !valid_relative_path(&rel) {
             return Err(PluginError(format!("unsafe path in archive `{rel}`")));
         }
-        relative_files.insert(rel, content);
+        if relative_files.insert(rel.clone(), content).is_some() {
+            return Err(PluginError(format!(
+                "duplicate path in archive `{rel}`"
+            )));
+        }
     }
     if !relative_files.contains_key(&manifest.entry) {
         return Err(PluginError(format!(
@@ -251,17 +264,35 @@ pub fn install_catalog_entry(
     entry: &CatalogEntry,
 ) -> Result<Manifest, PluginError> {
     let bytes = crate::net::fetch(&entry.download_url, MAX_ARCHIVE_BYTES)?;
-    if !entry.sha256.trim().is_empty() {
-        let got = hex_sha256(&bytes);
-        if !got.eq_ignore_ascii_case(entry.sha256.trim()) {
-            return Err(PluginError(format!(
-                "sha256 mismatch for {}: expected {}, got {got}",
-                entry.manifest.id, entry.sha256
-            )));
-        }
+    let expected = entry.sha256.trim();
+    if expected.is_empty() {
+        return Err(PluginError(format!(
+            "catalog entry `{}` has no sha256 checksum",
+            entry.manifest.id
+        )));
+    }
+    let got = hex_sha256(&bytes);
+    if !got.eq_ignore_ascii_case(expected) {
+        return Err(PluginError(format!(
+            "sha256 mismatch for {}: expected {expected}, got {got}",
+            entry.manifest.id
+        )));
     }
     let manifest = install_archive(&bytes, manager.plugins_dir())?;
+    if manifest.id != entry.manifest.id {
+        // A mismatched archive must never replace or install a different plugin.
+        let _ = remove_plugin(manager.plugins_dir(), &manifest.id);
+        manager.refresh();
+        let _ = manager.sync_pseudo_apps();
+        return Err(PluginError(format!(
+            "archive manifest id `{}` does not match catalog entry `{}`",
+            manifest.id, entry.manifest.id
+        )));
+    }
     manager.refresh();
+    // Pseudo-app desktop entries are best-effort: a read-only applications dir
+    // must not fail plugin installation.
+    let _ = manager.sync_pseudo_apps();
     Ok(manifest)
 }
 
@@ -280,6 +311,7 @@ pub fn remove_plugin(plugins_dir: &Path, id: &str) -> Result<(), PluginError> {
 pub fn remove_catalog_plugin(manager: &mut PluginManager, id: &str) -> Result<(), PluginError> {
     remove_plugin(manager.plugins_dir(), id)?;
     manager.refresh();
+    let _ = manager.sync_pseudo_apps();
     Ok(())
 }
 
@@ -383,6 +415,24 @@ mod tests {
         )])
         .unwrap();
         assert!(install_archive(&bad, &plugins).is_err());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn rejects_duplicate_paths_in_archive() {
+        let root = temp_dir("dupes");
+        let plugins = root.join("plugins");
+        let manifest = format!(
+            r#"{{"id":"weather","name":"Weather","version":"1.0.0","description":"Forecast","category":"Widgets","placements":["desktop"],"api":{PLUGIN_API}}}"#
+        );
+        let archive = pack_archive(&[
+            ("plugin.json", manifest.as_bytes()),
+            ("main.lua", b"function render(ctx) return {} end".as_slice()),
+            ("main.lua", b"function render(ctx) return { title = 'x' } end".as_slice()),
+        ])
+        .unwrap();
+        let err = install_archive(&archive, &plugins).unwrap_err();
+        assert!(err.0.contains("duplicate"), "{}", err.0);
         let _ = std::fs::remove_dir_all(root);
     }
 

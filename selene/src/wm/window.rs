@@ -3,16 +3,21 @@
 //! Wrapper na `Window` — dolicza wysokość paska SSD i trzyma
 //! identyfikator okna używany przez IPC.
 
-use std::{borrow::Cow, cell::Cell, time::Duration};
+use std::{
+    borrow::Cow,
+    cell::{Cell, RefCell},
+    time::Duration,
+};
 
 use smithay::{
     backend::renderer::{
         element::{
             memory::MemoryRenderBufferRenderElement,
-            solid::{SolidColorBuffer, SolidColorRenderElement},
+            solid::SolidColorRenderElement,
             surface::{render_elements_from_surface_tree, WaylandSurfaceRenderElement},
-            AsRenderElements, Kind,
+            AsRenderElements, Element, Id, Kind,
         },
+        utils::CommitCounter,
         Color32F, ImportAll, ImportMem, Renderer, Texture,
     },
     desktop::{
@@ -50,7 +55,10 @@ use smithay::{
 };
 
 use super::{
-    rounded::{physical_radius, RoundedElement},
+    rounded::{
+        physical_radius, rounded_shaders, window_shadow_enabled, AsGlesRenderer, RoundedElement,
+        RoundedSolidElement, WindowShadowElement,
+    },
     ssd::HEADER_BAR_HEIGHT,
 };
 
@@ -69,7 +77,75 @@ pub struct WindowId(pub u64);
 #[derive(Debug, Clone, PartialEq)]
 pub struct WindowElement(pub Window);
 
+#[derive(Debug, Clone)]
+struct VeilCache {
+    id: Id,
+    commit: CommitCounter,
+    size: Size<i32, Physical>,
+    radius: i32,
+}
+
+#[derive(Debug, Clone)]
+struct ShadowCache {
+    id: Id,
+    commit: CommitCounter,
+    size: Size<i32, Physical>,
+    radius: i32,
+    active: bool,
+}
+
 impl WindowElement {
+    fn veil_id_and_commit(&self, size: Size<i32, Physical>, radius: i32) -> (Id, CommitCounter) {
+        self.user_data().insert_if_missing(|| {
+            RefCell::new(VeilCache {
+                id: Id::new(),
+                commit: CommitCounter::default(),
+                size,
+                radius,
+            })
+        });
+        let mut cache = self
+            .user_data()
+            .get::<RefCell<VeilCache>>()
+            .unwrap()
+            .borrow_mut();
+        if cache.size != size || cache.radius != radius {
+            cache.size = size;
+            cache.radius = radius;
+            cache.commit.increment();
+        }
+        (cache.id.clone(), cache.commit)
+    }
+
+    fn shadow_id_and_commit(
+        &self,
+        size: Size<i32, Physical>,
+        radius: i32,
+        active: bool,
+    ) -> (Id, CommitCounter) {
+        self.user_data().insert_if_missing(|| {
+            RefCell::new(ShadowCache {
+                id: Id::new(),
+                commit: CommitCounter::default(),
+                size,
+                radius,
+                active,
+            })
+        });
+        let mut cache = self
+            .user_data()
+            .get::<RefCell<ShadowCache>>()
+            .unwrap()
+            .borrow_mut();
+        if cache.size != size || cache.radius != radius || cache.active != active {
+            cache.size = size;
+            cache.radius = radius;
+            cache.active = active;
+            cache.commit.increment();
+        }
+        (cache.id.clone(), cache.commit)
+    }
+
     /// Stable window id used by IPC and focus handling.
     ///
     /// Stabilny identyfikator okna używany przez IPC i politykę focusu.
@@ -546,11 +622,13 @@ impl SpaceElement for WindowElement {
 }
 
 render_elements!(
-    pub WindowRenderElement<R> where R: ImportAll + ImportMem;
+    pub WindowRenderElement<R> where R: ImportAll + ImportMem + AsGlesRenderer;
     Window=WaylandSurfaceRenderElement<R>,
     Rounded=RoundedElement<WaylandSurfaceRenderElement<R>>,
     Decoration=SolidColorRenderElement,
     RoundedDecoration=RoundedElement<SolidColorRenderElement>,
+    RoundedSolid=RoundedSolidElement,
+    Shadow=WindowShadowElement,
     Header=MemoryRenderBufferRenderElement<R>,
     RoundedHeader=RoundedElement<MemoryRenderBufferRenderElement<R>>,
 );
@@ -564,6 +642,8 @@ impl<R: Renderer> std::fmt::Debug for WindowRenderElement<R> {
             Self::RoundedDecoration(arg0) => {
                 f.debug_tuple("RoundedDecoration").field(arg0).finish()
             }
+            Self::RoundedSolid(arg0) => f.debug_tuple("RoundedSolid").field(arg0).finish(),
+            Self::Shadow(arg0) => f.debug_tuple("Shadow").field(arg0).finish(),
             Self::Header(arg0) => f.debug_tuple("Header").field(arg0).finish(),
             Self::RoundedHeader(arg0) => f.debug_tuple("RoundedHeader").field(arg0).finish(),
             Self::_GenericCatcher(arg0) => f.debug_tuple("_GenericCatcher").field(arg0).finish(),
@@ -573,7 +653,7 @@ impl<R: Renderer> std::fmt::Debug for WindowRenderElement<R> {
 
 impl<R> AsRenderElements<R> for WindowElement
 where
-    R: Renderer + ImportAll + ImportMem,
+    R: Renderer + ImportAll + ImportMem + AsGlesRenderer,
     R::TextureId: Send + Clone + Texture + 'static,
 {
     type RenderElement = WindowRenderElement<R>;
@@ -630,6 +710,14 @@ where
             physical_radius(scale)
         };
 
+        let active = self.is_active();
+        let shaders = if radius > 0 || !active {
+            rounded_shaders(renderer)
+        } else {
+            None
+        };
+        let tex_program = shaders.as_ref().map(|s| s.tex.clone());
+
         let Some(root) = self.0.wl_surface() else {
             return Vec::new();
         };
@@ -671,8 +759,13 @@ where
                     Kind::Unspecified,
                 ) {
                     elements.push(if radius > 0 {
-                        WindowRenderElement::RoundedHeader(RoundedElement::new(
-                            element, outer, radius,
+                        let geo = element.geometry(scale);
+                        WindowRenderElement::RoundedHeader(RoundedElement::with_shader(
+                            element,
+                            outer,
+                            geo,
+                            radius,
+                            tex_program.clone(),
                         ))
                     } else {
                         WindowRenderElement::Header(element)
@@ -692,57 +785,90 @@ where
         );
         elements.extend(content.into_iter().map(|element| {
             if radius > 0 {
-                WindowRenderElement::Rounded(RoundedElement::new(element, outer, radius))
+                let geo = element.geometry(scale);
+                WindowRenderElement::Rounded(RoundedElement::with_shader(
+                    element,
+                    outer,
+                    geo,
+                    radius,
+                    tex_program.clone(),
+                ))
             } else {
                 WindowRenderElement::Window(element)
             }
         }));
+
+        // Soft analytical drop shadow sits at the very end (behind the window
+        // content and SSD header, above windows beneath and the wallpaper).
+        if radius > 0 && window_shadow_enabled() {
+            if let Some(ref shaders) = shaders {
+                let (shadow_id, shadow_commit) =
+                    self.shadow_id_and_commit(outer.size, radius, active);
+                elements.push(WindowRenderElement::Shadow(WindowShadowElement::new(
+                    shadow_id,
+                    shadow_commit,
+                    outer,
+                    radius,
+                    scale,
+                    active,
+                    shaders.shadow.clone(),
+                )));
+            }
+        }
 
         // Inactive windows get a translucent veil. It goes first in this window's
         // list, so it sits above the window itself but below windows above it.
         //
         // Nieaktywne okna dostają półprzezroczystą zasłonę. Trafia na początek
         // listy tego okna, więc leży nad samym oknem, ale pod oknami wyżej.
-        if !self.is_active() {
+        if !active {
             // CSD windows carry shadow margins in their bbox; dim only the
             // visible window geometry so inactive windows don't get a dark halo.
             //
             // Okna CSD mają w bbox marginesy cienia; przyciemniamy tylko
             // widoczną geometrię, żeby nieaktywne okna nie dostały ciemnej aureoli.
-            let (veil_outer, logical_size) = if is_ssd {
-                (
-                    outer,
-                    Size::<i32, Logical>::from((
-                        window_geo.size.w,
-                        window_geo.size.h + HEADER_BAR_HEIGHT,
-                    )),
-                )
+            let veil_outer = if is_ssd {
+                outer
             } else {
-                (
-                    Rectangle::new(
-                        location + window_geo.loc.to_physical_precise_round(scale),
-                        window_geo.size.to_physical_precise_round(scale),
-                    ),
-                    window_geo.size,
+                Rectangle::new(
+                    location + window_geo.loc.to_physical_precise_round(scale),
+                    window_geo.size.to_physical_precise_round(scale),
                 )
             };
-            let buffer = SolidColorBuffer::new(logical_size, INACTIVE_DIM);
-            let veil = SolidColorRenderElement::from_buffer(
-                &buffer,
-                veil_outer.loc,
-                scale,
-                1.0,
-                Kind::Unspecified,
-            );
             let veil_radius = if maximized { 0 } else { physical_radius(scale) };
+            let (veil_id, veil_commit) = self.veil_id_and_commit(veil_outer.size, veil_radius);
             let veil = if veil_radius > 0 {
-                WindowRenderElement::RoundedDecoration(RoundedElement::new(
-                    veil,
-                    veil_outer,
-                    veil_radius,
-                ))
+                if let Some(ref shaders) = shaders {
+                    WindowRenderElement::RoundedSolid(RoundedSolidElement::new(
+                        veil_id,
+                        veil_commit,
+                        veil_outer,
+                        INACTIVE_DIM,
+                        veil_radius,
+                        shaders.solid.clone(),
+                    ))
+                } else {
+                    let solid = SolidColorRenderElement::new(
+                        veil_id,
+                        veil_outer,
+                        veil_commit,
+                        INACTIVE_DIM,
+                        Kind::Unspecified,
+                    );
+                    WindowRenderElement::RoundedDecoration(RoundedElement::new(
+                        solid,
+                        veil_outer,
+                        veil_radius,
+                    ))
+                }
             } else {
-                WindowRenderElement::Decoration(veil)
+                WindowRenderElement::Decoration(SolidColorRenderElement::new(
+                    veil_id,
+                    veil_outer,
+                    veil_commit,
+                    INACTIVE_DIM,
+                    Kind::Unspecified,
+                ))
             };
             elements.insert(0, veil);
         }

@@ -35,7 +35,7 @@ pub fn crop_square(src: &ImageData, x: f64, y: f64, side: f64, out: u32) -> Imag
     let transform =
         Transform::from_scale(scale, scale).post_translate(-x as f32 * scale, -y as f32 * scale);
     dst.draw_pixmap(0, 0, sp, &paint, transform, None);
-    ImageData::new(out, out, dst.data().to_vec())
+    ImageData::new(out, out, dst.take())
 }
 
 #[cfg(test)]

@@ -8348,6 +8348,7 @@ mod tests {
             description: "Bieżąca pogoda".to_owned(),
             license: None,
             placements: vec![libluna_plugins::Placement::Desktop],
+            pseudo_app: false,
             style: libluna_plugins::WidgetStyle::default(),
             settings: Vec::new(),
         }];

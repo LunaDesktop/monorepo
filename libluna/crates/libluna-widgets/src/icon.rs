@@ -908,6 +908,35 @@ static FALLBACK_SVG_CACHE: OnceLock<Mutex<HashMap<String, Option<PathBuf>>>> = O
 static IMAGE_CACHE: OnceLock<Mutex<HashMap<PathBuf, Option<Arc<ImageData>>>>> = OnceLock::new();
 static SVG_IMAGE_CACHE: OnceLock<Mutex<HashMap<(PathBuf, u32), Option<Arc<ImageData>>>>> =
     OnceLock::new();
+/// Fast-path cache for built-in [`IconName`] external lookups (zero heap allocations on hit).
+static EXTERNAL_ICON_CACHE: OnceLock<
+    Mutex<(u64, HashMap<(IconName, u32), Option<Arc<ImageData>>>)>,
+> = OnceLock::new();
+/// Fast-path cache for single-name freedesktop / absolute-path lookups (1 lock, 0 allocs & 0 `stat()` on hit).
+static RESOLVED_NAME_CACHE: OnceLock<
+    Mutex<(u64, HashMap<u32, HashMap<String, Option<Arc<ImageData>>>>)>,
+> = OnceLock::new();
+/// Cached list of fallback system icon theme directories (refreshed periodically).
+static FALLBACK_SETS_CACHE: OnceLock<Mutex<(std::time::Instant, Vec<PathBuf>)>> = OnceLock::new();
+
+fn size_bucket(target: u32) -> u32 {
+    match target {
+        0..=24 => 24,
+        25..=32 => 32,
+        33..=48 => 48,
+        49..=64 => 64,
+        65..=128 => 128,
+        _ => 256,
+    }
+}
+
+fn svg_size_bucket(target: u32) -> u32 {
+    match target {
+        0..=64 => 64,
+        65..=128 => 128,
+        _ => 256,
+    }
+}
 
 fn cached_set(name: &str) -> Option<IconSet> {
     let cache = SET_CACHE.get_or_init(Default::default);
@@ -949,11 +978,42 @@ fn cached_image(path: &std::path::Path) -> Option<Arc<ImageData>> {
 /// while preserving aspect ratio.
 fn external_icon(name: IconName, rect: Rect) -> Option<(Arc<ImageData>, Rect)> {
     let names = external_names(name);
-    if names.is_empty() || active_icon_set().is_none() {
+    if names.is_empty() {
         return None;
     }
-    let target = rect.width().min(rect.height()).max(1.0).ceil() as u32;
-    let image = named_image_multi(names, target)?;
+    let gen = libluna_core::icons::active_icon_set_generation();
+    let bucket = size_bucket(rect.width().min(rect.height()).max(1.0).ceil() as u32);
+    let cache = EXTERNAL_ICON_CACHE.get_or_init(|| Mutex::new((0, HashMap::new())));
+    let cached = if let Ok(mut guard) = cache.lock() {
+        if guard.0 != gen {
+            guard.0 = gen;
+            guard.1.clear();
+        }
+        guard.1.get(&(name, bucket)).cloned()
+    } else {
+        None
+    };
+    let image = match cached {
+        Some(hit) => hit?,
+        None => {
+            let resolved = if active_icon_set().is_some() {
+                named_image_multi(names, bucket)
+            } else {
+                None
+            };
+            if let Ok(mut guard) = cache.lock() {
+                if guard.0 == gen {
+                    insert_bounded(
+                        &mut guard.1,
+                        (name, bucket),
+                        resolved.clone(),
+                        IMAGE_CACHE_LIMIT,
+                    );
+                }
+            }
+            resolved?
+        }
+    };
     let (w, h) = (image.width as f64, image.height as f64);
     if w <= 0.0 || h <= 0.0 {
         return None;
@@ -1098,6 +1158,14 @@ fn pixmap_dirs() -> Vec<PathBuf> {
 /// we take the graphic provided by the application itself to `hicolor` (or another
 /// installed theme), instead of drawing a generic vector icon.
 fn fallback_sets() -> Vec<PathBuf> {
+    const TTL: std::time::Duration = std::time::Duration::from_secs(30);
+    let cache = FALLBACK_SETS_CACHE
+        .get_or_init(|| Mutex::new((std::time::Instant::now() - TTL, Vec::new())));
+    if let Ok(guard) = cache.lock() {
+        if guard.0.elapsed() < TTL {
+            return guard.1.clone();
+        }
+    }
     let mut sets: Vec<PathBuf> = Vec::new();
     for root in icon_search_dirs() {
         let Ok(entries) = std::fs::read_dir(&root) else {
@@ -1105,12 +1173,23 @@ fn fallback_sets() -> Vec<PathBuf> {
         };
         for entry in entries.flatten() {
             let path = entry.path();
-            if path.is_dir() && !is_high_contrast(&path) {
+            if path.is_dir() && !is_high_contrast(&path) && has_icon_subdirs(&path) {
                 sets.push(path);
             }
         }
     }
+    if let Ok(mut guard) = cache.lock() {
+        *guard = (std::time::Instant::now(), sets.clone());
+    }
     sets
+}
+
+/// Filters out cursor-only themes (which contain only `cursors/` and no icon directories).
+fn has_icon_subdirs(path: &std::path::Path) -> bool {
+    const MARKERS: [&str; 9] = [
+        "scalable", "apps", "16x16", "24x24", "32x32", "48x48", "64x64", "128x128", "256x256",
+    ];
+    MARKERS.iter().any(|dir| path.join(dir).is_dir())
 }
 
 fn find_fallback_path(name: &str, target: f64) -> Option<PathBuf> {
@@ -1234,7 +1313,7 @@ fn cached_fallback_svg(name: &str) -> Option<PathBuf> {
 /// edges are smooth after downscaling. The cache is shared across all
 /// display sizes.
 fn cached_svg_image(path: &std::path::Path, target: u32) -> Option<Arc<ImageData>> {
-    let render = target.clamp(64, 256);
+    let render = svg_size_bucket(target);
     let key = (path.to_path_buf(), render);
     let cache = SVG_IMAGE_CACHE.get_or_init(Default::default);
     if let Ok(cache) = cache.lock() {
@@ -1310,7 +1389,26 @@ fn named_image_multi(names: &[&str], target: u32) -> Option<Arc<ImageData>> {
 }
 
 fn named_image(name: &str, target: u32) -> Option<Arc<ImageData>> {
-    named_image_multi(&[name], target)
+    let gen = libluna_core::icons::active_icon_set_generation();
+    let bucket = size_bucket(target);
+    let cache = RESOLVED_NAME_CACHE.get_or_init(|| Mutex::new((0, HashMap::new())));
+    if let Ok(mut guard) = cache.lock() {
+        if guard.0 != gen {
+            guard.0 = gen;
+            guard.1.clear();
+        }
+        if let Some(hit) = guard.1.get(&bucket).and_then(|map| map.get(name)) {
+            return hit.clone();
+        }
+    }
+    let resolved = named_image_multi(&[name], bucket);
+    if let Ok(mut guard) = cache.lock() {
+        if guard.0 == gen {
+            let map = guard.1.entry(bucket).or_default();
+            insert_bounded(map, name.to_owned(), resolved.clone(), PATH_CACHE_LIMIT);
+        }
+    }
+    resolved
 }
 
 /// Draws an application icon by its `.desktop` name (external set).
@@ -3129,6 +3227,10 @@ pub fn icon_for_hint(
             ],
             IconName::Music,
         ),
+        (
+            &["weather", "pogoda", "forecast", "temperature", "wetter"],
+            IconName::Brightness,
+        ),
         // Zegar/kalendarz **przed** dokumentem: `x-office-calendar` zawiera
         // podsłowo „office”, które wcześniej klasyfikowało aplikację Czas jako
         // dokument. Kolejność reguł ma więc znaczenie.
@@ -3233,6 +3335,9 @@ pub fn icon_for_hint(
             IconName::Info,
         ),
         (&["user", "account", "konta"], IconName::User),
+        // Pseudo-aplikacje wtyczek (`luna-plugin-<id>.desktop`) — domyślna ikona
+        // klocka, o ile żadna z powyższych reguł nie pasuje do konkretnej wtyczki.
+        (&["luna-plugin"], IconName::Component),
     ];
     for (needles, icon) in RULES {
         if needles.iter().any(|n| hay.contains(n)) {

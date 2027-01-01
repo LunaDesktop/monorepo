@@ -1,7 +1,9 @@
 //! Sandboxed Lua widget runtime.
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use mlua::{Lua, Table, Value};
@@ -10,6 +12,17 @@ use serde::{Deserialize, Serialize};
 use crate::manifest::{valid_relative_path, Manifest, Placement};
 use crate::prefs::{apply_style, PluginPrefs, StylePatch, WidgetStyle};
 use crate::PluginError;
+
+/// Wall-clock budget for one Lua render/detail call (host calls are excluded).
+const LUA_TIME_BUDGET: Duration = Duration::from_secs(2);
+/// How often the VM checks the time budget (in Lua instructions).
+const LUA_HOOK_INSTRUCTIONS: u32 = 20_000;
+/// Maximum size of the Lua entry script in bytes.
+const MAX_SCRIPT_BYTES: usize = 512 * 1024;
+/// Maximum number of HTTP requests a plugin may issue in a single render.
+const MAX_HTTP_REQUESTS_PER_CALL: usize = 8;
+/// Maximum size of a JSON string accepted by `luna.json_decode`.
+const MAX_JSON_INPUT_BYTES: usize = 2 * 1024 * 1024;
 
 /// One key/value row rendered under the widget body.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -501,7 +514,35 @@ impl Plugin {
     fn load_lua(&self, locale: &str, placement: &str) -> Result<(Lua, Value), PluginError> {
         let script = std::fs::read_to_string(self.dir.join(&self.manifest.entry))
             .map_err(|err| PluginError(format!("cannot read {}: {err}", self.manifest.entry)))?;
+        if script.len() > MAX_SCRIPT_BYTES {
+            return Err(PluginError(format!(
+                "entry script is too large ({} bytes > {MAX_SCRIPT_BYTES})",
+                script.len()
+            )));
+        }
         let lua = Lua::new();
+        // Bound Lua heap usage so a misbehaving plugin cannot exhaust session RAM.
+        let _ = lua.set_memory_limit(16 * 1024 * 1024);
+        // Bound Lua CPU time so `while true do end` cannot freeze the shell.
+        // Host calls (network) extend the deadline so slow I/O is not counted.
+        let deadline = Arc::new(Mutex::new(Instant::now() + LUA_TIME_BUDGET));
+        {
+            let deadline = deadline.clone();
+            let _ = lua.set_hook(
+                mlua::HookTriggers::new().every_nth_instruction(LUA_HOOK_INSTRUCTIONS),
+                move |_lua, _debug| {
+                    let expired = deadline
+                        .lock()
+                        .map(|deadline| Instant::now() > *deadline)
+                        .unwrap_or(false);
+                    if expired {
+                        Err(mlua::Error::runtime("plugin exceeded the time limit"))
+                    } else {
+                        Ok(mlua::VmState::Continue)
+                    }
+                },
+            );
+        }
         // Sandbox: plugins get only pure Lua libraries and the explicit `luna`
         // API. Filesystem, process spawning and dynamic loading are unavailable.
         {
@@ -547,19 +588,56 @@ impl Plugin {
                 .map_err(|err| PluginError(err.to_string()))?;
             luna.set("asset", asset_fn)
                 .map_err(|err| PluginError(err.to_string()))?;
+            let decode_deadline = deadline.clone();
             let json_decode = lua
-                .create_function(|lua, text: String| -> mlua::Result<Value> {
+                .create_function(move |lua, text: String| -> mlua::Result<Value> {
+                    if text.len() > MAX_JSON_INPUT_BYTES {
+                        return Err(mlua::Error::runtime("JSON input is too large"));
+                    }
+                    let started = Instant::now();
                     let value: serde_json::Value =
                         serde_json::from_str(&text).map_err(mlua::Error::external)?;
-                    json_to_lua(lua, &value)
+                    let converted = json_to_lua(lua, &value);
+                    extend_deadline(&decode_deadline, started);
+                    converted
                 })
                 .map_err(|err| PluginError(err.to_string()))?;
             luna.set("json_decode", json_decode)
                 .map_err(|err| PluginError(err.to_string()))?;
+            if self.manifest.has_permission("system") {
+                let system_deadline = deadline.clone();
+                let system_fn = lua
+                    .create_function(move |lua, _: ()| -> mlua::Result<Value> {
+                        let started = Instant::now();
+                        let info = crate::system::collect();
+                        let value =
+                            serde_json::to_value(&info).map_err(mlua::Error::external)?;
+                        let converted = json_to_lua(lua, &value);
+                        extend_deadline(&system_deadline, started);
+                        converted
+                    })
+                    .map_err(|err| PluginError(err.to_string()))?;
+                luna.set("system", system_fn)
+                    .map_err(|err| PluginError(err.to_string()))?;
+            }
             if self.manifest.has_permission("network") {
+                let hosts = self.manifest.network_hosts.clone();
+                let http_deadline = deadline.clone();
+                let requests = Cell::new(0usize);
                 let http_get = lua
-                    .create_function(|_, url: String| -> mlua::Result<String> {
-                        crate::net::fetch_text(&url).map_err(mlua::Error::external)
+                    .create_function(move |_, url: String| -> mlua::Result<String> {
+                        let used = requests.get() + 1;
+                        if used > MAX_HTTP_REQUESTS_PER_CALL {
+                            return Err(mlua::Error::external(format!(
+                                "too many network requests (max {MAX_HTTP_REQUESTS_PER_CALL} per render)"
+                            )));
+                        }
+                        requests.set(used);
+                        let started = Instant::now();
+                        let body =
+                            crate::net::fetch_plugin_text(&url, &hosts).map_err(mlua::Error::external);
+                        extend_deadline(&http_deadline, started);
+                        body
                     })
                     .map_err(|err| PluginError(err.to_string()))?;
                 luna.set("http_get", http_get)
@@ -596,9 +674,16 @@ impl Plugin {
         let config = json_to_lua(lua, &self.config).map_err(|err| PluginError(err.to_string()))?;
         ctx.set("config", config)
             .map_err(|err| PluginError(err.to_string()))?;
-        let translations = load_plugin_locale(&self.dir, locale);
-        let i18n_table =
-            map_to_lua(lua, &translations).map_err(|err| PluginError(err.to_string()))?;
+        // Reuse the `luna.i18n` table loaded in `load_lua` instead of re-reading JSON from disk.
+        let i18n_table: Table = lua
+            .globals()
+            .get::<Table>("luna")
+            .and_then(|luna| luna.get::<Table>("i18n"))
+            .or_else(|_| {
+                let translations = load_plugin_locale(&self.dir, locale);
+                map_to_lua(lua, &translations)
+            })
+            .map_err(|err| PluginError(err.to_string()))?;
         ctx.set("i18n", i18n_table)
             .map_err(|err| PluginError(err.to_string()))?;
         let asset_fn = lua
@@ -640,6 +725,13 @@ fn find_function(
         }
     }
     Ok(None)
+}
+
+/// Push the Lua deadline forward by the time spent inside a host call.
+fn extend_deadline(deadline: &Arc<Mutex<Instant>>, started: Instant) {
+    if let Ok(mut deadline) = deadline.lock() {
+        *deadline += started.elapsed();
+    }
 }
 
 fn normalize_asset_arg(path: &str) -> String {
@@ -1031,6 +1123,28 @@ impl PluginManager {
         self.reload();
         self.reload_prefs();
     }
+
+    /// Plugins that currently have a launcher pseudo-app enabled.
+    pub fn pseudo_app_plugins(&self) -> Vec<&Plugin> {
+        self.plugins
+            .iter()
+            .filter(|plugin| crate::pseudo_app::pseudo_app_enabled(&plugin.manifest, &self.prefs))
+            .collect()
+    }
+
+    /// Synchronizes launcher pseudo-app entries in `apps_dir`.
+    pub fn sync_pseudo_apps_in(&self, apps_dir: &Path) -> Result<usize, PluginError> {
+        let manifests: Vec<&Manifest> =
+            self.plugins.iter().map(|plugin| &plugin.manifest).collect();
+        crate::pseudo_app::sync_pseudo_apps_in(&manifests, &self.prefs, apps_dir)
+    }
+
+    /// Synchronizes launcher pseudo-app entries in `$XDG_DATA_HOME/applications`.
+    pub fn sync_pseudo_apps(&self) -> Result<usize, PluginError> {
+        let manifests: Vec<&Manifest> =
+            self.plugins.iter().map(|plugin| &plugin.manifest).collect();
+        crate::pseudo_app::sync_pseudo_apps(&manifests, &self.prefs)
+    }
 }
 
 #[cfg(test)]
@@ -1136,6 +1250,69 @@ mod tests {
         let mut manager = PluginManager::load(root.clone(), config);
         let widgets = manager.render_at(Placement::Desktop, "en", Instant::now());
         assert_eq!(widgets[0].view.title, "nil/nil");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn system_metrics_are_gated_by_permission() {
+        let root = temp_dir("system");
+        let config = temp_dir("system-cfg");
+        write_plugin(
+            &root,
+            "nosys",
+            &["desktop"],
+            r##"function render(ctx) return { title = tostring(luna.system) } end"##,
+            None,
+        );
+        let dir = root.join("withsys");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("plugin.json"),
+            format!(
+                r#"{{"id":"withsys","name":"Sys","version":"1.0.0","placements":["desktop"],"permissions":["system"],"api":{PLUGIN_API}}}"#
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("main.lua"),
+            r##"function render(ctx)
+                local info = luna.system()
+                return { title = tostring(info.memory.total_bytes), body = tostring(info.cpu.cores) }
+            end"##,
+        )
+        .unwrap();
+        let mut manager = PluginManager::load(root.clone(), config);
+        let widgets = manager.render_at(Placement::Desktop, "en", Instant::now());
+        let nosys = widgets.iter().find(|w| w.plugin_id == "nosys").unwrap();
+        assert_eq!(nosys.view.title, "nil");
+        let withsys = widgets.iter().find(|w| w.plugin_id == "withsys").unwrap();
+        assert!(withsys.view.error.is_none(), "{:?}", withsys.view.error);
+        assert!(withsys.view.title.parse::<u64>().unwrap_or(0) > 0);
+        assert!(withsys.view.body.parse::<u32>().unwrap_or(0) >= 1);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn infinite_loop_is_stopped_by_time_budget() {
+        let root = temp_dir("loop");
+        let config = temp_dir("loop-cfg");
+        write_plugin(
+            &root,
+            "loop",
+            &["desktop"],
+            r##"function render(ctx) while true do end end"##,
+            None,
+        );
+        let mut manager = PluginManager::load(root.clone(), config);
+        let started = Instant::now();
+        let widgets = manager.render_at(Placement::Desktop, "en", Instant::now());
+        assert!(started.elapsed() < Duration::from_secs(10));
+        assert!(widgets[0]
+            .view
+            .error
+            .as_deref()
+            .unwrap_or("")
+            .contains("time limit"));
         let _ = std::fs::remove_dir_all(root);
     }
 

@@ -83,13 +83,20 @@ impl Label {
             theme.colors.text
         };
         let cy = rect.center().y;
-        ctx.scene.push_clip(rect);
+        let measured = ctx.text.measure(&self.text, size, w);
+        let needs_clip =
+            measured.width > rect.width() + 0.5 || measured.height > rect.height() + 0.5;
+        if needs_clip {
+            ctx.scene.push_clip(rect);
+        }
         match self.align {
             LabelAlign::Start => ctx.label_left(rect.x(), cy, &self.text, size, w, color),
             LabelAlign::Center => ctx.label_center(rect.center().x, cy, &self.text, size, w, color),
             LabelAlign::End => ctx.label_right(rect.right(), cy, &self.text, size, w, color),
         }
-        ctx.scene.pop_clip();
+        if needs_clip {
+            ctx.scene.pop_clip();
+        }
     }
 }
 

@@ -1,14 +1,26 @@
 {
   "id": "weather",
   "name": "Weather",
-  "version": "1.5.0",
+  "version": "1.7.1",
   "author": "Luna",
-  "description": "Current weather from Open-Meteo (no API key).",
+  "description": "Current weather, hourly and 14-day forecast from Open-Meteo (no API key).",
   "category": "Widgets",
   "entry": "main.lua",
-  "placements": ["desktop", "popup-calendar", "popup-settings"],
+  "placements": [
+    "desktop",
+    "popup-calendar",
+    "popup-settings"
+  ],
+  "pseudo_app": true,
+  "app_icon": "weather",
   "refresh_secs": 900,
-  "permissions": ["network"],
+  "permissions": [
+    "network"
+  ],
+  "network_hosts": [
+    "api.open-meteo.com",
+    "geocoding-api.open-meteo.com"
+  ],
   "license": "GPL-3.0-or-later",
   "settings": [
     {
@@ -56,25 +68,31 @@
       "label_key": "settings.units",
       "default": "metric",
       "options": [
-        { "value": "metric", "label": "Metric (°C, km/h)" },
-        { "value": "imperial", "label": "Imperial (°F, mph)" }
+        {
+          "value": "metric",
+          "label": "Metric (°C, km/h)"
+        },
+        {
+          "value": "imperial",
+          "label": "Imperial (°F, mph)"
+        }
       ]
     }
   ],
   "i18n": {
     "pl": {
       "name": "Pogoda",
-      "description": "Bieżąca pogoda z Open-Meteo (bez klucza API).",
+      "description": "Bieżąca pogoda, prognoza godzinowa i 14-dniowa z Open-Meteo (bez klucza API).",
       "category": "Widgety"
     },
     "en": {
       "name": "Weather",
-      "description": "Current weather from Open-Meteo (no API key).",
+      "description": "Current weather, hourly and 14-day forecast from Open-Meteo (no API key).",
       "category": "Widgets"
     },
     "de": {
       "name": "Wetter",
-      "description": "Aktuelles Wetter von Open-Meteo (ohne API-Schlüssel).",
+      "description": "Aktuelles Wetter, Stunden- und 14-Tage-Vorhersage von Open-Meteo (ohne API-Schlüssel).",
       "category": "Widgets"
     }
   }

@@ -83,7 +83,94 @@ PLACEMENTS = {
     "popup-quick",
     "popup-notifications",
 }
-PERMISSIONS = {"network"}
+PERMISSIONS = {"network", "system"}
+MAX_NETWORK_HOSTS = 16
+
+
+def valid_host_pattern(pattern: str) -> bool:
+    """Host pattern for `network_hosts`: `api.example.com` or `*.example.com`."""
+    if not isinstance(pattern, str):
+        return False
+    host = pattern[2:] if pattern.startswith("*.") else pattern
+    if not host or len(host) > 253 or host.startswith(".") or host.endswith(".") or "*" in host:
+        return False
+    for label in host.split("."):
+        if not label or len(label) > 63 or label.startswith("-") or label.endswith("-"):
+            return False
+        if not all(ch.isascii() and (ch.isalnum() or ch == "-") for ch in label):
+            return False
+    return True
+
+
+# Defence in depth on upload: the client sandbox removes these globals, so a
+# plugin reaching for them is either broken or hostile.
+FORBIDDEN_LUA_RE = re.compile(
+    r"(?:\b(?:os|io|package|debug)\s*\.|"
+    r"\b(?:require|dofile|loadfile|loadstring|load|collectgarbage)\s*\(|"
+    r"\bstring\s*\.\s*dump)"
+)
+
+
+def strip_lua_comments_and_strings(source: str) -> str:
+    """Blank out Lua comments and string literals before scanning the code."""
+    out: list[str] = []
+    i = 0
+    n = len(source)
+
+    def long_bracket(pos: int):
+        if pos >= n or source[pos] != "[":
+            return None
+        j = pos + 1
+        level = 0
+        while j < n and source[j] == "=":
+            level += 1
+            j += 1
+        if j < n and source[j] == "[":
+            return level, j + 1
+        return None
+
+    while i < n:
+        ch = source[i]
+        if ch == "-" and source.startswith("--", i):
+            bracket = long_bracket(i + 2)
+            if bracket:
+                level, start = bracket
+                close = "]" + "=" * level + "]"
+                end = source.find(close, start)
+                i = n if end == -1 else end + len(close)
+            else:
+                end = source.find("\n", i)
+                i = n if end == -1 else end
+            out.append(" ")
+            continue
+        if ch in ("'", '"'):
+            quote = ch
+            i += 1
+            while i < n:
+                if source[i] == "\\":
+                    i += 2
+                    continue
+                if source[i] == quote:
+                    i += 1
+                    break
+                if source[i] == "\n":
+                    i += 1
+                    break
+                i += 1
+            out.append(" ")
+            continue
+        if ch == "[":
+            bracket = long_bracket(i)
+            if bracket:
+                level, start = bracket
+                close = "]" + "=" * level + "]"
+                end = source.find(close, start)
+                i = n if end == -1 else end + len(close)
+                out.append(" ")
+                continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
 CATEGORIES = {"Widgets", "System", "Media", "Productivity", "Development", "Other"}
 ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 SETTING_KEY_RE = re.compile(r"^[a-z][a-z0-9_.-]{0,63}$")
@@ -831,6 +918,22 @@ class Registry:
         permissions = manifest.get("permissions", [])
         if not isinstance(permissions, list) or any(p not in PERMISSIONS for p in permissions):
             raise SiteError("plugin.json: unknown permission.", 400)
+        raw_hosts = manifest.get("network_hosts", [])
+        if raw_hosts is None:
+            raw_hosts = []
+        if not isinstance(raw_hosts, list) or len(raw_hosts) > MAX_NETWORK_HOSTS:
+            raise SiteError(
+                f"plugin.json: network_hosts must be a list (max {MAX_NETWORK_HOSTS}).", 400
+            )
+        network_hosts: list[str] = []
+        for host in raw_hosts:
+            if not valid_host_pattern(host):
+                raise SiteError(f"plugin.json: invalid network host {host!r}.", 400)
+            if host in network_hosts:
+                raise SiteError("plugin.json: duplicate network host.", 400)
+            network_hosts.append(host)
+        if network_hosts and "network" not in permissions:
+            raise SiteError("plugin.json: network_hosts requires the network permission.", 400)
         if manifest.get("api", PLUGIN_API) != PLUGIN_API:
             raise SiteError(f"plugin.json: unsupported api (expected {PLUGIN_API}).", 400)
         i18n = manifest.get("i18n", {})
@@ -848,6 +951,14 @@ class Registry:
                 "plugin.json: category must be one of: " + ", ".join(sorted(CATEGORIES)),
                 400,
             )
+
+        pseudo_app = manifest.get("pseudo_app", manifest.get("app", False))
+        if not isinstance(pseudo_app, bool):
+            raise SiteError("plugin.json: pseudo_app must be a bool.", 400)
+        raw_app_icon = manifest.get("app_icon")
+        if raw_app_icon is not None and not isinstance(raw_app_icon, str):
+            raise SiteError("plugin.json: app_icon must be a string.", 400)
+        app_icon = clean_text(raw_app_icon, 64) if raw_app_icon else None
 
         raw_images = manifest.get("images", manifest.get("screenshots", []))
         if raw_images is None:
@@ -1018,6 +1129,7 @@ class Registry:
             "placements": normalized,
             "refresh_secs": max(1, int(manifest.get("refresh_secs", 300) or 300)),
             "permissions": list(permissions),
+            "network_hosts": network_hosts,
             "i18n": {
                 str(lang): {
                     key: clean_text(values[key], 2048)
@@ -1029,6 +1141,8 @@ class Registry:
             "homepage": clean_text(manifest["homepage"], 512) if manifest.get("homepage") else None,
             "license": clean_text(manifest["license"], 64) if manifest.get("license") else None,
             "images": images,
+            "pseudo_app": pseudo_app,
+            "app_icon": app_icon,
             "settings": settings,
             "style": style,
             "api": PLUGIN_API,
@@ -1152,6 +1266,25 @@ class Registry:
                 tf.addfile(info, io.BytesIO(content))
         return buffer.getvalue()
 
+    def _scan_lua_forbidden(self, files: dict[str, bytes], prefix: str) -> None:
+        """Reject Lua code that touches APIs removed by the plugin sandbox."""
+        for name, content in files.items():
+            if not name.lower().endswith(".lua"):
+                continue
+            if prefix and not name.startswith(prefix):
+                continue
+            try:
+                source = content.decode("utf-8")
+            except UnicodeDecodeError:
+                raise SiteError(f"Lua script {name!r} is not valid UTF-8.", 400) from None
+            match = FORBIDDEN_LUA_RE.search(strip_lua_comments_and_strings(source))
+            if match:
+                raise SiteError(
+                    f"Lua script {name!r} uses blocked API {match.group(0)!r}. "
+                    "Plugins run in a sandbox without os, io, package, debug, require or load.",
+                    400,
+                )
+
     def inspect_archive(self, data: bytes) -> tuple[dict, str]:
         manifest, plugin_id, _, _ = self._inspect_archive(data)
         return manifest, plugin_id
@@ -1175,6 +1308,7 @@ class Registry:
         # Ensure every file is under the manifest prefix (or root if prefix empty).
         if prefix and any(not name.startswith(prefix) for name in files):
             raise SiteError("Archive mixes files outside the plugin directory.", 400)
+        self._scan_lua_forbidden(files, prefix)
         canonical = self._files_to_targz(files) if is_zip else data
         return manifest, manifest["id"], canonical, "zip" if is_zip else "tar.gz"
 
@@ -1648,6 +1782,8 @@ LABELS = {
         "upload_req_2": "kategoria: Widgets, System, Media, Productivity, Development lub Other",
         "upload_req_3": "bez ścieżek .., dowiązań symbolicznych i urządzeń",
         "upload_req_4": "maks. 8 MiB archiwum, 16 MiB po rozpakowaniu, 256 plików",
+        "upload_req_5": "opcjonalnie: pseudo_app (true) i app_icon — pseudo-aplikacja w launcherze, a także images, settings i style",
+        "upload_req_6": "skrypt Lua bez os, io, package, debug, require, dofile, load, loadstring i collectgarbage (piaskownica); sieć tylko z uprawnieniem network, opcjonalnie zawężona przez network_hosts",
         "admin_lead": "Przegląd rejestru: statystyki, zgłoszenia do akceptacji, opublikowane wtyczki i konta autorów.",
         "admin_need_login": "Zaloguj się kontem administratora, aby zobaczyć zgłoszenia.",
         "admin_empty": "Brak oczekujących zgłoszeń.",
@@ -1821,6 +1957,8 @@ LABELS = {
         "upload_req_2": "category: Widgets, System, Media, Productivity, Development or Other",
         "upload_req_3": "no .. paths, symlinks or device nodes",
         "upload_req_4": "max 8 MiB archive, 16 MiB unpacked, 256 files",
+        "upload_req_5": "optional: pseudo_app (true) and app_icon for a launcher pseudo-app, plus images, settings and style",
+        "upload_req_6": "Lua script without os, io, package, debug, require, dofile, load, loadstring or collectgarbage (sandbox); network only with the network permission, optionally narrowed by network_hosts",
         "admin_lead": "Registry overview: stats, pending submissions, published plugins and author accounts.",
         "admin_need_login": "Log in with an administrator account to view submissions.",
         "admin_empty": "No pending submissions.",
@@ -1994,6 +2132,8 @@ LABELS = {
         "upload_req_2": "Kategorie: Widgets, System, Media, Productivity, Development oder Other",
         "upload_req_3": "keine ..-Pfade, Symlinks oder Gerätedateien",
         "upload_req_4": "max. 8 MiB Archiv, 16 MiB entpackt, 256 Dateien",
+        "upload_req_5": "optional: pseudo_app (true) und app_icon für eine Launcher-App, sowie images, settings und style",
+        "upload_req_6": "Lua-Skript ohne os, io, package, debug, require, dofile, load, loadstring oder collectgarbage (Sandbox); Netzwerk nur mit der Berechtigung network, optional eingeschränkt durch network_hosts",
         "admin_lead": "Registerübersicht: Statistiken, offene Einsendungen, veröffentlichte Plugins und Autorenkonten.",
         "admin_need_login": "Melde dich mit einem Admin-Konto an, um Einsendungen zu sehen.",
         "admin_empty": "Keine offenen Einsendungen.",
@@ -2358,6 +2498,8 @@ def page(
     if not route_path:
         route_path = "/"
 
+    docs_href = "/en/docs/plugins.html" if lang in ("en", "de") else "/docs/plugins.html"
+
     def nav_href(path: str) -> str:
         return f"{base}{path}?lang={lang}"
 
@@ -2402,6 +2544,7 @@ def page(
             nav_item(nav_href("/upload"), "code", t["nav_upload"], "upload"),
             *account_parts,
             f'<p class="nav-label">{html.escape(t["nav_developer"])}</p>',
+            f'<a class="nav-item" href="{docs_href}">{_icon("book")}{html.escape(t["nav_docs"])}</a>',
             f'<a class="nav-item" href="https://git.paganlinux.eu/luna">{_icon("git")}{html.escape(t["nav_git"])}</a>',
             f'<a class="nav-item" href="https://luna.paganlinux.eu/">{_icon("monitor")}{html.escape(t["nav_main"])}</a>',
         ]
@@ -2577,7 +2720,7 @@ def page(
         <span class="crumb">{html.escape(t["crumb"])}</span>
       </div>
       <div class="titlebar-right">
-        <a class="btn docs-top-link" href="/docs/" title="{html.escape(t["docs"])}">
+        <a class="btn docs-top-link" href="{docs_href}" title="{html.escape(t["docs"])}">
           {_icon("book")}<span>{html.escape(t["docs"])}</span>
         </a>
         <div class="seg theme-seg" role="group" aria-label="{html.escape(t["theme_light"])}/{html.escape(t["theme_dark"])}/{html.escape(t["theme_auto"])}">
@@ -2639,7 +2782,7 @@ def page(
         <a href="{nav_href('/')}">{html.escape(t["footer_catalog"])}</a>
         <a href="https://git.paganlinux.eu/luna">{html.escape(t["footer_git"])}</a>
         <a href="https://github.com/LunaDesktop">{html.escape(t["footer_github"])}</a>
-        <a href="/docs/">{html.escape(t["footer_docs"])}</a>
+        <a href="{docs_href}">{html.escape(t["footer_docs"])}</a>
         <a href="{base}/privacy?lang={lang}">{html.escape(t["privacy_title"])}</a>
         <a href="{base}/terms?lang={lang}">{html.escape(t["terms_title"])}</a>
         <a href="https://luna.paganlinux.eu/">{html.escape(t["footer_main"])}</a>
@@ -3103,6 +3246,8 @@ def upload_html(
       <li>{html.escape(t["upload_req_2"])}</li>
       <li>{html.escape(t["upload_req_3"])}</li>
       <li>{html.escape(t["upload_req_4"])}</li>
+      <li>{html.escape(t["upload_req_5"])}</li>
+      <li>{html.escape(t["upload_req_6"])}</li>
     </ul>
     <p>{html.escape(t["upload_need_login"])} <a href="{login_url}">{html.escape(t["nav_login"])}</a></p>
   </div>

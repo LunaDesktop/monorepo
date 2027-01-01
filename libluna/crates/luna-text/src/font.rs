@@ -3,11 +3,127 @@
 //! `harfrust` shapes in font units (`units_per_em`), so we convert the result
 //! to pixels once, here — nothing higher up needs to know `upem`.
 
+use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 use harfrust::{Direction, FontRef, ShaperData, UnicodeBuffer};
 use read_fonts::TableProvider;
+
+/// Shared, immutable font file bytes backed by read-only `MAP_SHARED` `mmap` on Unix
+/// (so every Luna process shares the kernel page cache instead of holding a private copy)
+/// or an `Arc<[u8]>` when loaded from memory.
+#[derive(Clone)]
+pub struct FontBytes(Arc<FontBytesInner>);
+
+enum FontBytesInner {
+    Owned(Arc<[u8]>),
+    #[cfg(unix)]
+    Mmap {
+        ptr: *mut std::ffi::c_void,
+        len: usize,
+    },
+}
+
+// SAFETY: Both variants expose immutable, read-only byte slices for the lifetime of the `Arc`.
+unsafe impl Send for FontBytesInner {}
+unsafe impl Sync for FontBytesInner {}
+
+impl Drop for FontBytesInner {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        if let FontBytesInner::Mmap { ptr, len } = *self {
+            if len > 0 && !ptr.is_null() {
+                unsafe {
+                    munmap(ptr, len);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+extern "C" {
+    fn mmap(
+        addr: *mut std::ffi::c_void,
+        length: usize,
+        prot: i32,
+        flags: i32,
+        fd: i32,
+        offset: i64,
+    ) -> *mut std::ffi::c_void;
+    fn munmap(addr: *mut std::ffi::c_void, length: usize) -> i32;
+}
+
+impl FontBytes {
+    /// Maps a font file read-only (`MAP_SHARED`) when possible, falling back to `std::fs::read`.
+    pub fn from_file(path: &Path) -> Option<Self> {
+        #[cfg(unix)]
+        {
+            use std::os::fd::AsRawFd;
+            let file = std::fs::File::open(path).ok()?;
+            let len = usize::try_from(file.metadata().ok()?.len()).ok()?;
+            if len == 0 {
+                return None;
+            }
+            const PROT_READ: i32 = 1;
+            const MAP_SHARED: i32 = 1;
+            let map_failed = !0usize as *mut std::ffi::c_void;
+            // SAFETY: Read-only shared mapping of an existing regular file fd; unmapped on Drop.
+            let ptr = unsafe {
+                mmap(
+                    std::ptr::null_mut(),
+                    len,
+                    PROT_READ,
+                    MAP_SHARED,
+                    file.as_raw_fd(),
+                    0,
+                )
+            };
+            if !ptr.is_null() && ptr != map_failed {
+                return Some(Self(Arc::new(FontBytesInner::Mmap { ptr, len })));
+            }
+        }
+        let bytes: Arc<[u8]> = std::fs::read(path).ok()?.into();
+        (!bytes.is_empty()).then(|| Self::from_shared(bytes))
+    }
+
+    pub fn from_shared(bytes: Arc<[u8]>) -> Self {
+        Self(Arc::new(FontBytesInner::Owned(bytes)))
+    }
+}
+
+impl Deref for FontBytes {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        match &*self.0 {
+            FontBytesInner::Owned(bytes) => bytes,
+            #[cfg(unix)]
+            FontBytesInner::Mmap { ptr, len } => unsafe {
+                std::slice::from_raw_parts(*ptr as *const u8, *len)
+            },
+        }
+    }
+}
+
+impl AsRef<[u8]> for FontBytes {
+    fn as_ref(&self) -> &[u8] {
+        self
+    }
+}
+
+impl From<Arc<[u8]>> for FontBytes {
+    fn from(bytes: Arc<[u8]>) -> Self {
+        Self::from_shared(bytes)
+    }
+}
+
+impl From<Vec<u8>> for FontBytes {
+    fn from(bytes: Vec<u8>) -> Self {
+        Self::from_shared(Arc::from(bytes))
+    }
+}
 
 /// A single glyph after shaping.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -40,9 +156,11 @@ pub struct VerticalMetrics {
 
 /// An in-memory font face (file bytes + collection index).
 pub struct FontFace {
-    bytes: Arc<[u8]>,
+    bytes: FontBytes,
     index: u32,
     units_per_em: i32,
+    /// Prebuilt harfrust shaping tables (built once per face, reused on every `shape()`).
+    shaper_data: ShaperData,
     path: Option<PathBuf>,
     /// Whether the face has color glyphs (CBDT/CBLC, sbix, COLR, SVG).
     color: OnceLock<bool>,
@@ -55,38 +173,45 @@ impl FontFace {
     ///
     /// Returns `None` when the file is not a valid font.
     pub fn from_bytes(bytes: Vec<u8>, index: u32) -> Option<Self> {
-        Self::from_shared(Arc::from(bytes), index)
+        Self::from_font_bytes(FontBytes::from(bytes), index)
     }
 
     /// Like [`FontFace::from_bytes`], but without copying the buffer (`Arc`).
     ///
     /// Allows sharing the same bytes with the rasterizer (FreeType in libLuna).
     pub fn from_shared(bytes: Arc<[u8]>, index: u32) -> Option<Self> {
-        let units_per_em = {
+        Self::from_font_bytes(FontBytes::from_shared(bytes), index)
+    }
+
+    /// Creates a face from shared/mmapped [`FontBytes`].
+    pub fn from_font_bytes(bytes: FontBytes, index: u32) -> Option<Self> {
+        let (shaper_data, units_per_em) = {
             let font = FontRef::from_index(&bytes, index).ok()?;
             let data = ShaperData::new(&font);
-            data.shaper(&font).build().units_per_em()
+            let upem = data.shaper(&font).build().units_per_em();
+            (data, upem)
         };
         (units_per_em > 0).then_some(Self {
             bytes,
             index,
             units_per_em,
+            shaper_data,
             path: None,
             color: OnceLock::new(),
             vertical: OnceLock::new(),
         })
     }
 
-    /// Loads a face from a file (remembers the path for the rasterizer).
+    /// Loads a face from a file via read-only shared `mmap` (remembers the path for the rasterizer).
     pub fn from_file(path: &Path) -> Option<Self> {
-        let bytes: Arc<[u8]> = std::fs::read(path).ok()?.into();
-        let mut face = Self::from_shared(bytes, 0)?;
+        let bytes = FontBytes::from_file(path)?;
+        let mut face = Self::from_font_bytes(bytes, 0)?;
         face.path = Some(path.to_path_buf());
         Some(face)
     }
 
     /// Shared font bytes (for rasterization with the same file).
-    pub fn bytes(&self) -> &Arc<[u8]> {
+    pub fn bytes(&self) -> &FontBytes {
         &self.bytes
     }
 
@@ -183,8 +308,7 @@ impl FontFace {
         let Some(font) = self.font_ref() else {
             return Vec::new();
         };
-        let data = ShaperData::new(&font);
-        let shaper = data.shaper(&font).build();
+        let shaper = self.shaper_data.shaper(&font).build();
         let mut buffer = UnicodeBuffer::new();
         buffer.push_str(text);
         buffer.set_direction(direction);

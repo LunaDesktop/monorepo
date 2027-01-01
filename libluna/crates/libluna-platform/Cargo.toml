@@ -12,6 +12,6 @@ libluna-core.workspace = true
 libluna-render.workspace = true
 
 smithay-client-toolkit = "0.19"
-wayland-client = "0.31"
+wayland-client = { version = "0.31", features = ["system"] }
 calloop = "0.13"
 libc = "0.2"

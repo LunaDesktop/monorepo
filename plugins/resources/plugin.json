@@ -1,0 +1,32 @@
+{
+  "id": "resources",
+  "name": "System Resources",
+  "version": "1.0.0",
+  "author": "Luna",
+  "description": "CPU, GPU, RAM, disks and network usage from /proc and /sys.",
+  "category": "System",
+  "entry": "main.lua",
+  "placements": ["desktop", "popup-calendar", "popup-settings"],
+  "pseudo_app": true,
+  "app_icon": "utilities-system-monitor",
+  "refresh_secs": 5,
+  "permissions": ["system"],
+  "license": "GPL-3.0-or-later",
+  "i18n": {
+    "pl": {
+      "name": "Zasoby systemu",
+      "description": "Użycie CPU, GPU, RAM, dysków i sieci z /proc i /sys.",
+      "category": "System"
+    },
+    "en": {
+      "name": "System Resources",
+      "description": "CPU, GPU, RAM, disks and network usage from /proc and /sys.",
+      "category": "System"
+    },
+    "de": {
+      "name": "Systemressourcen",
+      "description": "CPU-, GPU-, RAM-, Datenträger- und Netzwerknutzung aus /proc und /sys.",
+      "category": "System"
+    }
+  }
+}

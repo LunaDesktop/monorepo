@@ -64,12 +64,21 @@ plugin/
 Registry categories: `Widgets`, `System`, `Media`, `Productivity`, `Development`,
 `Other`. Supported placements: `desktop`, `panel`, `popup-calendar`,
 `popup-settings` (`popup-quick` alias), `popup-notifications`. Permissions:
-`network` only.
+`network` (exposes `luna.http_get`) and `system` (exposes `luna.system()` —
+read-only metrics from `/proc` and `/sys`).
 
 Optional manifest fields:
 
+- `network_hosts` — optional list of hosts `luna.http_get` may reach (e.g.
+  `api.open-meteo.com`, `*.open-meteo.com`); requires `network`, max 16 entries;
+  empty means any public HTTPS host,
 - `images` — up to 8 relative preview images (`.png`, `.jpg`, `.jpeg`, `.webp`,
   `.gif`); the registry exposes them as `image_urls` in the catalog,
+- `pseudo_app` — `true` registers a launcher pseudo-app: a managed `.desktop`
+  entry (`luna-plugin-<id>.desktop`) that opens the plugin's detail window
+  (`luna-plugin-view --plugin <id>`),
+- `app_icon` — optional icon hint for the pseudo-app (e.g. `weather`); defaults
+  to the plugin id,
 - `settings` — schema for **Settings → Plugins**: `key`, `type` (`text`,
   `number`, `bool`, `select`), `label`, optional `label_key`, `description`,
   `description_key`, `default`, `options`, `min`, `max`, `step`, `unit`,
@@ -127,6 +136,26 @@ end
 Setting values are edited in **Settings → Plugins** and saved to
 `~/.config/luna/plugins/<id>.json`; `label_key`/`description_key` refer to keys
 in the plugin's translation files.
+
+### Launcher pseudo-app (`pseudo_app`)
+
+A plugin can appear in the launcher and taskbar like a regular application:
+
+```json
+{
+  "id": "weather",
+  "pseudo_app": true,
+  "app_icon": "weather"
+}
+```
+
+libLuna then writes `$XDG_DATA_HOME/applications/luna-plugin-<id>.desktop`
+(`Exec=luna-plugin-view --plugin <id>`, `StartupWMClass=luna-plugin-<id>`), so
+clicking the launcher icon opens the full `detail(ctx)` window (e.g. the 7-day
+weather forecast). The entry is refreshed on install/update and removed on
+uninstall (or when the plugin is disabled). **Settings → Plugins** also has a
+“Launcher app” switch per plugin (stored in `prefs.json`, independent of the
+manifest default).
 
 ### Full-size detail window (`detail(ctx)`)
 
@@ -202,12 +231,50 @@ stack on the right edge.
 
 Example: `plugins/weather` has an `auto_location` setting — the configured city
 is geocoded via Open-Meteo and the plugin returns weather icons, a condition
-image and a 7-day forecast in `detail(ctx)`; libLuna renders the compact card
+image, an hourly (24 h) forecast and a 14-day forecast in `detail(ctx)`; libLuna renders the compact card
 (compact in popups) and the detail window.
 
 The sandbox removes `os`, `io`, `package`, `debug`, `require`, `dofile`,
 `loadfile`, `load` and `collectgarbage`. Plugins cannot access files or spawn
-processes.
+processes. Memory is capped at 16 MiB, **one `render`/`detail` call has a 2 s
+CPU budget** (`while true do end` is aborted with an error instead of freezing
+the shell) and the entry script may be at most 512 KiB; `luna.json_decode`
+accepts up to 2 MiB of text.
+
+`luna.system()` (requires the `system` permission) returns a read-only table of
+metrics collected by libLuna from `/proc`, `/sys` and `statvfs` — plugins never
+touch files directly:
+
+```lua
+local s = luna.system()
+s.hostname, s.uptime_secs
+s.cpu.percent, s.cpu.cores, s.cpu.model, s.cpu.load1..load15, s.cpu.temperature_c
+s.memory.total_bytes, s.memory.used_bytes, s.memory.available_bytes, s.memory.percent,
+s.memory.swap_total_bytes, s.memory.swap_used_bytes, s.memory.swap_percent
+s.disks[i] = { mount, device, filesystem, total_bytes, used_bytes, free_bytes, percent }
+s.network.rx_bytes, s.network.tx_bytes, s.network.rx_rate, s.network.tx_rate,
+s.network.interfaces[i] = { name, rx_bytes, tx_bytes, rx_rate, tx_rate }
+s.gpu[i] = { name, vendor, driver, pci, busy_percent, temperature_c,
+             memory_used_bytes, memory_total_bytes }
+```
+
+`percent`/`*_rate` come from sample deltas (the first call waits ~80 ms, calls
+within 150 ms reuse the cached result). Example plugin: `plugins/resources`.
+
+`luna.http_get` follows the network policy: **HTTPS on port 443 only**, no
+credentials in the URL, at most 3 redirects and **max 8 requests per render**.
+With `network_hosts` in the manifest only the listed hosts (and subdomains) are
+reachable; without it any public host is allowed. Private, loopback, link-local,
+CGNAT and documentation addresses (including IPv4-mapped IPv6) are blocked, so a
+plugin cannot probe the machine or the LAN (SSRF protection).
+
+Installs are verified: catalog archives must match their `sha256` and the
+manifest `id` of the catalog entry, and the installer rejects `..` paths,
+symlinks/hard links, devices, FIFOs, duplicate paths, oversized files and a
+`plugin.json` above 256 KiB. The registry rejects uploaded Lua scripts that use
+`os.`, `io.`, `package.`, `debug.`, `require(`, `dofile(`, `loadfile(`,
+`loadstring(`, `load(`, `collectgarbage(` or `string.dump` (comments and string
+literals are ignored).
 
 Widget fields: `title`, `subtitle`, `body`, `icon` (semantic badge hint drawn by
 libLuna), `image` (`assets/img/...png|svg`, full colour hero image), `progress`

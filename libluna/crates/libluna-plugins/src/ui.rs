@@ -8,22 +8,31 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
 use libluna_core::style::{weight, Appearance};
 use libluna_core::{Color, IconTheme, Point, Rect, Size, Theme};
 use libluna_render::{decode_svg, wallpaper::decode_png, ImageData};
-use libluna_widgets::{paint_icon_themed, paint_soft_glow, IconName, PaintCtx};
+use libluna_widgets::{paint_icon_themed, IconName, PaintCtx};
 
 use crate::prefs::WidgetStyle;
 use crate::runtime::{
     DetailRow, DetailSection, RenderedDetail, RenderedWidget, WidgetItem, WidgetView,
 };
 
-/// Cache of decoded `assets/img/*` files (key: path + tint colour).
-static ASSET_CACHE: OnceLock<
-    Mutex<HashMap<(PathBuf, u32), (Option<SystemTime>, Option<Arc<ImageData>>)>>,
-> = OnceLock::new();
+/// Cached plugin asset entry (bounded, avoids per-frame `canonicalize`/`stat` storms).
+struct CachedAsset {
+    canonical: PathBuf,
+    mtime: Option<SystemTime>,
+    checked_at: Instant,
+    image: Option<Arc<ImageData>>,
+}
+
+const ASSET_CACHE_CAP: usize = 256;
+const ASSET_REVALIDATE: Duration = Duration::from_secs(5);
+
+/// Cache of decoded `assets/img/*` files keyed by `(plugin_dir, relative, tint_key)`.
+static ASSET_CACHE: OnceLock<Mutex<HashMap<(PathBuf, String, u32), CachedAsset>>> = OnceLock::new();
 
 /// Minimal panel thickness; the desktop host keeps widgets clear of the bar.
 pub const PANEL_CLEARANCE: f64 = 48.0;
@@ -48,6 +57,30 @@ fn load_asset_tinted(
     if !crate::valid_relative_path(relative) {
         return None;
     }
+    let tint_key = tint
+        .map(|color| {
+            let [r, g, b, a] = color.to_rgba8();
+            u32::from_be_bytes([r, g, b, a]).max(1)
+        })
+        .unwrap_or(0);
+    let key = (plugin_dir.to_path_buf(), relative.to_owned(), tint_key);
+    let cache = ASSET_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let now = Instant::now();
+    if let Ok(mut map) = cache.lock() {
+        if let Some(entry) = map.get_mut(&key) {
+            if now.duration_since(entry.checked_at) < ASSET_REVALIDATE {
+                return entry.image.clone();
+            }
+            let mtime = std::fs::metadata(&entry.canonical)
+                .ok()
+                .and_then(|meta| meta.modified().ok());
+            entry.checked_at = now;
+            if mtime == entry.mtime {
+                return entry.image.clone();
+            }
+        }
+    }
+
     let root = plugin_dir.canonicalize().ok()?;
     let canonical = plugin_dir.join(relative).canonicalize().ok()?;
     if !canonical.starts_with(&root) || !canonical.is_file() {
@@ -56,21 +89,6 @@ fn load_asset_tinted(
     let mtime = std::fs::metadata(&canonical)
         .ok()
         .and_then(|meta| meta.modified().ok());
-    let tint_key = tint
-        .map(|color| {
-            let [r, g, b, a] = color.to_rgba8();
-            u32::from_be_bytes([r, g, b, a]).max(1)
-        })
-        .unwrap_or(0);
-    let key = (canonical.clone(), tint_key);
-    let cache = ASSET_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    if let Ok(map) = cache.lock() {
-        if let Some((cached_mtime, cached)) = map.get(&key) {
-            if *cached_mtime == mtime {
-                return cached.clone();
-            }
-        }
-    }
     let bytes = std::fs::read(&canonical).ok()?;
     let ext = canonical
         .extension()
@@ -90,7 +108,24 @@ fn load_asset_tinted(
         Arc::new(image)
     });
     if let Ok(mut map) = cache.lock() {
-        map.insert(key, (mtime, decoded.clone()));
+        if map.len() >= ASSET_CACHE_CAP && !map.contains_key(&key) {
+            if let Some(oldest_key) = map
+                .iter()
+                .min_by_key(|(_, entry)| entry.checked_at)
+                .map(|(k, _)| k.clone())
+            {
+                map.remove(&oldest_key);
+            }
+        }
+        map.insert(
+            key,
+            CachedAsset {
+                canonical,
+                mtime,
+                checked_at: now,
+                image: decoded.clone(),
+            },
+        );
     }
     decoded
 }
@@ -281,68 +316,12 @@ pub fn widget_height_styled(view: &WidgetView, compact: bool) -> f64 {
 
 // ── Card surfaces ───────────────────────────────────────────────────────────
 
-fn paint_card_surface(ctx: &mut PaintCtx, rect: Rect, radius: f64, accent: Color) {
-    let t = ctx.theme;
-    let dark = matches!(t.appearance, Appearance::Dark);
-    let shadow = if dark { 0.28 } else { 0.11 };
-    for layer in 1..=3 {
-        let grow = layer as f64 * 2.0;
-        let shadow_rect = Rect::from_xywh(
-            rect.x() - grow * 0.35,
-            rect.y() + 2.0 + grow * 0.55,
-            rect.width() + grow * 0.7,
-            rect.height() + grow * 0.7,
-        );
-        ctx.scene.fill_rounded_rect(
-            shadow_rect,
-            radius + grow * 0.45,
-            Color::BLACK.with_alpha(shadow / layer as f32),
-        );
-    }
-    let fill_alpha = if dark { 0.86 } else { 0.92 };
-    let base = if t.glass > 0.01 {
-        libluna_widgets::frosted_bg(t, t.colors.card_bg)
-    } else {
-        t.colors.card_bg
-    };
-    ctx.scene
-        .fill_rounded_rect(rect, radius, base.with_alpha(fill_alpha));
-    // Subtle accent wash in the top-right corner; clipped to the card shape.
-    ctx.scene.push_clip_rounded(rect, radius);
-    paint_soft_glow(
-        ctx,
-        Point::new(
-            rect.right() - rect.width() * 0.12,
-            rect.y() + rect.height() * 0.06,
-        ),
-        rect.width() * 0.58,
-        accent,
-        if dark { 0.14 } else { 0.10 },
-    );
-    paint_soft_glow(
-        ctx,
-        Point::new(rect.x() + rect.width() * 0.05, rect.bottom()),
-        rect.width() * 0.42,
-        accent,
-        if dark { 0.08 } else { 0.06 },
-    );
-    ctx.scene.pop_clip();
-    let border = accent
-        .with_alpha(if dark { 0.30 } else { 0.24 })
-        .lerp(t.colors.border, if dark { 0.55 } else { 0.62 });
-    ctx.scene.stroke_rounded_rect(rect, radius, 1.1, border);
-    let inner = Rect::from_xywh(
-        rect.x() + 1.0,
-        rect.y() + 1.0,
-        (rect.width() - 2.0).max(0.0),
-        (rect.height() - 2.0).max(0.0),
-    );
-    ctx.scene.stroke_rounded_rect(
-        inner,
-        (radius - 1.0).max(0.0),
-        1.0,
-        Color::WHITE.with_alpha(if dark { 0.08 } else { 0.46 }),
-    );
+/// Card surface shared by desktop widgets and the detail window. Uses the same
+/// `libluna_widgets::paint_glass_card` helper as apps and widgets, so plugins
+/// match libLuna: plain `card_bg` + border on the standard theme, and the glass
+/// shadow/rim only when the active theme enables `effects.glass`.
+fn paint_card_surface(ctx: &mut PaintCtx, rect: Rect, radius: f64) {
+    libluna_widgets::paint_glass_card(ctx, rect, radius);
 }
 
 /// Recognizable leading badge drawn by libLuna from the semantic `icon` hint.
@@ -407,6 +386,9 @@ fn paint_semantic_badge(ctx: &mut PaintCtx, hint: &str, rect: Rect, accent: Colo
                 "globe" | "network" | "connect" => IconName::Globe,
                 "chat" | "message" => IconName::Chat,
                 "link" | "share" => IconName::Share,
+                "system" | "resources" | "cpu" | "memory" => IconName::Memory,
+                "disk" | "storage" => IconName::Archive,
+                "currency" | "money" | "rates" => IconName::Calculator,
                 _ => IconName::Component,
             };
             paint_icon_themed(ctx, icon, inner, glyph, IconTheme::Monochrome);
@@ -414,15 +396,7 @@ fn paint_semantic_badge(ctx: &mut PaintCtx, hint: &str, rect: Rect, accent: Colo
     }
 }
 
-fn paint_hero(ctx: &mut PaintCtx, rect: Rect, image: Arc<ImageData>, accent: Color) {
-    let dark = matches!(ctx.theme.appearance, Appearance::Dark);
-    paint_soft_glow(
-        ctx,
-        rect.center(),
-        rect.width() * 0.68,
-        accent,
-        if dark { 0.20 } else { 0.14 },
-    );
+fn paint_hero(ctx: &mut PaintCtx, rect: Rect, image: Arc<ImageData>, _accent: Color) {
     ctx.scene.image(rect, image);
 }
 
@@ -430,7 +404,7 @@ fn paint_widget(ctx: &mut PaintCtx, rect: Rect, widget: &RenderedWidget) {
     let t = ctx.theme;
     let metrics = CardMetrics::for_style(widget.style.compact);
     let accent = effective_accent(&widget.style, t);
-    paint_card_surface(ctx, rect, metrics.radius, accent);
+    paint_card_surface(ctx, rect, metrics.radius);
 
     let content_x = rect.x() + metrics.pad_x;
     let content_right = rect.right() - metrics.pad_x;
@@ -722,6 +696,89 @@ fn desktop_widget_width(bounds: Size) -> f64 {
     STACK_WIDTH.min((bounds.width - 2.0 * STACK_PAD).max(120.0))
 }
 
+/// Minimum gap kept between two desktop plugin widgets.
+const WIDGET_GAP: f64 = STACK_GAP;
+
+fn rects_overlap_with_gap(a: Rect, b: Rect, gap: f64) -> bool {
+    a.x() < b.right() + gap
+        && a.right() + gap > b.x()
+        && a.y() < b.bottom() + gap
+        && a.bottom() + gap > b.y()
+}
+
+fn horizontally_close(a: Rect, b: Rect, gap: f64) -> bool {
+    a.x() < b.right() + gap && a.right() + gap > b.x()
+}
+
+/// Moves `desired` to the nearest free spot so plugin widgets never cover each
+/// other (saved position, drag or default stack): tries downward, then upward
+/// and finally scans the work area from the top.
+fn resolve_widget_collision(desired: Rect, placed: &[Rect], area: Rect, gap: f64) -> Rect {
+    let collides = |rect: Rect| {
+        placed
+            .iter()
+            .any(|other| rects_overlap_with_gap(rect, *other, gap))
+    };
+    if !collides(desired) {
+        return desired;
+    }
+    let x = desired.x();
+    let w = desired.width();
+    let h = desired.height();
+    let sort_asc = |mut values: Vec<f64>| {
+        values.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        values
+    };
+    let neighbours: Vec<&Rect> = placed
+        .iter()
+        .filter(|other| horizontally_close(desired, **other, gap))
+        .collect();
+
+    // 1. Slide down below the blocking widget(s).
+    let mut down = vec![desired.y()];
+    down.extend(neighbours.iter().map(|other| other.bottom() + gap));
+    for y in sort_asc(down) {
+        if y < area.y() - 0.5 {
+            continue;
+        }
+        let candidate = Rect::from_xywh(x, y, w, h);
+        if candidate.bottom() > area.bottom() + 0.5 {
+            continue;
+        }
+        if !collides(candidate) {
+            return candidate;
+        }
+    }
+
+    // 2. Slide up above the blocking widget(s).
+    let mut up: Vec<f64> = neighbours.iter().map(|other| other.y() - gap - h).collect();
+    up.sort_by(|a, b| b.partial_cmp(a).unwrap_or(std::cmp::Ordering::Equal));
+    for y in up {
+        if y < area.y() - 0.5 {
+            continue;
+        }
+        let candidate = Rect::from_xywh(x, y, w, h);
+        if candidate.bottom() > area.bottom() + 0.5 {
+            continue;
+        }
+        if !collides(candidate) {
+            return candidate;
+        }
+    }
+
+    // 3. Last resort: scan the same column from the top of the work area.
+    let step = (gap * 2.0).max(12.0);
+    let mut y = area.y();
+    while y + h <= area.bottom() + 0.5 {
+        let candidate = Rect::from_xywh(x, y, w, h);
+        if !collides(candidate) {
+            return candidate;
+        }
+        y += step;
+    }
+    desired
+}
+
 /// Rectangles for desktop widgets. Widgets with a saved position use normalized
 /// coordinates (`0..1`) of the usable work area; the rest stack on the right.
 pub fn desktop_widget_rects(
@@ -736,9 +793,11 @@ pub fn desktop_widget_rects(
     let mut rects = Vec::with_capacity(widgets.len().min(MAX_WIDGETS));
     let mut stack_x = (bounds.width - width - STACK_PAD).max(0.0);
     let mut stack_y = area.y();
+    let mut placed: Vec<Rect> = Vec::with_capacity(widgets.len().min(MAX_WIDGETS));
     for widget in widgets.iter().take(MAX_WIDGETS) {
         let height = widget_height_styled(&widget.view, widget.style.compact);
-        let rect = if dragging.is_some_and(|(id, _)| id == widget.plugin_id) {
+        let mut stacked = false;
+        let desired = if dragging.is_some_and(|(id, _)| id == widget.plugin_id) {
             let point = dragging.map(|(_, point)| point).unwrap_or_default();
             let x = point.x.clamp(0.0, (bounds.width - width).max(0.0));
             let y = point
@@ -761,9 +820,17 @@ pub fn desktop_widget_rects(
             }
             let x = stack_x;
             let y = stack_y;
+            stacked = true;
             stack_y += height + STACK_GAP;
             Rect::from_xywh(x, y, width, height)
         };
+        // Widgets must never hide under each other: resolve collisions with the
+        // rectangles already placed (saved spots, drag preview and default stack).
+        let rect = resolve_widget_collision(desired, &placed, area, WIDGET_GAP);
+        if stacked && rect.y() > desired.y() && rect.x() == desired.x() {
+            stack_y = rect.bottom() + STACK_GAP;
+        }
+        placed.push(rect);
         rects.push(rect);
     }
     rects
@@ -851,40 +918,8 @@ pub fn detail_height(detail: &RenderedDetail, width: f64) -> f64 {
     height + DETAIL_PAD + 8.0
 }
 
-fn paint_detail_surface(ctx: &mut PaintCtx, rect: Rect, radius: f64, accent: Option<Color>) {
-    let t = ctx.theme;
-    let dark = matches!(t.appearance, Appearance::Dark);
-    if let Some(accent) = accent {
-        paint_card_surface(ctx, rect, radius, accent);
-        return;
-    }
-    let shadow = if dark { 0.20 } else { 0.07 };
-    for layer in 1..=2 {
-        let grow = layer as f64 * 2.0;
-        let shadow_rect = Rect::from_xywh(
-            rect.x() - grow * 0.3,
-            rect.y() + 1.5 + grow * 0.5,
-            rect.width() + grow * 0.6,
-            rect.height() + grow * 0.6,
-        );
-        ctx.scene.fill_rounded_rect(
-            shadow_rect,
-            radius + grow * 0.4,
-            Color::BLACK.with_alpha(shadow / layer as f32),
-        );
-    }
-    let base = if t.glass > 0.01 {
-        libluna_widgets::frosted_bg(t, t.colors.card_bg)
-    } else {
-        t.colors.card_bg
-    };
-    ctx.scene.fill_rounded_rect(
-        rect,
-        radius,
-        base.with_alpha(if dark { 0.88 } else { 0.94 }),
-    );
-    ctx.scene
-        .stroke_rounded_rect(rect, radius, 1.0, t.colors.border);
+fn paint_detail_surface(ctx: &mut PaintCtx, rect: Rect, radius: f64, _accent: Option<Color>) {
+    paint_card_surface(ctx, rect, radius);
 }
 
 fn paint_detail_hero(ctx: &mut PaintCtx, rect: Rect, detail: &RenderedDetail, accent: Color) {
@@ -1161,9 +1196,14 @@ pub fn paint_detail(
     ctx.scene.push_clip(viewport);
     let mut y = viewport.y() - scroll + DETAIL_PAD;
 
+    let view_top = viewport.y();
+    let view_bottom = viewport.bottom();
+
     // Hero card.
     let hero_rect = Rect::from_xywh(x, y, width, detail_hero_height(detail));
-    paint_detail_hero(ctx, hero_rect, detail, accent);
+    if hero_rect.bottom() >= view_top && hero_rect.y() <= view_bottom {
+        paint_detail_hero(ctx, hero_rect, detail, accent);
+    }
     y += hero_rect.height();
 
     // Metric tiles.
@@ -1188,7 +1228,9 @@ pub fn paint_detail(
                     METRIC_H,
                 )
             };
-            paint_detail_metric(ctx, tile, item, &detail.dir, accent);
+            if tile.bottom() >= view_top && tile.y() <= view_bottom {
+                paint_detail_metric(ctx, tile, item, &detail.dir, accent);
+            }
         }
         let rows = detail_metric_rows(detail, width);
         y += rows as f64 * METRIC_H + (rows.saturating_sub(1)) as f64 * gap;
@@ -1197,53 +1239,59 @@ pub fn paint_detail(
     // Sections with rows (forecasts, schedules, …).
     for section in detail_sections(detail) {
         y += SECTION_GAP;
-        if !section.title.is_empty() {
-            ctx.label_left(
-                x + 4.0,
-                y + 11.0,
-                &section.title,
-                15.0,
-                weight::BOLD,
-                t.colors.text,
-            );
-        }
-        if !section.subtitle.is_empty() {
-            ctx.label_right_fit(
-                x + width - 4.0,
-                y + 11.0,
-                &section.subtitle,
-                12.0,
-                weight::NORMAL,
-                t.colors.dim_text,
-                width * 0.45,
-            );
+        let header_visible = y + SECTION_HEADER_H >= view_top && y <= view_bottom;
+        if header_visible {
+            if !section.title.is_empty() {
+                ctx.label_left(
+                    x + 4.0,
+                    y + 11.0,
+                    &section.title,
+                    15.0,
+                    weight::BOLD,
+                    t.colors.text,
+                );
+            }
+            if !section.subtitle.is_empty() {
+                ctx.label_right_fit(
+                    x + width - 4.0,
+                    y + 11.0,
+                    &section.subtitle,
+                    12.0,
+                    weight::NORMAL,
+                    t.colors.dim_text,
+                    width * 0.45,
+                );
+            }
         }
         y += SECTION_HEADER_H;
         let card_h = DETAIL_ROW_PAD * 2.0 + section.rows.len() as f64 * DETAIL_ROW_H;
         let card = Rect::from_xywh(x, y, width, card_h);
-        paint_detail_surface(ctx, card, 18.0, None);
-        let mut row_y = card.y() + DETAIL_ROW_PAD;
-        for (index, row) in section.rows.iter().enumerate() {
-            let row_rect = Rect::from_xywh(card.x(), row_y, card.width(), DETAIL_ROW_H);
-            paint_detail_row(ctx, row_rect, row, &detail.dir, accent);
-            if index + 1 < section.rows.len() {
-                let sep_y = row_rect.bottom();
-                let shade =
-                    t.colors
-                        .border
-                        .scale_alpha(if matches!(t.appearance, Appearance::Dark) {
-                            1.6
-                        } else {
-                            1.2
-                        });
-                ctx.scene.stroke_line(
-                    Point::new(card.x() + 16.0, sep_y),
-                    Point::new(card.right() - 16.0, sep_y),
-                    1.0,
-                    shade,
-                );
+        if card.bottom() >= view_top && card.y() <= view_bottom {
+            paint_detail_surface(ctx, card, 18.0, None);
+            let mut row_y = card.y() + DETAIL_ROW_PAD;
+            for (index, row) in section.rows.iter().enumerate() {
+                let row_rect = Rect::from_xywh(card.x(), row_y, card.width(), DETAIL_ROW_H);
+                if row_rect.bottom() >= view_top && row_rect.y() <= view_bottom {
+                    paint_detail_row(ctx, row_rect, row, &detail.dir, accent);
+                    if index + 1 < section.rows.len() {
+                        let sep_y = row_rect.bottom();
+                        let shade = t.colors.border.scale_alpha(
+                            if matches!(t.appearance, Appearance::Dark) {
+                                1.6
+                            } else {
+                                1.2
+                            },
+                        );
+                        ctx.scene.stroke_line(
+                            Point::new(card.x() + 16.0, sep_y),
+                            Point::new(card.right() - 16.0, sep_y),
+                            1.0,
+                            shade,
+                        );
+                    }
+                }
+                row_y += DETAIL_ROW_H;
             }
-            row_y += DETAIL_ROW_H;
         }
         y += card_h;
     }
@@ -1310,6 +1358,47 @@ mod tests {
         );
         assert_eq!(dragged[0].x(), 0.0);
         assert!(dragged[0].bottom() <= bounds.height - PANEL_CLEARANCE + 1.0);
+    }
+
+    #[test]
+    fn desktop_widgets_never_overlap_each_other() {
+        let mut first = sample_widget();
+        first.plugin_id = "first".to_owned();
+        let mut second = sample_widget();
+        second.plugin_id = "second".to_owned();
+        second.view.items = vec![WidgetItem {
+            label: "Row".to_owned(),
+            value: "1".to_owned(),
+            ..WidgetItem::default()
+        }];
+        let widgets = vec![first, second];
+        let bounds = Size::new(1280.0, 800.0);
+        // Two widgets saved at the same spot must be separated.
+        let mut positions = HashMap::new();
+        positions.insert("first".to_owned(), (0.5, 0.5));
+        positions.insert("second".to_owned(), (0.5, 0.5));
+        let rects = desktop_widget_rects(bounds, &widgets, true, &positions, None);
+        assert_eq!(rects.len(), 2);
+        assert!(
+            !rects_overlap_with_gap(rects[0], rects[1], 1.0),
+            "saved widgets overlap: {:?} / {:?}",
+            rects[0],
+            rects[1]
+        );
+        // Dragging one onto the other is pushed to a free spot as well.
+        let dragged = desktop_widget_rects(
+            bounds,
+            &widgets,
+            true,
+            &positions,
+            Some(("second", Point::new(rects[0].x(), rects[0].y()))),
+        );
+        assert!(!rects_overlap_with_gap(dragged[0], dragged[1], 1.0));
+        // Default stack plus a saved widget in the same column cannot hide it.
+        let mut positions = HashMap::new();
+        positions.insert("first".to_owned(), (1.0, 0.0));
+        let rects = desktop_widget_rects(bounds, &widgets, true, &positions, None);
+        assert!(!rects_overlap_with_gap(rects[0], rects[1], 1.0));
     }
 
     #[test]

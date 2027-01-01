@@ -1412,7 +1412,10 @@ impl App {
                 }
             }
             PickerKind::Bootloader => {
-                self.set_bootloader([Bootloader::Grub, Bootloader::None][value.min(1)])
+                let choices = Bootloader::choices(self.options.uefi);
+                if let Some(bootloader) = choices.get(value.min(choices.len().saturating_sub(1))) {
+                    self.set_bootloader(*bootloader);
+                }
             }
             PickerKind::Desktop => self
                 .set_desktop(DesktopEnvironment::ALL[value.min(DesktopEnvironment::ALL.len() - 1)]),
@@ -1800,7 +1803,10 @@ fn picker_items_for(app: &App, kind: PickerKind, query: &str) -> Vec<PickerItem>
             }
         }
         PickerKind::Bootloader => {
-            for (index, bootloader) in [Bootloader::Grub, Bootloader::None].into_iter().enumerate()
+            for (index, bootloader) in Bootloader::choices(app.options.uefi)
+                .iter()
+                .copied()
+                .enumerate()
             {
                 push(
                     bootloader.label(&i18n),

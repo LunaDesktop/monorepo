@@ -102,14 +102,31 @@ const MONO_BOLD_ITALIC_CANDIDATES: &[&str] = &[
 struct Face {
     shape: luna_text::FontFace,
     raster: GlyphRasterizer,
+    /// Stable precomputed FNV-1a identity (avoids hashing `PathBuf` per glyph on GPU).
+    identity: u64,
 }
 
 impl Face {
     fn open(path: &Path) -> Option<Self> {
         let shape = luna_text::FontFace::from_file(path)?;
-        let bytes = Arc::clone(shape.bytes());
+        let bytes = shape.bytes().clone();
         let raster = GlyphRasterizer::open_shared(bytes)?;
-        Some(Self { shape, raster })
+        let mut identity = 0xcbf2_9ce4_8422_2325u64;
+        let mut feed = |slice: &[u8]| {
+            for &byte in slice {
+                identity ^= u64::from(byte);
+                identity = identity.wrapping_mul(0x100000001b3);
+            }
+        };
+        if let Some(p) = shape.path() {
+            feed(p.to_string_lossy().as_bytes());
+        }
+        feed(&shape.bytes().len().to_le_bytes());
+        Some(Self {
+            shape,
+            raster,
+            identity,
+        })
     }
 
     /// Whether glyphs are rendered by FreeType (i.e. with hinting).
@@ -148,15 +165,19 @@ impl Face {
     }
 }
 
+#[derive(Clone)]
+struct ShapedEntry {
+    glyphs: Arc<Vec<luna_text::Glyph>>,
+    size: Size,
+}
+
 /// Bounded shaping result cache (key: px, text, weight).
 ///
 /// `measure` and `draw` ask for the same strings every frame; shaping
-/// with harfrust is the most expensive text part, so we keep ready glyphs.
-///
-/// Bounded shaping cache; `measure` and `draw` ask for the same labels every
-/// frame, so we keep the shaped glyphs instead of re-shaping them.
+/// with harfrust is the most expensive text part, so we keep ready glyphs
+/// together with their precomputed `(width, height)` measurement.
 struct ShapeCache {
-    slots: [HashMap<u32, HashMap<String, Arc<Vec<luna_text::Glyph>>>>; 4],
+    slots: [HashMap<u32, HashMap<String, ShapedEntry>>; 4],
     order: VecDeque<(usize, u32, String)>,
     cap: usize,
 }
@@ -170,20 +191,14 @@ impl ShapeCache {
         }
     }
 
-    fn get(&self, slot: usize, px_bits: u32, text: &str) -> Option<Arc<Vec<luna_text::Glyph>>> {
+    fn get(&self, slot: usize, px_bits: u32, text: &str) -> Option<ShapedEntry> {
         self.slots[slot]
             .get(&px_bits)
             .and_then(|map| map.get(text))
             .cloned()
     }
 
-    fn insert(
-        &mut self,
-        slot: usize,
-        px_bits: u32,
-        text: &str,
-        glyphs: Arc<Vec<luna_text::Glyph>>,
-    ) {
+    fn insert(&mut self, slot: usize, px_bits: u32, text: &str, entry: ShapedEntry) {
         // Bardzo długie napisy (edytor) zostawiamy bez cache, żeby nie trzymać
         // całych akapitów w pamięci.
         //
@@ -200,7 +215,7 @@ impl ShapeCache {
         self.slots[slot]
             .entry(px_bits)
             .or_default()
-            .insert(text.to_owned(), glyphs);
+            .insert(text.to_owned(), entry);
         self.order.push_back((slot, px_bits, text.to_owned()));
         while self.order.len() > self.cap {
             if let Some((slot, px_bits, key)) = self.order.pop_front() {
@@ -367,35 +382,26 @@ impl TextEngine {
     /// Glyph caches keyed by this value cannot collide when different fallback
     /// fonts share the same index across styles or after `font.conf` changes.
     pub(crate) fn face_identity(&self, face: usize, weight: u16, italic: bool) -> u64 {
-        let order = self.order(weight, italic);
-        let Some(index) = order.get(face).copied() else {
-            return 0;
-        };
-        let Some(face) = self.face_at(index) else {
-            return 0;
-        };
-        let mut hash = 0xcbf2_9ce4_8422_2325u64;
-        let mut feed = |bytes: &[u8]| {
-            for &byte in bytes {
-                hash ^= u64::from(byte);
-                hash = hash.wrapping_mul(0x100000001b3);
-            }
-        };
-        if let Some(path) = face.shape.path() {
-            feed(path.to_string_lossy().as_bytes());
-        }
-        feed(&face.shape.bytes().len().to_le_bytes());
-        hash
+        self.resolve_face(face, weight, italic)
+            .map_or(0, |f| f.identity)
     }
 
     /// Whether the selected face carries colour glyphs (emoji/COLR).
     pub(crate) fn face_is_color(&self, face: usize, weight: u16, italic: bool) -> bool {
+        self.resolve_face(face, weight, italic)
+            .is_some_and(|f| f.shape.is_color())
+    }
+
+    /// Resolves a `Glyph::face` index without eagerly loading fallback fonts when `face == 0`.
+    fn resolve_face(&self, glyph_face: usize, weight: u16, italic: bool) -> Option<&Face> {
+        if glyph_face == 0 {
+            if let Some(primary) = self.primary_index(weight, italic) {
+                return self.face_at(primary);
+            }
+        }
         let order = self.order(weight, italic);
-        let Some(index) = order.get(face).copied() else {
-            return false;
-        };
+        let index = *order.get(glyph_face)?;
         self.face_at(index)
-            .is_some_and(|face| face.shape.is_color())
     }
 
     fn font_for_style(&self, weight: u16, italic: bool) -> Option<&Face> {
@@ -508,14 +514,21 @@ impl TextEngine {
             .unwrap_or_default()
     }
 
-    /// Shaping from cache (shared `Arc`, without copying glyphs).
-    fn shape_shared(
+    /// Shaping from cache (shared `Arc`, without copying glyphs) — used by the GPU atlas.
+    pub(crate) fn shape_shared_style(
         &self,
         text: &str,
         px: f32,
         weight: u16,
         italic: bool,
     ) -> Option<Arc<Vec<luna_text::Glyph>>> {
+        self.shape_entry(text, px, weight, italic)
+            .map(|entry| entry.glyphs)
+    }
+
+    /// Shaping + precomputed logical size from cache (true lazy fallbacks: primary-only
+    /// fast path avoids `fc-match` and loading emoji/CJK fonts until a glyph is missing).
+    fn shape_entry(&self, text: &str, px: f32, weight: u16, italic: bool) -> Option<ShapedEntry> {
         if text.is_empty() || px <= 0.0 {
             return None;
         }
@@ -527,23 +540,87 @@ impl TextEngine {
             }
         }
 
-        let order = self.order(weight, italic);
-        if order.is_empty() {
-            return None;
-        }
-        let chain: Vec<&luna_text::FontFace> = order
-            .iter()
-            .filter_map(|index| self.face_at(*index))
-            .map(|face| &face.shape)
-            .collect();
-        if chain.is_empty() {
-            return None;
-        }
-        let glyphs = Arc::new(luna_text::shape_line_refs(text, &chain, px));
+        // Fast path: try primary face alone so normal UI labels never initialize
+        // `self.fallbacks()` (saves ~10–48 MiB font RAM and 5× `fc-match` spawns).
+        let primary_shaped = self
+            .primary_index(weight, italic)
+            .and_then(|idx| self.face_at(idx))
+            .and_then(|primary| {
+                let glyphs = luna_text::shape_line_primary_only(text, &primary.shape, px)?;
+                let advance: f32 = glyphs.iter().map(|g| g.advance).sum();
+                let metrics = primary.shape.vertical_metrics(px);
+                let size = Size::new(
+                    f64::from(advance),
+                    f64::from(metrics.ascent + metrics.descent),
+                );
+                Some(ShapedEntry {
+                    glyphs: Arc::new(glyphs),
+                    size,
+                })
+            });
+
+        let entry = match primary_shaped {
+            Some(entry) => entry,
+            None => {
+                let order = self.order(weight, italic);
+                if order.is_empty() {
+                    return None;
+                }
+                let chain: Vec<&luna_text::FontFace> = order
+                    .iter()
+                    .filter_map(|index| self.face_at(*index))
+                    .map(|face| &face.shape)
+                    .collect();
+                if chain.is_empty() {
+                    return None;
+                }
+                let glyphs = luna_text::shape_line_refs(text, &chain, px);
+                let mut advance = 0.0f32;
+                let mut max_ascent = 0.0f32;
+                let mut max_descent = 0.0f32;
+                let mut used_mask = 0u64;
+                for glyph in &glyphs {
+                    advance += glyph.advance;
+                    let bit = if glyph.face < 64 {
+                        1u64 << glyph.face
+                    } else {
+                        0
+                    };
+                    if bit != 0 && (used_mask & bit) != 0 {
+                        continue;
+                    }
+                    used_mask |= bit;
+                    if let Some(face) = order
+                        .get(glyph.face)
+                        .and_then(|index| self.face_at(*index))
+                    {
+                        let metrics = face.shape.vertical_metrics(px);
+                        max_ascent = max_ascent.max(metrics.ascent);
+                        max_descent = max_descent.max(metrics.descent);
+                    }
+                }
+                ShapedEntry {
+                    glyphs: Arc::new(glyphs),
+                    size: Size::new(f64::from(advance), f64::from(max_ascent + max_descent)),
+                }
+            }
+        };
+
         if let Ok(mut cache) = self.shaping.lock() {
-            cache.insert(slot, px_bits, text, Arc::clone(&glyphs));
+            cache.insert(slot, px_bits, text, entry.clone());
         }
-        Some(glyphs)
+        Some(entry)
+    }
+
+    fn shape_shared(
+        &self,
+        text: &str,
+        px: f32,
+        weight: u16,
+        italic: bool,
+    ) -> Option<Arc<Vec<luna_text::Glyph>>> {
+        self.shape_entry(text, px, weight, italic)
+            .map(|entry| entry.glyphs)
     }
 
     #[cfg(test)]
@@ -575,9 +652,7 @@ impl TextEngine {
         weight: u16,
         italic: bool,
     ) -> Option<GlyphRaster> {
-        let order = self.order(weight, italic);
-        let index = *order.get(face)?;
-        let face = self.face_at(index)?;
+        let face = self.resolve_face(face, weight, italic)?;
         let exact = px.max(1.0);
         let quantized = ((exact * 2.0).round() / 2.0).max(1.0);
         face.raster_indexed(glyph, quantized)
@@ -636,38 +711,10 @@ impl TextEngine {
             // Tryb bez fontu: przybliżenie, żeby układ miał sens.
             return Size::new(text.chars().count() as f64 * size * 0.5, size * 1.2);
         }
-
         let px = size as f32;
-        let shaped = self.shape_shared(text, px, weight, italic);
-        let advance: f32 = shaped
-            .as_ref()
-            .map(|glyphs| glyphs.iter().map(|glyph| glyph.advance).sum())
-            .unwrap_or(0.0);
-
-        // Wysokość z metryk pionowych twarzy użytych w shapingu — bez
-        // `FT_Load_Char` per znak. `line_gap` zostaje do wykorzystania przez
-        // akapity (np. przyszły line-height).
-        //
-        // Height comes from the vertical metrics of the faces actually used;
-        // no per-character FreeType call.
-        let mut max_ascent = 0.0f32;
-        let mut max_descent = 0.0f32;
-        if let Some(glyphs) = &shaped {
-            let order = self.order(weight, italic);
-            let mut used: Vec<usize> = Vec::new();
-            for glyph in glyphs.iter() {
-                if used.contains(&glyph.face) {
-                    continue;
-                }
-                used.push(glyph.face);
-                if let Some(face) = order.get(glyph.face).and_then(|index| self.face_at(*index)) {
-                    let metrics = face.shape.vertical_metrics(px);
-                    max_ascent = max_ascent.max(metrics.ascent);
-                    max_descent = max_descent.max(metrics.descent);
-                }
-            }
-        }
-        Size::new(advance as f64, (max_ascent + max_descent) as f64)
+        self.shape_entry(text, px, weight, italic)
+            .map(|entry| entry.size)
+            .unwrap_or(Size::new(0.0, 0.0))
     }
 
     /// Rasterizes a single glyph for the GPU atlas.
@@ -741,10 +788,6 @@ impl TextEngine {
         if px <= 0.0 {
             return;
         }
-        let order = self.order(weight, italic);
-        if order.is_empty() {
-            return;
-        }
         let Some(glyphs) = self.shape_shared(text, px, weight, italic) else {
             return;
         };
@@ -755,7 +798,7 @@ impl TextEngine {
         let mut pen_x = origin_x;
         let baseline_y = origin_y;
         for glyph in glyphs.iter() {
-            let Some(face) = order.get(glyph.face).and_then(|index| self.face_at(*index)) else {
+            let Some(face) = self.resolve_face(glyph.face, weight, italic) else {
                 continue;
             };
             let Some(raster) = face.raster_indexed_arc(glyph.id, px) else {
@@ -1120,6 +1163,34 @@ mod tests {
             buf.chunks_exact(4)
                 .any(|px| px[3] > 0 && (px[0] != px[1] || px[1] != px[2])),
             "draw powinien namalować kolorowe piksele"
+        );
+    }
+
+    #[test]
+    fn ascii_and_latin_text_keep_fallbacks_unloaded() {
+        let engine = TextEngine::system();
+        if !engine.has_font() {
+            return;
+        }
+        let m = engine.measure("Ustawienia — Luna 12:34", 14.0, weight::NORMAL);
+        assert!(m.width > 0.0 && m.height > 0.0);
+        let mut buf = vec![0u8; 160 * 32 * 4];
+        engine.draw(
+            &mut buf,
+            160,
+            32,
+            4.0,
+            22.0,
+            "Ustawienia — Luna 12:34",
+            14.0,
+            weight::NORMAL,
+            Color::WHITE,
+            1.0,
+            None,
+        );
+        assert!(
+            engine.fallbacks.get().is_none(),
+            "zwykły tekst łaciński nie powinien ładować fallbacków fontów"
         );
     }
 }

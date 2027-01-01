@@ -43,10 +43,55 @@ use luna::plugins::PluginHost;
 use luna::theme_schedule::ThemeSchedule;
 use luna_region::date_format::DateFormat;
 
-/// Wysokość powierzchni „chrome” (pasek + launcher + OSD/powiadomienia).
+/// Wysokość powierzchni „chrome” przy otwartych popupach/launcherze/OSD/toastach.
 const CHROME_H: u32 = 740;
 /// Szerokość powierzchni „chrome” dla pionowego panelu (mieści launcher i popupy).
 const CHROME_W: u32 = 1000;
+/// Kompaktowa grubość warstwy w spoczynku (sam pasek + zapas na cień pływającego paska).
+const IDLE_CHROME_THICKNESS: u32 = THICKNESS as u32 + 16;
+/// Krótka histereza przed zmniejszeniem powierzchni po zamknięciu popupu/menu
+/// (eliminuje zbędne zmiany rozmiaru przy szybkim przełączaniu zakładek panelu).
+const SHRINK_HYSTERESIS: Duration = Duration::from_millis(180);
+
+/// Docelowy rozmiar powierzchni warstwowej `(w, h)` (0 wzdłuż zakotwiczonej osi).
+/// Rozszerzenie następuje natychmiast, a powrót do kompaktowego paska po krótkiej histerezie.
+fn desired_layer_size(
+    position: PanelPosition,
+    overlays_active: bool,
+    currently_expanded: bool,
+    shrink_deadline: &mut Option<Instant>,
+    now: Instant,
+) -> ((u32, u32), Option<Duration>) {
+    let expanded_size = if position.is_horizontal() {
+        (0, CHROME_H)
+    } else {
+        (CHROME_W, 0)
+    };
+    let compact_size = if position.is_horizontal() {
+        (0, IDLE_CHROME_THICKNESS)
+    } else {
+        (IDLE_CHROME_THICKNESS, 0)
+    };
+    if overlays_active {
+        *shrink_deadline = None;
+        return (expanded_size, None);
+    }
+    if !currently_expanded {
+        *shrink_deadline = None;
+        return (compact_size, None);
+    }
+    let deadline = *shrink_deadline.get_or_insert_with(|| now + SHRINK_HYSTERESIS);
+    if now >= deadline {
+        *shrink_deadline = None;
+        (compact_size, None)
+    } else {
+        (expanded_size, Some(deadline.saturating_duration_since(now)))
+    }
+}
+
+fn shift_rect(rect: Rect, dx: f64, dy: f64) -> Rect {
+    Rect::from_xywh(rect.x() + dx, rect.y() + dy, rect.width(), rect.height())
+}
 
 /// O ile pikseli przewijamy listę/siatkę launchera za jeden ząbek kółka.
 /// ~64 px to około jeden wiersz listy — jedno kliknięcie kółka = jeden wiersz.
@@ -122,12 +167,18 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut panel_settings = PanelSettings::load();
     let panel_position = panel_settings.position;
     let layer = match panel_position {
-        PanelPosition::Top => LayerConfig::top_chrome("luna-shell", THICKNESS as u32, CHROME_H),
-        PanelPosition::Bottom => {
-            LayerConfig::bottom_chrome("luna-shell", THICKNESS as u32, CHROME_H)
+        PanelPosition::Top => {
+            LayerConfig::top_chrome("luna-shell", THICKNESS as u32, IDLE_CHROME_THICKNESS)
         }
-        PanelPosition::Left => LayerConfig::left_chrome("luna-shell", THICKNESS as u32, CHROME_W),
-        PanelPosition::Right => LayerConfig::right_chrome("luna-shell", THICKNESS as u32, CHROME_W),
+        PanelPosition::Bottom => {
+            LayerConfig::bottom_chrome("luna-shell", THICKNESS as u32, IDLE_CHROME_THICKNESS)
+        }
+        PanelPosition::Left => {
+            LayerConfig::left_chrome("luna-shell", THICKNESS as u32, IDLE_CHROME_THICKNESS)
+        }
+        PanelPosition::Right => {
+            LayerConfig::right_chrome("luna-shell", THICKNESS as u32, IDLE_CHROME_THICKNESS)
+        }
     };
     let cfg = AppConfig::new(title)
         .poll(move || poll_i18n.borrow_mut().poll_config())
@@ -278,6 +329,10 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     // Sygnatura klatki (typ wnioskowany z przypisania `last_sig = sig` niżej).
     let mut last_sig = Default::default();
+    let mut launcher_scroll_target: f64 = 0.0;
+    let mut prev_surface_size = Size::new(0.0, 0.0);
+    let mut surface_expanded = false;
+    let mut shrink_deadline: Option<Instant> = None;
     let mut vol_seq: Option<u64> = None;
     let mut last_ws: Option<usize> = None;
     let mut last_media: Option<luna::media::MediaInfo> = None;
@@ -456,6 +511,8 @@ fn main() -> Result<(), Box<dyn Error>> {
             launcher_was_open = launcher_open;
         }
         if toplevels.is_none() {
+            let plugin_wake = frame.waker();
+            plugin_host.set_waker(move || plugin_wake.wake());
             toplevels = luna::toplevels::Toplevels::spawn(Some(frame.waker()));
         }
         // Ustawienia panelu czytamy najwyżej raz na sekundę — wygląd zmienia się
@@ -759,6 +816,29 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
 
         let size = frame.size;
+        if prev_surface_size.width > 0.0 && prev_surface_size != size {
+            let (dx, dy) = match panel_position {
+                PanelPosition::Bottom => (0.0, size.height - prev_surface_size.height),
+                PanelPosition::Right => (size.width - prev_surface_size.width, 0.0),
+                PanelPosition::Top | PanelPosition::Left => (0.0, 0.0),
+            };
+            if dx != 0.0 || dy != 0.0 {
+                if let Some(menu) = &mut task_menu {
+                    menu.rect = shift_rect(menu.rect, dx, dy);
+                }
+                if let Some(stack) = &mut task_stack {
+                    stack.rect = shift_rect(stack.rect, dx, dy);
+                    stack.anchor = shift_rect(stack.anchor, dx, dy);
+                }
+                if let Some(ctx) = &mut tray_context {
+                    ctx.rect = shift_rect(ctx.rect, dx, dy);
+                }
+                if let Some(menu) = &mut app_menu {
+                    menu.rect = shift_rect(menu.rect, dx, dy);
+                }
+            }
+        }
+        prev_surface_size = size;
         let theme = &frame.theme;
         let text = frame.text;
         let bar = if !any_maximized
@@ -1227,6 +1307,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                             launcher.search.pop();
                             launcher.category = LauncherCategory::All;
                             launcher.scroll = 0.0;
+                            launcher_scroll_target = 0.0;
                             launcher.selected = Some(0);
                             launcher.hover = None;
                         }
@@ -1289,6 +1370,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                             if typed {
                                 launcher.category = LauncherCategory::All;
                                 launcher.scroll = 0.0;
+                                launcher_scroll_target = 0.0;
                                 launcher.selected = Some(0);
                                 launcher.hover = None;
                                 if stats {
@@ -1325,8 +1407,15 @@ fn main() -> Result<(), Box<dyn Error>> {
                                 &frame.theme,
                                 text,
                             );
-                            // Kółko w górę (dy < 0) → przewijamy listę w górę.
-                            launcher.scroll_by_notches(notches, LAUNCHER_SCROLL_PER_NOTCH, max);
+                            // Kółko w górę (dy < 0) → płynnie przewijamy listę w górę.
+                            let step = notches * LAUNCHER_SCROLL_PER_NOTCH;
+                            if frame.theme.reduce_motion {
+                                launcher.scroll_by_notches(notches, LAUNCHER_SCROLL_PER_NOTCH, max);
+                                launcher_scroll_target = launcher.scroll;
+                            } else {
+                                launcher_scroll_target =
+                                    (launcher_scroll_target + step).clamp(0.0, max);
+                            }
                             // Po przewinięciu zawartość pod kursorem mogła się zmienić.
                             launcher.hover = hover.position().and_then(|p| {
                                 if larea.contains(p) {
@@ -2256,6 +2345,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                                         LauncherSidebarHit::Category(category) => {
                                             launcher.category = category;
                                             launcher.scroll = 0.0;
+                                            launcher_scroll_target = 0.0;
                                             launcher.selected = Some(0);
                                             launcher.hover = None;
                                         }
@@ -2696,6 +2786,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                                 text,
                             );
                             launcher.scroll = launcher.scroll.clamp(0.0, max);
+                            launcher_scroll_target = launcher.scroll;
                             animating_popup = ActivePopup::Launcher;
                             caret_epoch = Instant::now();
                             target_progress = 1.0;
@@ -2940,12 +3031,30 @@ fn main() -> Result<(), Box<dyn Error>> {
 
         // Launcher zapomina frazę po zamknięciu — każde otwarcie pokazuje pełną listę.
         let launcher_closed = animating_popup != ActivePopup::Launcher || target_progress <= 0.0;
+        let mut launcher_scroll_animating = false;
         if launcher_closed {
             app_menu = None;
             app_menu_hover = None;
             launcher.hover = None;
+            launcher_scroll_target = launcher.scroll;
             if !launcher.search.is_empty() {
                 launcher.clear_search();
+            }
+        } else {
+            // Jeśli kliknięcie kategorii lub wyszukiwanie wyzerowało `launcher.scroll`,
+            // zsynchronizuj cel; w przeciwnym razie płynnie doganiaj `launcher_scroll_target`.
+            let max = panel::launcher_scroll_max(&apps, &launcher, larea, theme, text);
+            launcher_scroll_target = launcher_scroll_target.clamp(0.0, max);
+            if (launcher_scroll_target - launcher.scroll).abs() >= 0.35 {
+                let factor = 1.0 - (-dt.clamp(0.0, 0.05) * 18.0).exp();
+                launcher.scroll += (launcher_scroll_target - launcher.scroll) * factor;
+                if (launcher_scroll_target - launcher.scroll).abs() < 0.35 {
+                    launcher.scroll = launcher_scroll_target;
+                } else {
+                    launcher_scroll_animating = true;
+                }
+            } else {
+                launcher.scroll = launcher_scroll_target;
             }
         }
 
@@ -3374,10 +3483,40 @@ fn main() -> Result<(), Box<dyn Error>> {
             usize::from(security_details),
             usize::from(security_chip_hover),
             usize::from(security_details_hover),
+            (size.width.round() as u32, size.height.round() as u32),
         );
+
+        // Dynamiczny rozmiar powierzchni powłoki: sam pasek (56 px) w spoczynku,
+        // natychmiastowe rozszerzenie do CHROME_H/W przy dowolnym popupie/menu/OSD/toaście/podglądzie.
+        let overlays_active = anim_progress > 0.001
+            || popup_open
+            || task_menu.is_some()
+            || task_stack.is_some()
+            || app_menu.is_some()
+            || tray_context.is_some()
+            || osd.visible()
+            || notes.visible()
+            || clock_widget_rect_now.is_some()
+            || last_preview_key.is_some()
+            || preview_image.is_some();
+        let ((want_w, want_h), shrink_wait) = desired_layer_size(
+            panel_position,
+            overlays_active,
+            surface_expanded,
+            &mut shrink_deadline,
+            Instant::now(),
+        );
+        surface_expanded = if panel_position.is_horizontal() {
+            want_h > IDLE_CHROME_THICKNESS
+        } else {
+            want_w > IDLE_CHROME_THICKNESS
+        };
+        frame.set_layer_size(want_w, want_h);
         let changed = sig != last_sig || menu_sig != last_menu_sig;
-        let animating =
-            osd.visible() || notes.visible() || (anim_progress - target_progress).abs() > 0.002;
+        let animating = osd.visible()
+            || notes.visible()
+            || launcher_scroll_animating
+            || (anim_progress - target_progress).abs() > 0.002;
         let interactive = frame
             .events
             .iter()
@@ -3392,10 +3531,12 @@ fn main() -> Result<(), Box<dyn Error>> {
         // ani nie wysyłamy bufora. Bez tego ruch myszy nad otwartym launcherem zajmował
         // procesor na okrągło (odczuwalne jako „zamrożenie” i 5 FPS).
         if motion_only && !animating && !changed {
-            // Nie gubimy terminu odświeżania (zegar, odczyt `panel.conf`): `return`
-            // kasował zaplanowaną klatkę, więc przy ruchu kursora nad paskiem
-            // zmiany ustawień czekały na inne zdarzenie.
-            frame.request_frame_after(std::time::Duration::from_millis(500));
+            // Nie gubimy terminu odświeżania (zegar, odczyt `panel.conf`, histereza zwężenia):
+            // `return` kasował zaplanowaną klatkę.
+            let next_wait = shrink_wait
+                .map(|w| w.min(std::time::Duration::from_millis(500)))
+                .unwrap_or(std::time::Duration::from_millis(500));
+            frame.request_frame_after(next_wait);
             last_sig = sig;
             last_menu_sig = menu_sig;
             return;
@@ -3945,6 +4086,9 @@ fn main() -> Result<(), Box<dyn Error>> {
 
         // Sygnatura była policzona przed rysowaniem (`sig`, `changed`, `animating`,
         // `interactive`) — tutaj tylko podejmujemy decyzję o kolejnej klatce.
+        if let Some(wait) = shrink_wait {
+            frame.request_frame_after(wait);
+        }
         if interactive || animating || changed {
             frame.request_frame();
         }
@@ -5779,6 +5923,39 @@ mod tests {
             ShellCommand::Unknown
         );
         assert_eq!(parse_shell_command("other\n"), ShellCommand::Unknown);
+    }
+
+    #[test]
+    fn dynamic_layer_size_expands_immediately_and_shrinks_after_hysteresis() {
+        let t0 = Instant::now();
+        let mut deadline = None;
+
+        // Idle starts compact.
+        let (sz, wait) = desired_layer_size(PanelPosition::Top, false, false, &mut deadline, t0);
+        assert_eq!(sz, (0, IDLE_CHROME_THICKNESS));
+        assert!(wait.is_none());
+
+        // Any overlay expands immediately (0 ms delay).
+        let (sz, wait) = desired_layer_size(PanelPosition::Top, true, false, &mut deadline, t0);
+        assert_eq!(sz, (0, CHROME_H));
+        assert!(wait.is_none());
+
+        // Closing overlay keeps expanded briefly with a wake timer.
+        let (sz, wait) = desired_layer_size(PanelPosition::Top, false, true, &mut deadline, t0);
+        assert_eq!(sz, (0, CHROME_H));
+        assert!(wait.is_some());
+
+        // After hysteresis elapses, shrinks back to compact bar height.
+        let t1 = t0 + SHRINK_HYSTERESIS;
+        let (sz, wait) = desired_layer_size(PanelPosition::Top, false, true, &mut deadline, t1);
+        assert_eq!(sz, (0, IDLE_CHROME_THICKNESS));
+        assert!(wait.is_none());
+
+        // Vertical panel uses width instead of height.
+        let (sz, _) = desired_layer_size(PanelPosition::Left, true, false, &mut deadline, t1);
+        assert_eq!(sz, (CHROME_W, 0));
+        let (sz, _) = desired_layer_size(PanelPosition::Right, false, false, &mut deadline, t1);
+        assert_eq!(sz, (IDLE_CHROME_THICKNESS, 0));
     }
 
     #[test]

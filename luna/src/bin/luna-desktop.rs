@@ -16,8 +16,14 @@
 
 use std::cell::RefCell;
 use std::collections::BTreeSet;
+use std::ffi::CString;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
 use std::time::{Duration, Instant};
 
 use libluna_core::desktop::{self, DesktopEntry, DesktopItemKind, DesktopSettings};
@@ -26,7 +32,7 @@ use libluna_core::{
     Size, Theme,
 };
 use libluna_i18n::LunaI18n;
-use libluna_platform::{run, AppConfig, Frame, InputRegion, LayerConfig};
+use libluna_platform::{run, AppConfig, Frame, InputRegion, LayerConfig, WakeHandle};
 use libluna_plugins::RenderedWidget;
 use libluna_render::TextLayout;
 use libluna_widgets::PaintCtx;
@@ -40,8 +46,10 @@ const MARGIN: f64 = 16.0;
 const DOUBLE_CLICK: Duration = Duration::from_millis(420);
 /// Próg ruchu rozpoczynający przeciąganie.
 const DRAG_THRESHOLD: f64 = 6.0;
-/// Jak często sprawdzamy zmiany w katalogach.
-const RESCAN_EVERY: Duration = Duration::from_secs(1);
+/// Fallback interval for directory rescans when `inotify` is unavailable.
+const RESCAN_FALLBACK: Duration = Duration::from_secs(5);
+/// Refresh cadence for desktop Lua widgets when at least one widget is active.
+const PLUGIN_WIDGET_TICK: Duration = Duration::from_secs(15);
 
 /// Pozycja menu kontekstowego.
 struct Menu {
@@ -342,7 +350,7 @@ impl DesktopApp {
             .into_iter()
             .filter(|entry| !self.hidden.contains(&entry.path))
             .collect();
-        self.next_scan = Instant::now() + RESCAN_EVERY;
+        self.next_scan = Instant::now() + RESCAN_FALLBACK;
     }
 
     fn save_positions(&mut self) {
@@ -572,7 +580,7 @@ impl DesktopApp {
                 }
                 Event::Scroll(ScrollEvent { dy, .. }) => {
                     let max = self.max_scroll(size);
-                    self.scroll = (self.scroll - dy).clamp(0.0, max);
+                    self.scroll = (self.scroll + dy).clamp(0.0, max);
                 }
                 Event::DragHover { position, .. } => self.drop_hint = Some(*position),
                 Event::DragLeave => self.drop_hint = None,
@@ -760,6 +768,65 @@ fn paint_menu(ctx: &mut PaintCtx, menu: &Menu, size: Size, pointer: &Option<Poin
     }
 }
 
+/// Watches desktop folders, Luna config dir and plugins dir via `inotify` so
+/// `luna-desktop` sleeps with 0 wakeups instead of scanning `~/Desktop` every second.
+fn spawn_desktop_watcher(dirs: Vec<PathBuf>, dirty: Arc<AtomicBool>, wake: WakeHandle) -> bool {
+    let raw_fd = unsafe { libc::inotify_init1(libc::IN_CLOEXEC) };
+    if raw_fd < 0 {
+        return false;
+    }
+    let fd = unsafe { OwnedFd::from_raw_fd(raw_fd) };
+    let mask = libc::IN_CLOSE_WRITE
+        | libc::IN_MOVED_TO
+        | libc::IN_MOVED_FROM
+        | libc::IN_CREATE
+        | libc::IN_DELETE
+        | libc::IN_DELETE_SELF;
+    let mut watched = 0usize;
+    for dir in dirs {
+        let _ = std::fs::create_dir_all(&dir);
+        let Ok(c_path) = CString::new(dir.as_os_str().as_encoded_bytes()) else {
+            continue;
+        };
+        let wd = unsafe { libc::inotify_add_watch(fd.as_raw_fd(), c_path.as_ptr(), mask) };
+        if wd >= 0 {
+            watched += 1;
+        }
+    }
+    if watched == 0 {
+        return false;
+    }
+    let spawned = std::thread::Builder::new()
+        .name("luna-desktop-watch".to_owned())
+        .spawn(move || {
+            let mut buf = [0u8; 4096];
+            loop {
+                let n = unsafe {
+                    libc::read(
+                        fd.as_raw_fd(),
+                        buf.as_mut_ptr() as *mut libc::c_void,
+                        buf.len(),
+                    )
+                };
+                if n <= 0 {
+                    break;
+                }
+                dirty.store(true, Ordering::Release);
+                wake.wake();
+            }
+        });
+    spawned.is_ok()
+}
+
+fn watch_dirs_for(app: &DesktopApp) -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = app.folders().to_vec();
+    dirs.push(app.plugin_host.manager().config_dir().to_path_buf());
+    dirs.push(app.plugin_host.manager().plugins_dir().to_path_buf());
+    dirs.sort();
+    dirs.dedup();
+    dirs
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Wielojęzyczność: własna instancja i18n pulpitu (język z Ustawień lub środowiska).
     let i18n = Rc::new(RefCell::new(luna::i18n::from_config()));
@@ -767,18 +834,48 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let poll_i18n = Rc::clone(&i18n);
 
     let mut app = DesktopApp::new_with_i18n(i18n);
+    let rescan_dirty = Arc::new(AtomicBool::new(true));
+    let mut watcher_started = false;
+    let mut has_inotify = false;
+    let mut widgets_loaded = false;
+    let mut last_size = Size::new(0.0, 0.0);
+    let mut next_widget_refresh = Instant::now();
     let config = AppConfig::new(title)
         .poll(move || poll_i18n.borrow_mut().poll_config())
         .app_id("eu.paganlinux.Luna.Desktop")
         .layer(LayerConfig::background("luna-desktop"))
         .transparent(true)
-        .initial_size(1920, 1080);
+        .initial_size(1, 1);
     run(config, move |frame| {
-        if Instant::now() >= app.next_scan {
+        if !watcher_started {
+            watcher_started = true;
+            let plugin_wake = frame.waker();
+            app.plugin_host.set_waker(move || plugin_wake.wake());
+            has_inotify = spawn_desktop_watcher(
+                watch_dirs_for(&app),
+                Arc::clone(&rescan_dirty),
+                frame.waker(),
+            );
+        }
+        let now = Instant::now();
+        let dirty = rescan_dirty.swap(false, Ordering::AcqRel);
+        if dirty || (!has_inotify && now >= app.next_scan) {
             app.rescan();
         }
+        let size_changed = frame.size != last_size;
+        last_size = frame.size;
         let (placed, _area) = app.layout(frame.size);
-        app.refresh_widgets(frame.size);
+        let plugins_ready = app.plugin_host.take_ready();
+        let refresh_due = !widgets_loaded
+            || dirty
+            || plugins_ready
+            || size_changed
+            || (!app.widgets.is_empty() && now >= next_widget_refresh);
+        if refresh_due {
+            app.refresh_widgets(frame.size);
+            widgets_loaded = true;
+            next_widget_refresh = now + PLUGIN_WIDGET_TICK;
+        }
         app.handle(frame, &placed);
         // Cała powierzchnia przyjmuje kliknięcia — pulpit jest najniższą warstwą,
         // więc nie odbiera ich oknom (one mają wyższe `z`).
@@ -790,10 +887,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         )]));
         app.paint_in_frame(frame, &placed);
         // Podświetlenie ikony pod kursorem i podgląd przeciągania wymagają
-        // klatki na ruch wskaźnika. Gdy scena się nie zmienia, warstwa rysowania
-        // i tak pomija rasteryzację (porównanie scen), więc to jest tanie.
-        frame.set_motion_redraw(true);
-        frame.request_frame_after(RESCAN_EVERY);
+        // klatki na ruch wskaźnika tylko wtedy, gdy na pulpicie są ikony/widgety/menu.
+        let interactive = !placed.is_empty()
+            || !app.widgets.is_empty()
+            || app.menu.is_some()
+            || app.press.is_some()
+            || app.widget_drag.is_some();
+        frame.set_motion_redraw(interactive);
+        if !has_inotify {
+            frame.request_frame_after(RESCAN_FALLBACK);
+        } else if !app.widgets.is_empty() {
+            frame.request_frame_after(PLUGIN_WIDGET_TICK);
+        }
     })
 }
 

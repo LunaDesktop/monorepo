@@ -8,6 +8,11 @@
 //! nazw. Selene trzyma jedną `Space`, a okna z innych przestrzeni po prostu
 //! zdejmuje z mapy i pamięta ich pozycję.
 
+use std::{
+    sync::OnceLock,
+    time::{Duration, Instant},
+};
+
 use smithay::utils::{Logical, Point, Rectangle, SERIAL_COUNTER};
 
 use crate::{
@@ -15,6 +20,59 @@ use crate::{
     state::{Backend, SeleneState},
     wm::{window_manager, WindowElement, WindowId},
 };
+
+/// Duration of the smooth horizontal slide when switching workspaces.
+const WORKSPACE_TRANSITION_DURATION: Duration = Duration::from_millis(180);
+
+/// Whether compositor animations are enabled (`SELENE_ANIMATIONS=0` disables).
+pub fn animations_enabled() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| {
+        std::env::var("SELENE_ANIMATIONS")
+            .ok()
+            .map(|v| !matches!(v.trim(), "0" | "false" | "FALSE" | "off" | "OFF"))
+            .unwrap_or(true)
+    })
+}
+
+/// Smooth ease-out cubic horizontal slide when switching workspaces.
+#[derive(Debug, Clone, Copy)]
+pub struct WorkspaceTransition {
+    pub started: Instant,
+    pub duration: Duration,
+    /// `+1.0` = sliding in from the right (higher workspace index), `-1.0` = from the left.
+    pub direction: f64,
+}
+
+impl WorkspaceTransition {
+    pub fn new(started: Instant, direction: f64) -> Self {
+        Self {
+            started,
+            duration: WORKSPACE_TRANSITION_DURATION,
+            direction: if direction >= 0.0 { 1.0 } else { -1.0 },
+        }
+    }
+
+    pub fn progress(&self, now: Instant) -> f64 {
+        let dur = self.duration.as_secs_f64().max(1e-6);
+        (now.saturating_duration_since(self.started).as_secs_f64() / dur).clamp(0.0, 1.0)
+    }
+
+    pub fn is_finished(&self, now: Instant) -> bool {
+        now.saturating_duration_since(self.started) >= self.duration
+    }
+
+    /// Horizontal offset in physical pixels for incoming windows (`0` once finished).
+    pub fn offset_px(&self, now: Instant, output_width: i32) -> i32 {
+        let t = self.progress(now);
+        if t >= 1.0 {
+            return 0;
+        }
+        let eased = 1.0 - (1.0 - t).powi(3);
+        let travel = (f64::from(output_width.max(1)) * 0.14).clamp(64.0, 260.0);
+        (self.direction * travel * (1.0 - eased)).round() as i32
+    }
+}
 
 /// A screen hot corner that performs an action when the pointer enters it.
 ///
@@ -169,7 +227,12 @@ pub fn switch_workspace<B: Backend + 'static>(state: &mut SeleneState<B>, target
     if target >= state.workspace_layout.count() || target == state.current_workspace {
         return;
     }
+    let prev = state.current_workspace;
     state.current_workspace = target;
+    if animations_enabled() {
+        let dir = if target > prev { 1.0 } else { -1.0 };
+        state.workspace_transition = Some(WorkspaceTransition::new(Instant::now(), dir));
+    }
     apply_current(state);
     protocol::broadcast_states(state);
     state
@@ -361,5 +424,18 @@ mod tests {
             hot_corner(shifted, (1921, 1).into(), CORNER_ARM),
             Some(HotCorner::Overview)
         );
+    }
+
+    #[test]
+    fn workspace_transition_eases_smoothly_to_zero() {
+        let t0 = Instant::now();
+        let tr = WorkspaceTransition::new(t0, 1.0);
+        let start = tr.offset_px(t0, 1920);
+        let mid = tr.offset_px(t0 + Duration::from_millis(90), 1920);
+        let end = tr.offset_px(t0 + Duration::from_millis(200), 1920);
+        assert!(start > 100);
+        assert!(mid > 0 && mid < start / 2);
+        assert_eq!(end, 0);
+        assert!(tr.is_finished(t0 + Duration::from_millis(200)));
     }
 }

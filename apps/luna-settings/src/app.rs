@@ -1396,6 +1396,19 @@ impl SettingsApp {
         self.save_plugin_prefs();
     }
 
+    /// Włącza/wyłącza pseudo-aplikację wtyczki w launcherze.
+    pub fn set_plugin_pseudo_app(&mut self, plugin_id: &str, enabled: bool) {
+        self.plugin_prefs.set_pseudo_app(plugin_id, enabled);
+        self.save_plugin_prefs();
+        let manager = libluna_plugins::PluginManager::system();
+        if let Err(err) = manager.sync_pseudo_apps() {
+            self.show_status(format!(
+                "{}: {err}",
+                self.tr("Could not update launcher app")
+            ));
+        }
+    }
+
     /// Włącza/wyłącza wtyczkę w jednym miejscu (`desktop`, `popup-settings`, …).
     pub fn set_plugin_placement(&mut self, plugin_id: &str, placement: &str, on: bool) {
         let Ok(placement) = serde_json::from_value::<libluna_plugins::Placement>(
@@ -4526,6 +4539,9 @@ impl SettingsApp {
                 placement,
                 enabled,
             } => self.set_plugin_placement(&plugin_id, &placement, enabled),
+            Action::SetPluginPseudoApp { plugin_id, enabled } => {
+                self.set_plugin_pseudo_app(&plugin_id, enabled)
+            }
             Action::SetPluginStyleOption {
                 plugin_id,
                 option,

@@ -30,7 +30,7 @@ pub fn decode_svg(bytes: &[u8], width: u32, height: u32) -> Option<ImageData> {
     let transform = resvg::tiny_skia::Transform::from_translate(dx, dy).pre_scale(scale, scale);
     resvg::render(&tree, transform, &mut pixmap.as_mut());
 
-    Some(ImageData::new(width, height, pixmap.data().to_vec()))
+    Some(ImageData::new(width, height, pixmap.take()))
 }
 
 /// Writes the scene as a standalone SVG file.

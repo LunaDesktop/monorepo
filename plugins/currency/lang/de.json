@@ -1,0 +1,13 @@
+{
+  "title": "Wechselkurse",
+  "rates": "Wechselkurse",
+  "table": "Tabelle",
+  "effective_date": "Gültigkeitsdatum",
+  "rate_line": "1 {code} = {mid} PLN",
+  "settings.codes": "Währungscodes",
+  "settings.codes_desc": "ISO-Codes aus NBP-Tabelle A, durch Kommas getrennt (z. B. EUR,USD,CHF).",
+  "error_network": "Netzwerk-Berechtigung fehlt",
+  "error_connection": "NBP-Dienst nicht erreichbar",
+  "error_api": "Ungültige NBP-Antwort",
+  "empty": "Keine ausgewählten Währungen in Tabelle A"
+}

@@ -52,6 +52,20 @@ pub trait Renderer {
         None
     }
 
+    /// Whether this backend presents directly to a native window surface (e.g.
+    /// `wl_egl_window` via `eglSwapBuffers`), bypassing `wl_shm` readback/copies.
+    fn is_direct_present(&self) -> bool {
+        false
+    }
+
+    /// Presents the last drawn frame directly on the native surface (zero-copy).
+    ///
+    /// Returns `true` when the frame was attached and committed directly on GPU
+    /// (caller must skip `wl_shm` copy/commit); `false` for CPU/`wl_shm` backends.
+    fn present_surface(&mut self, _damage: Option<crate::DamageRect>) -> bool {
+        false
+    }
+
     /// Encodes the current buffer to PNG (diagnostics, headless captures).
     fn encode_png(&self) -> Option<Vec<u8>>;
 

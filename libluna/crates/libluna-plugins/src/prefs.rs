@@ -209,6 +209,9 @@ pub struct PluginPreference {
     /// Partial user style override; `None` = follow libLuna's placement style.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub style: Option<StylePatch>,
+    /// Whether a launcher pseudo-app should be created; `None` = manifest default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pseudo_app: Option<bool>,
 }
 
 impl Default for PluginPreference {
@@ -217,6 +220,7 @@ impl Default for PluginPreference {
             enabled: true,
             placements: None,
             style: None,
+            pseudo_app: None,
         }
     }
 }
@@ -251,6 +255,16 @@ impl PluginPreference {
             None => Self::primary_placement(available) == Some(placement),
             Some(list) => list.contains(&placement),
         }
+    }
+
+    /// Whether a launcher pseudo-app should exist for this plugin.
+    pub fn pseudo_app_enabled(&self, manifest_default: bool) -> bool {
+        self.enabled && self.pseudo_app.unwrap_or(manifest_default)
+    }
+
+    /// Overrides the manifest default for the launcher pseudo-app.
+    pub fn set_pseudo_app(&mut self, on: bool) {
+        self.pseudo_app = Some(on);
     }
 
     /// Should the placement switch be shown as enabled?
@@ -374,6 +388,11 @@ impl PluginPrefs {
             .set_placement(placement, available, on);
     }
 
+    /// Enables/disables the launcher pseudo-app for plugin `id`.
+    pub fn set_pseudo_app(&mut self, id: &str, on: bool) {
+        self.preference_mut(id).set_pseudo_app(on);
+    }
+
     pub fn set_style_flag(
         &mut self,
         id: &str,
@@ -454,10 +473,9 @@ pub fn apply_detail_style(view: &mut crate::runtime::DetailView, style: &WidgetS
         view.body.clear();
     }
     if !style.show_items {
+        // Only the metric tiles follow the widget's "show items" toggle; detail
+        // sections (forecast, network interfaces, …) are the plugin's main content.
         view.items.clear();
-        for section in &mut view.sections {
-            section.rows.clear();
-        }
     }
     if !style.show_progress {
         view.progress = None;
@@ -470,6 +488,35 @@ pub fn apply_detail_style(view: &mut crate::runtime::DetailView, style: &WidgetS
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn detail_style_keeps_sections_when_widget_items_are_hidden() {
+        use crate::runtime::{DetailRow, DetailSection, DetailView, WidgetItem};
+        let mut view = DetailView {
+            title: "Pogoda".into(),
+            items: vec![WidgetItem {
+                label: "Wiatr".into(),
+                value: "10 km/h".into(),
+                ..WidgetItem::default()
+            }],
+            sections: vec![DetailSection {
+                title: "Prognoza".into(),
+                rows: vec![DetailRow {
+                    label: "Dzisiaj".into(),
+                    value: "5°".into(),
+                    ..DetailRow::default()
+                }],
+                ..DetailSection::default()
+            }],
+            ..DetailView::default()
+        };
+        let mut style = WidgetStyle::default();
+        style.show_items = false;
+        apply_detail_style(&mut view, &style);
+        assert!(view.items.is_empty());
+        assert_eq!(view.sections.len(), 1);
+        assert_eq!(view.sections[0].rows.len(), 1);
+    }
 
     #[test]
     fn defaults_show_only_the_primary_manifest_placement() {

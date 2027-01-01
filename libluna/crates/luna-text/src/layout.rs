@@ -141,6 +141,45 @@ pub fn shape_line(text: &str, chain: &[FontFace], px: f32) -> Vec<Glyph> {
     shape_line_refs(text, &chain, px)
 }
 
+/// Fast path: tries to shape the entire line with **only** the primary face so callers
+/// do not have to eagerly load fallback fonts (emoji/CJK/symbols) for normal UI text.
+///
+/// Returns `None` if the text contains an emoji grapheme (which should prefer a colour
+/// fallback) or if any glyph resolved to `.notdef` (`id == 0`).
+pub fn shape_line_primary_only(text: &str, primary: &FontFace, px: f32) -> Option<Vec<Glyph>> {
+    if text.is_empty() || px <= 0.0 {
+        return Some(Vec::new());
+    }
+    if text.is_ascii() {
+        let glyphs = primary.shape(text, px, Direction::LeftToRight);
+        return glyphs.iter().all(|g| g.id != 0).then_some(glyphs);
+    }
+    if text.graphemes(true).any(is_emoji_grapheme) {
+        return None;
+    }
+    let bidi = BidiInfo::new(text, None);
+    let runs = itemize(text, &bidi);
+    let mut glyphs = Vec::new();
+    for run in &runs {
+        let slice = &text[run.start..run.end];
+        let direction = if run.level % 2 == 1 {
+            Direction::RightToLeft
+        } else {
+            Direction::LeftToRight
+        };
+        let mut shaped = primary.shape(slice, px, direction);
+        if shaped.iter().any(|g| g.id == 0) {
+            return None;
+        }
+        for glyph in &mut shaped {
+            glyph.level = run.level;
+            glyph.cluster += run.start as u32;
+        }
+        glyphs.extend(shaped);
+    }
+    Some(reorder(glyphs))
+}
+
 /// Like [`shape_line`], but takes face references.
 ///
 /// This lets `TextEngine` keep fonts in one place and build the chain without cloning
@@ -196,7 +235,7 @@ fn shape_run(text: &str, chain: &[&FontFace], px: f32, direction: Direction) -> 
     //
     // Fast path: first face covering the whole run. Skipped for emoji text,
     // because the primary face may have monochrome substitutes.
-    let prefer_color = text.graphemes(true).any(is_emoji_grapheme);
+    let prefer_color = !text.is_ascii() && text.graphemes(true).any(is_emoji_grapheme);
     let mut best: Option<(usize, Vec<Glyph>, usize)> = None;
     if !prefer_color {
         for (index, face) in chain.iter().enumerate() {

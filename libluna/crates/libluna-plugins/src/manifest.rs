@@ -8,6 +8,8 @@ use serde::{Deserialize, Serialize};
 use crate::prefs::WidgetStyle;
 
 pub const PLUGIN_API: u32 = 1;
+/// Maximum number of hosts a manifest may list in `network_hosts`.
+pub const MAX_NETWORK_HOSTS: usize = 16;
 pub const DEFAULT_ENTRY: &str = "main.lua";
 pub const DEFAULT_REFRESH_SECS: u64 = 300;
 
@@ -168,6 +170,10 @@ pub struct Manifest {
     pub refresh_secs: u64,
     #[serde(default)]
     pub permissions: Vec<String>,
+    /// Optional allowlist of HTTPS hosts for the `network` permission.
+    /// Empty means any public HTTPS host.
+    #[serde(default)]
+    pub network_hosts: Vec<String>,
     #[serde(default)]
     pub i18n: BTreeMap<String, Localized>,
     #[serde(default)]
@@ -177,6 +183,12 @@ pub struct Manifest {
     /// Optional screenshots / preview images (relative paths inside the plugin).
     #[serde(default, alias = "screenshots")]
     pub images: Vec<String>,
+    /// Also register the plugin as a launcher pseudo-app that opens its detail window.
+    #[serde(default, alias = "app")]
+    pub pseudo_app: bool,
+    /// Optional icon hint for the pseudo-app (defaults to the plugin id).
+    #[serde(default)]
+    pub app_icon: Option<String>,
     /// Editable settings schema rendered by Luna Settings.
     #[serde(default)]
     pub settings: Vec<SettingSpec>,
@@ -247,8 +259,21 @@ impl Manifest {
             return Err(format!("invalid entry path `{}`", self.entry));
         }
         for permission in &self.permissions {
-            if !matches!(permission.as_str(), "network") {
+            if !matches!(permission.as_str(), "network" | "system") {
                 return Err(format!("unknown permission `{permission}`"));
+            }
+        }
+        if !self.network_hosts.is_empty() {
+            if !self.has_permission("network") {
+                return Err("network_hosts requires the `network` permission".to_owned());
+            }
+            if self.network_hosts.len() > MAX_NETWORK_HOSTS {
+                return Err(format!("too many network_hosts (max {MAX_NETWORK_HOSTS})"));
+            }
+            for host in &self.network_hosts {
+                if !valid_host_pattern(host) {
+                    return Err(format!("invalid network host `{host}`"));
+                }
             }
         }
         if self.images.len() > 8 {
@@ -262,6 +287,12 @@ impl Manifest {
                 return Err(format!(
                     "unsupported image `{image}` (allowed: png, jpg, jpeg, webp, gif)"
                 ));
+            }
+        }
+        if let Some(icon) = &self.app_icon {
+            let icon = icon.trim();
+            if icon.len() > 64 || icon.chars().any(|ch| ch.is_control()) {
+                return Err("invalid app_icon".to_owned());
             }
         }
         let mut setting_keys = Vec::new();
@@ -334,6 +365,31 @@ impl Manifest {
         self.permissions.iter().any(|p| p == permission)
     }
 
+    /// Whether the `network` permission may reach `host`.
+    ///
+    /// An empty `network_hosts` list allows any public HTTPS host; otherwise
+    /// only listed hosts (and subdomains) are reachable.
+    pub fn allows_host(&self, host: &str) -> bool {
+        if self.network_hosts.is_empty() {
+            return true;
+        }
+        let host = host.trim().trim_end_matches('.').to_ascii_lowercase();
+        if host.is_empty() {
+            return false;
+        }
+        self.network_hosts.iter().any(|pattern| {
+            let pattern = pattern.to_ascii_lowercase();
+            match pattern.strip_prefix("*.") {
+                Some(suffix) => {
+                    host.len() > suffix.len() + 1
+                        && host.ends_with(suffix)
+                        && host.as_bytes()[host.len() - suffix.len() - 1] == b'.'
+                }
+                None => host == pattern || host.ends_with(&format!(".{pattern}")),
+            }
+        })
+    }
+
     fn localized<'a>(
         &'a self,
         locale: &str,
@@ -395,6 +451,28 @@ pub fn valid_relative_path(path: &str) -> bool {
         .all(|part| !part.is_empty() && part != "." && part != "..")
 }
 
+/// Host pattern accepted in `network_hosts`: `api.example.com` or `*.example.com`.
+pub fn valid_host_pattern(pattern: &str) -> bool {
+    let host = pattern.strip_prefix("*.").unwrap_or(pattern);
+    if host.is_empty()
+        || host.len() > 253
+        || host.starts_with('.')
+        || host.ends_with('.')
+        || host.contains('*')
+    {
+        return false;
+    }
+    host.split('.').all(|label| {
+        !label.is_empty()
+            && label.len() <= 63
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || ch == '-')
+    })
+}
+
 /// Setting keys are identifiers stored in plugin config JSON.
 pub fn valid_setting_key(key: &str) -> bool {
     let mut chars = key.chars();
@@ -433,6 +511,7 @@ mod tests {
             placements: vec![Placement::Desktop, Placement::PopupCalendar],
             refresh_secs: 600,
             permissions: vec!["network".into()],
+            network_hosts: Vec::new(),
             i18n: BTreeMap::from([
                 (
                     "pl".into(),
@@ -454,6 +533,8 @@ mod tests {
             homepage: None,
             license: None,
             images: Vec::new(),
+            pseudo_app: false,
+            app_icon: None,
             settings: Vec::new(),
             style: WidgetStyle::default(),
             api: PLUGIN_API,
@@ -504,6 +585,43 @@ mod tests {
         let mut manifest = sample();
         manifest.placements.clear();
         assert!(manifest.validate().is_err());
+    }
+
+    #[test]
+    fn network_hosts_must_be_valid_and_need_permission() {
+        let mut manifest = sample();
+        manifest.network_hosts = vec!["api.open-meteo.com".into()];
+        manifest.validate().unwrap();
+        assert!(manifest.allows_host("api.open-meteo.com"));
+        assert!(manifest.allows_host("sub.api.open-meteo.com"));
+        assert!(!manifest.allows_host("evil.example"));
+        assert!(!manifest.allows_host("api.open-meteo.com.evil.example"));
+
+        manifest.network_hosts = vec!["*.open-meteo.com".into()];
+        manifest.validate().unwrap();
+        assert!(manifest.allows_host("api.open-meteo.com"));
+        assert!(!manifest.allows_host("open-meteo.com"));
+
+        manifest.network_hosts = vec!["https://api.open-meteo.com/path".into()];
+        assert!(manifest.validate().is_err());
+
+        manifest.network_hosts = vec!["api.open-meteo.com".into()];
+        manifest.permissions.clear();
+        assert!(manifest.validate().is_err());
+    }
+
+    #[test]
+    fn accepts_system_permission() {
+        let mut manifest = sample();
+        manifest.permissions = vec!["network".into(), "system".into()];
+        manifest.validate().unwrap();
+        assert!(manifest.has_permission("system"));
+    }
+
+    #[test]
+    fn empty_network_hosts_allows_any_host() {
+        let manifest = sample();
+        assert!(manifest.allows_host("anything.example"));
     }
 
     #[test]

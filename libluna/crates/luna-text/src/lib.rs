@@ -19,8 +19,8 @@
 pub mod font;
 pub mod layout;
 
-pub use font::{FontFace, Glyph, VerticalMetrics};
-pub use layout::{layout, shape_line, shape_line_refs, Line, Paragraph};
+pub use font::{FontBytes, FontFace, Glyph, VerticalMetrics};
+pub use layout::{layout, shape_line, shape_line_primary_only, shape_line_refs, Line, Paragraph};
 
 /// Measured text size in logical pixels.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]

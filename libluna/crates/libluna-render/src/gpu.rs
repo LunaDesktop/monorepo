@@ -21,7 +21,7 @@ use std::collections::HashMap;
 use std::ffi::{c_char, c_int, c_void, CStr};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::ptr;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use libluna_core::{Color, Point, Rect};
 use tiny_skia::Pixmap;
@@ -33,6 +33,7 @@ use crate::text::TextEngine;
 
 // ── Stałe EGL ───────────────────────────────────────────────────────────────
 const EGL_PLATFORM_SURFACELESS_MESA: u32 = 0x31DD;
+const EGL_PLATFORM_WAYLAND_KHR: u32 = 0x31D8;
 const EGL_OPENGL_ES_API: u32 = 0x30A0;
 const EGL_SURFACE_TYPE: u32 = 0x3033;
 const EGL_WINDOW_BIT: u32 = 0x0004;
@@ -133,6 +134,17 @@ type EglMakeCurrent =
     unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void, *mut c_void) -> u32;
 type EglGetError = unsafe extern "C" fn() -> i32;
 type EglSwapInterval = unsafe extern "C" fn(*mut c_void, i32) -> u32;
+type EglCreatePlatformWindowSurface =
+    unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void, *const i32) -> *mut c_void;
+type EglCreateWindowSurface =
+    unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void, *const i32) -> *mut c_void;
+type EglDestroySurface = unsafe extern "C" fn(*mut c_void, *mut c_void) -> u32;
+type EglSwapBuffers = unsafe extern "C" fn(*mut c_void, *mut c_void) -> u32;
+type EglSwapBuffersWithDamage =
+    unsafe extern "C" fn(*mut c_void, *mut c_void, *const i32, i32) -> u32;
+type WlEglWindowCreate = unsafe extern "C" fn(*mut c_void, i32, i32) -> *mut c_void;
+type WlEglWindowResize = unsafe extern "C" fn(*mut c_void, i32, i32, i32, i32);
+type WlEglWindowDestroy = unsafe extern "C" fn(*mut c_void);
 // `eglCreateImageKHR` ma atrybuty 32-bitowe (w odróżnieniu od 1.5 `eglCreateImage`
 // z `EGLAttrib` 64-bit); używamy wariantu KHR dla importu dmabuf i testów.
 type EglCreateImage =
@@ -162,6 +174,7 @@ type GlBindFramebuffer = unsafe extern "C" fn(u32, Gluint);
 type GlFramebufferTexture2D = unsafe extern "C" fn(u32, u32, u32, Gluint, i32);
 type GlCheckFramebufferStatus = unsafe extern "C" fn(u32) -> u32;
 type GlViewport = unsafe extern "C" fn(i32, i32, i32, i32);
+type GlScissor = unsafe extern "C" fn(i32, i32, i32, i32);
 type GlClearColor = unsafe extern "C" fn(f32, f32, f32, f32);
 type GlClear = unsafe extern "C" fn(u32);
 type GlEnable = unsafe extern "C" fn(u32);
@@ -219,10 +232,22 @@ fn has_ext(all: &str, name: &str) -> bool {
     all.split_whitespace().any(|e| e == name)
 }
 
+struct WaylandEgl {
+    egl_window: *mut c_void,
+    surface: *mut c_void,
+    resize: WlEglWindowResize,
+    destroy_window: WlEglWindowDestroy,
+    destroy_surface: EglDestroySurface,
+    swap_buffers: EglSwapBuffers,
+    swap_buffers_with_damage: Option<EglSwapBuffersWithDamage>,
+}
+
 struct Gl {
     /// Kept only so the context lives for the entire lifetime of the renderer.
     dpy: *mut c_void,
     _ctx: *mut c_void,
+    /// Native Wayland `wl_egl_window` + `EGLSurface` when presenting zero-copy.
+    wayland: Option<WaylandEgl>,
     /// Switching the context back to this renderer.
     ///
     /// Each `GpuRenderer` creates its **own** context, and `eglMakeCurrent` acts
@@ -260,6 +285,7 @@ struct Gl {
     framebuffer_texture_2d: GlFramebufferTexture2D,
     check_framebuffer_status: GlCheckFramebufferStatus,
     viewport: GlViewport,
+    scissor: GlScissor,
     clear_color: GlClearColor,
     clear: GlClear,
     enable: GlEnable,
@@ -300,6 +326,26 @@ struct Gl {
 
 impl Gl {
     fn open() -> Result<(Self, GpuInfo), String> {
+        Self::open_internal(None)
+    }
+
+    /// Opens an EGL/GLES2 context bound directly to a Wayland `wl_surface` via
+    /// `libwayland-egl.so.1` for zero-copy `eglSwapBuffers` presentation.
+    unsafe fn open_wayland(
+        wl_display: *mut c_void,
+        wl_surface: *mut c_void,
+        width: u32,
+        height: u32,
+    ) -> Result<(Self, GpuInfo), String> {
+        if wl_display.is_null() || wl_surface.is_null() {
+            return Err("null Wayland display/surface".to_owned());
+        }
+        Self::open_internal(Some((wl_display, wl_surface, width.max(1), height.max(1))))
+    }
+
+    fn open_internal(
+        wayland_target: Option<(*mut c_void, *mut c_void, u32, u32)>,
+    ) -> Result<(Self, GpuInfo), String> {
         let egl_lib = dlopen_cstr("libEGL.so.1")
             .or_else(|| dlopen_cstr("libEGL.so"))
             .ok_or("brak libEGL")?;
@@ -314,15 +360,38 @@ impl Gl {
                 load_proc(get_proc, "eglGetPlatformDisplayEXT");
             let get_display: Option<EglGetDisplay> = load_proc(get_proc, "eglGetDisplay");
 
-            let mut dpy = ptr::null_mut();
-            if let Some(f) = get_platform_display {
-                dpy = f(EGL_PLATFORM_SURFACELESS_MESA, ptr::null_mut(), ptr::null());
-            }
-            if dpy.is_null() {
-                if let Some(f) = get_display {
-                    dpy = f(ptr::null_mut());
+            let (dpy, wayland_libs) = if let Some((wl_dpy, wl_surf, w, h)) = wayland_target {
+                let wl_egl_lib = dlopen_cstr("libwayland-egl.so.1")
+                    .or_else(|| dlopen_cstr("libwayland-egl.so"))
+                    .ok_or("brak libwayland-egl")?;
+                let wl_create: WlEglWindowCreate =
+                    std::mem::transmute(sym(wl_egl_lib, "wl_egl_window_create")?);
+                let wl_resize: WlEglWindowResize =
+                    std::mem::transmute(sym(wl_egl_lib, "wl_egl_window_resize")?);
+                let wl_destroy: WlEglWindowDestroy =
+                    std::mem::transmute(sym(wl_egl_lib, "wl_egl_window_destroy")?);
+                let mut dpy = ptr::null_mut();
+                if let Some(f) = get_platform_display {
+                    dpy = f(EGL_PLATFORM_WAYLAND_KHR, wl_dpy, ptr::null());
                 }
-            }
+                if dpy.is_null() {
+                    if let Some(f) = get_display {
+                        dpy = f(wl_dpy);
+                    }
+                }
+                (dpy, Some((wl_surf, w, h, wl_create, wl_resize, wl_destroy)))
+            } else {
+                let mut dpy = ptr::null_mut();
+                if let Some(f) = get_platform_display {
+                    dpy = f(EGL_PLATFORM_SURFACELESS_MESA, ptr::null_mut(), ptr::null());
+                }
+                if dpy.is_null() {
+                    if let Some(f) = get_display {
+                        dpy = f(ptr::null_mut());
+                    }
+                }
+                (dpy, None)
+            };
             if dpy.is_null() {
                 return Err("nie udało się uzyskać EGLDisplay".to_owned());
             }
@@ -339,17 +408,21 @@ impl Gl {
                 std::mem::transmute(sym(egl_lib, "eglCreateContext")?);
             let make_current: EglMakeCurrent = std::mem::transmute(sym(egl_lib, "eglMakeCurrent")?);
             let get_error: EglGetError = std::mem::transmute(sym(egl_lib, "eglGetError")?);
-            // Nested: bez vsyncu — i tak prezentujemy przez `wl_shm`/readback.
-            if let Some(p) = load_proc::<EglSwapInterval>(get_proc, "eglSwapInterval") {
-                p(dpy, 0);
-            }
+            let destroy_context: Option<EglDestroyContext> =
+                load_proc(get_proc, "eglDestroyContext")
+                    .or_else(|| dlsym_fn(egl_lib, "eglDestroyContext"));
 
             if bind_api(EGL_OPENGL_ES_API) == 0 {
                 return Err(format!("eglBindAPI: 0x{:x}", get_error()));
             }
+            let surface_candidates: &[u32] = if wayland_libs.is_some() {
+                &[EGL_WINDOW_BIT]
+            } else {
+                &[EGL_WINDOW_BIT, EGL_PBUFFER_BIT, 0]
+            };
             let mut config = ptr::null_mut();
             let mut n = 0;
-            for bits in [EGL_WINDOW_BIT, EGL_PBUFFER_BIT, 0] {
+            for &bits in surface_candidates {
                 let attribs: [i32; 13] = [
                     EGL_SURFACE_TYPE as i32,
                     bits as i32,
@@ -377,9 +450,77 @@ impl Gl {
             if ctx.is_null() {
                 return Err(format!("eglCreateContext: 0x{:x}", get_error()));
             }
-            if make_current(dpy, ptr::null_mut(), ptr::null_mut(), ctx) == 0 {
-                return Err(format!("eglMakeCurrent: 0x{:x}", get_error()));
-            }
+
+            let wayland = if let Some((wl_surf, w, h, wl_create, wl_resize, wl_destroy)) =
+                wayland_libs
+            {
+                let create_platform_surface: Option<EglCreatePlatformWindowSurface> =
+                    load_proc(get_proc, "eglCreatePlatformWindowSurfaceEXT");
+                let create_window_surface: EglCreateWindowSurface =
+                    std::mem::transmute(sym(egl_lib, "eglCreateWindowSurface")?);
+                let destroy_surface: EglDestroySurface =
+                    std::mem::transmute(sym(egl_lib, "eglDestroySurface")?);
+                let swap_buffers: EglSwapBuffers =
+                    std::mem::transmute(sym(egl_lib, "eglSwapBuffers")?);
+                let swap_buffers_with_damage: Option<EglSwapBuffersWithDamage> =
+                    load_proc(get_proc, "eglSwapBuffersWithDamageKHR")
+                        .or_else(|| load_proc(get_proc, "eglSwapBuffersWithDamageEXT"));
+
+                let egl_window = wl_create(wl_surf, w as i32, h as i32);
+                if egl_window.is_null() {
+                    if let Some(dc) = destroy_context {
+                        dc(dpy, ctx);
+                    }
+                    return Err("wl_egl_window_create nie powiodło się".to_owned());
+                }
+                let mut egl_surface = ptr::null_mut();
+                if let Some(f) = create_platform_surface {
+                    egl_surface = f(dpy, config, egl_window, ptr::null());
+                }
+                if egl_surface.is_null() {
+                    egl_surface = create_window_surface(dpy, config, egl_window, ptr::null());
+                }
+                if egl_surface.is_null() {
+                    wl_destroy(egl_window);
+                    if let Some(dc) = destroy_context {
+                        dc(dpy, ctx);
+                    }
+                    return Err(format!("eglCreateWindowSurface: 0x{:x}", get_error()));
+                }
+                if make_current(dpy, egl_surface, egl_surface, ctx) == 0 {
+                    destroy_surface(dpy, egl_surface);
+                    wl_destroy(egl_window);
+                    if let Some(dc) = destroy_context {
+                        dc(dpy, ctx);
+                    }
+                    return Err(format!("eglMakeCurrent (wayland): 0x{:x}", get_error()));
+                }
+                // Non-blocking swap: our own `wl_surface.frame` callback drives VSync in
+                // `libluna-platform`, so `eglSwapBuffers` must never block inside EGL.
+                if let Some(p) = load_proc::<EglSwapInterval>(get_proc, "eglSwapInterval") {
+                    p(dpy, 0);
+                }
+                Some(WaylandEgl {
+                    egl_window,
+                    surface: egl_surface,
+                    resize: wl_resize,
+                    destroy_window: wl_destroy,
+                    destroy_surface,
+                    swap_buffers,
+                    swap_buffers_with_damage,
+                })
+            } else {
+                if let Some(p) = load_proc::<EglSwapInterval>(get_proc, "eglSwapInterval") {
+                    p(dpy, 0);
+                }
+                if make_current(dpy, ptr::null_mut(), ptr::null_mut(), ctx) == 0 {
+                    if let Some(dc) = destroy_context {
+                        dc(dpy, ctx);
+                    }
+                    return Err(format!("eglMakeCurrent: 0x{:x}", get_error()));
+                }
+                None
+            };
 
             macro_rules! glfn {
                 ($name:literal) => {
@@ -407,11 +548,11 @@ impl Gl {
                 Self {
                     dpy,
                     _ctx: ctx,
+                    wayland,
                     make_current,
                     get_current_context: load_proc(get_proc, "eglGetCurrentContext")
                         .or_else(|| dlsym_fn(egl_lib, "eglGetCurrentContext")),
-                    destroy_context: load_proc(get_proc, "eglDestroyContext")
-                        .or_else(|| dlsym_fn(egl_lib, "eglDestroyContext")),
+                    destroy_context,
                     get_error,
                     create_image: load_proc(get_proc, "eglCreateImageKHR"),
                     destroy_image: load_proc(get_proc, "eglDestroyImage")
@@ -435,6 +576,7 @@ impl Gl {
                     framebuffer_texture_2d: glfn!("glFramebufferTexture2D"),
                     check_framebuffer_status: glfn!("glCheckFramebufferStatus"),
                     viewport: glfn!("glViewport"),
+                    scissor: glfn!("glScissor"),
                     clear_color: glfn!("glClearColor"),
                     clear: glfn!("glClear"),
                     enable: glfn!("glEnable"),
@@ -659,8 +801,10 @@ varying vec2 local;
 void main() {
     vec2 p = rect.xy + pos * rect.zw;
     local = p;
-    // Y w dół: wiersz 0 framebuffera = górna krawędź ekranu (readback bez odwracania).
-    gl_Position = vec4(p.x / screen.x * 2.0 - 1.0, p.y / screen.y * 2.0 - 1.0, 0.0, 1.0);
+    // screen.y > 0: offscreen FBO (row 0 = top for readback without flip).
+    // screen.y < 0: native Wayland EGL window (standard OpenGL NDC y=+1 at top).
+    float ny = screen.y > 0.0 ? (p.y / screen.y * 2.0 - 1.0) : (1.0 - p.y / (-screen.y) * 2.0);
+    gl_Position = vec4(p.x / screen.x * 2.0 - 1.0, ny, 0.0, 1.0);
 }";
 
 const FS_TEX: &str = "\
@@ -714,7 +858,8 @@ void main() {
     vline = line;
     vclip = clip;
     vround = round;
-    gl_Position = vec4(pos.x / screen.x * 2.0 - 1.0, pos.y / screen.y * 2.0 - 1.0, 0.0, 1.0);
+    float ny = screen.y > 0.0 ? (pos.y / screen.y * 2.0 - 1.0) : (1.0 - pos.y / (-screen.y) * 2.0);
+    gl_Position = vec4(pos.x / screen.x * 2.0 - 1.0, ny, 0.0, 1.0);
 }";
 
 const FS_SHAPE: &str = "\
@@ -797,7 +942,8 @@ void main() {
     vclip = clip;
     vround = round;
     vround_r = round_r;
-    gl_Position = vec4(pos.x / screen.x * 2.0 - 1.0, pos.y / screen.y * 2.0 - 1.0, 0.0, 1.0);
+    float ny = screen.y > 0.0 ? (pos.y / screen.y * 2.0 - 1.0) : (1.0 - pos.y / (-screen.y) * 2.0);
+    gl_Position = vec4(pos.x / screen.x * 2.0 - 1.0, ny, 0.0, 1.0);
 }";
 
 const FS_GLYPH: &str = "\
@@ -852,7 +998,8 @@ void main() {
     edge1 = e1;
     edge2 = e2;
     edge3 = e3;
-    gl_Position = vec4(pos.x / screen.x * 2.0 - 1.0, pos.y / screen.y * 2.0 - 1.0, 0.0, 1.0);
+    float ny = screen.y > 0.0 ? (pos.y / screen.y * 2.0 - 1.0) : (1.0 - pos.y / (-screen.y) * 2.0);
+    gl_Position = vec4(pos.x / screen.x * 2.0 - 1.0, ny, 0.0, 1.0);
 }";
 
 const FS_TRI: &str = "\
@@ -886,6 +1033,31 @@ void main() {
     gl_FragColor = color * a;
 }";
 
+enum TexOwner {
+    Image(Weak<ImageData>),
+    Dmabuf(Weak<DmabufImage>),
+}
+
+impl TexOwner {
+    #[inline]
+    fn alive(&self) -> bool {
+        match self {
+            Self::Image(w) => w.strong_count() > 0,
+            Self::Dmabuf(w) => w.strong_count() > 0,
+        }
+    }
+
+    #[inline]
+    fn matches_image(&self, data: &Arc<ImageData>) -> bool {
+        matches!(self, Self::Image(w) if w.strong_count() > 0 && ptr::eq(w.as_ptr(), Arc::as_ptr(data)))
+    }
+
+    #[inline]
+    fn matches_dmabuf(&self, data: &Arc<DmabufImage>) -> bool {
+        matches!(self, Self::Dmabuf(w) if w.strong_count() > 0 && ptr::eq(w.as_ptr(), Arc::as_ptr(data)))
+    }
+}
+
 struct Tex {
     id: Gluint,
     w: u32,
@@ -894,6 +1066,39 @@ struct Tex {
     used: u64,
     /// `EGLImage` to destroy together with the texture (`null` for CPU textures).
     egl_image: *mut c_void,
+    /// Weak reference pinning the `ArcInner` allocation (prevents raw-pointer ABA
+    /// collisions and enables immediate VRAM eviction as soon as the `Arc` drops).
+    owner: TexOwner,
+}
+
+#[inline]
+fn rects_overlap(a: Rect, b: Rect) -> bool {
+    a.width() > 0.0
+        && a.height() > 0.0
+        && b.width() > 0.0
+        && b.height() > 0.0
+        && a.x() < b.right()
+        && a.right() > b.x()
+        && a.y() < b.bottom()
+        && a.bottom() > b.y()
+}
+
+#[inline]
+fn rect_union(a: Rect, b: Rect) -> Rect {
+    let x0 = a.x().min(b.x());
+    let y0 = a.y().min(b.y());
+    let x1 = a.right().max(b.right());
+    let y1 = a.bottom().max(b.bottom());
+    Rect::from_xywh(x0, y0, (x1 - x0).max(0.0), (y1 - y0).max(0.0))
+}
+
+#[inline]
+fn rect_intersect(a: Rect, b: Rect) -> Rect {
+    let x0 = a.x().max(b.x());
+    let y0 = a.y().max(b.y());
+    let x1 = a.right().min(b.right());
+    let y1 = a.bottom().min(b.bottom());
+    Rect::from_xywh(x0, y0, (x1 - x0).max(0.0), (y1 - y0).max(0.0))
 }
 
 /// Batched glyph shader from the atlas (text without CPU layers).
@@ -926,6 +1131,11 @@ struct TriProgram {
 }
 
 impl Gl {
+    #[inline]
+    fn is_window(&self) -> bool {
+        self.wayland.is_some()
+    }
+
     /// Sets this context as current in the given thread.
     ///
     /// Called before every GL operation of the renderer: multiple monitors cannot be
@@ -933,18 +1143,21 @@ impl Gl {
     /// only one active context — without this the second monitor drew into objects
     /// of the first one (flicker, wrong content/resolution).
     fn bind(&self) {
-        // SAFETY: `dpy` i `_ctx` żyją tyle, co `Gl`; brak powierzchni jest
-        // dozwolony dla kontekstu bez okna (`EGL_NO_SURFACE`).
+        let surface = self
+            .wayland
+            .as_ref()
+            .map_or(ptr::null_mut(), |wl| wl.surface);
+        // SAFETY: `dpy`, `surface` and `_ctx` live as long as `Gl`.
         unsafe {
-            (self.make_current)(self.dpy, ptr::null_mut(), ptr::null_mut(), self._ctx);
+            (self.make_current)(self.dpy, surface, surface, self._ctx);
         }
     }
 }
 
 impl Drop for Gl {
     fn drop(&mut self) {
-        // SAFETY: `_ctx` belongs to this `Gl`; unbind only when it is the current
-        // context of this thread so we do not disturb another renderer.
+        // SAFETY: `_ctx` and `wayland` belong to this `Gl`; unbind only when it is
+        // the current context of this thread, and destroy `EGLSurface` before `wl_egl_window`.
         unsafe {
             if self
                 .get_current_context
@@ -952,7 +1165,13 @@ impl Drop for Gl {
             {
                 (self.make_current)(self.dpy, ptr::null_mut(), ptr::null_mut(), ptr::null_mut());
             }
-            if let Some(destroy) = self.destroy_context {
+            if let Some(wl) = self.wayland.take() {
+                (wl.destroy_surface)(self.dpy, wl.surface);
+                if let Some(destroy) = self.destroy_context {
+                    destroy(self.dpy, self._ctx);
+                }
+                (wl.destroy_window)(wl.egl_window);
+            } else if let Some(destroy) = self.destroy_context {
                 destroy(self.dpy, self._ctx);
             }
         }
@@ -1017,6 +1236,11 @@ pub struct GpuRenderer {
     glyph_verts: Vec<f32>,
     /// Texture/kind currently accumulated in `glyph_verts`.
     glyph_batch: Option<(Gluint, bool, bool)>,
+    /// Bounding boxes of glyph runs queued in `glyph_verts` (used to allow
+    /// non-overlapping shapes to batch into `shape_verts` without breaking batches).
+    glyph_run_bounds: Vec<Rect>,
+    /// Union of `glyph_run_bounds` for O(1) non-overlap rejection.
+    glyph_union: Option<Rect>,
     tex_prog: TexProgram,
     shape_prog: ShapeProgram,
     glyph_prog: GlyphProgram,
@@ -1034,15 +1258,20 @@ pub struct GpuRenderer {
     /// RGBA8 colour glyph (emoji) atlas pages.
     color_atlas: AtlasSet,
     glyphs: HashMap<GlyphKey, Glyph>,
-    /// Buffer for rasterizing CPU layers (vectors). We keep it because
-    /// `SoftwareRenderer::new` loads a font from disk — creating it per layer
-    /// cost hundreds of ms per frame.
-    layer: SoftwareRenderer,
+    /// Buffer for rasterizing CPU layers (vectors), allocated lazily only when a
+    /// command actually falls back to CPU rasterization.
+    layer: Option<SoftwareRenderer>,
     textures: HashMap<usize, Tex>,
     frame: u64,
     pixels: Vec<u8>,
     /// Scratch buffer for reading a frame fragment (without row padding).
     scratch: Vec<u8>,
+    /// Whether the active FBO passed completeness validation in `create_targets`.
+    target_ready: bool,
+    /// Whether the FBO holds a previous frame (so partial-damage `GL_SCISSOR_TEST` is valid).
+    has_frame: bool,
+    /// Cached `LUNA_GPU_STATS` environment flag (avoids per-frame env lookups).
+    gpu_stats_enabled: bool,
     /// When `true`, `draw` does **not** do a readback — the frame stays in the texture and goes
     /// to scanout as `dmabuf` (zero-copy). `data()` is then stale;
     /// screenshots call `readback_full()`.
@@ -1069,8 +1298,40 @@ impl GpuRenderer {
         Self::with_text(width, height, TextEngine::mono(), true)
     }
 
+    /// Creates a GPU renderer bound directly to a native Wayland `wl_surface` via
+    /// `wl_egl_window` + `eglSwapBuffers` (zero-copy: no `glReadPixels`, no `wl_shm`).
+    ///
+    /// # Safety
+    /// `wl_display` and `wl_surface` must be valid libwayland client pointers that
+    /// remain alive until this `GpuRenderer` is dropped.
+    pub unsafe fn new_wayland(
+        wl_display: *mut c_void,
+        wl_surface: *mut c_void,
+        width: u32,
+        height: u32,
+        mono: bool,
+    ) -> Result<Self, String> {
+        let (gl, _info) = Gl::open_wayland(wl_display, wl_surface, width, height)?;
+        let text = if mono {
+            TextEngine::mono()
+        } else {
+            TextEngine::system()
+        };
+        Self::with_gl(gl, width, height, text, mono)
+    }
+
     fn with_text(width: u32, height: u32, text: TextEngine, mono: bool) -> Result<Self, String> {
         let (gl, _info) = Gl::open()?;
+        Self::with_gl(gl, width, height, text, mono)
+    }
+
+    fn with_gl(
+        gl: Gl,
+        width: u32,
+        height: u32,
+        text: TextEngine,
+        mono: bool,
+    ) -> Result<Self, String> {
         unsafe {
             (gl.pixel_storei)(GL_UNPACK_ALIGNMENT, 1);
             (gl.disable)(0x0B44); // GL_CULL_FACE
@@ -1123,6 +1384,8 @@ impl GpuRenderer {
             glyph_vbo,
             glyph_verts: Vec::new(),
             glyph_batch: None,
+            glyph_run_bounds: Vec::new(),
+            glyph_union: None,
             tex_prog,
             shape_prog,
             glyph_prog,
@@ -1132,11 +1395,7 @@ impl GpuRenderer {
                 .unwrap_or(true),
             text,
             mono,
-            layer: if mono {
-                SoftwareRenderer::new_mono(1, 1)
-            } else {
-                SoftwareRenderer::new(1, 1)
-            },
+            layer: None,
             textures: HashMap::new(),
             gray_atlas: AtlasSet::new(),
             color_atlas: AtlasSet::new(),
@@ -1144,6 +1403,9 @@ impl GpuRenderer {
             frame: 0,
             pixels: Vec::new(),
             scratch: Vec::new(),
+            target_ready: false,
+            has_frame: false,
+            gpu_stats_enabled: std::env::var("LUNA_GPU_STATS").is_ok(),
             scanout_only: false,
             next_damage: None,
             last_readback: None,
@@ -1151,8 +1413,20 @@ impl GpuRenderer {
             last_stats: GpuStats::default(),
             total_stats: GpuStats::default(),
         };
-        renderer.create_targets();
+        if renderer.gl.is_window() {
+            // Wayland `wl_egl_window`: renders straight into default FBO 0 (no offscreen
+            // FBO texture, no CPU `pixels` readback buffer).
+            renderer.target_ready = true;
+        } else {
+            renderer.create_targets();
+        }
         Ok(renderer)
+    }
+
+    #[inline]
+    fn screen_uniform(&self) -> (f32, f32) {
+        let h = self.height as f32;
+        (self.width as f32, if self.gl.is_window() { -h } else { h })
     }
 
     /// Enables scanout mode without readback (the frame stays in the GPU buffer).
@@ -1164,6 +1438,13 @@ impl GpuRenderer {
             self.readback_full();
         }
         self.scanout_only = on;
+        if on && self.fbo2 == 0 {
+            self.gl.bind();
+            let (tex2, fbo2) = Self::alloc_fbo(&self.gl, self.width, self.height);
+            self.out_tex2 = tex2;
+            self.fbo2 = fbo2;
+            self.target_ready = self.target_ready && self.target_ok();
+        }
     }
 
     /// Reads the entire frame from the GPU into `data()` — needed e.g. for screenshots
@@ -1268,6 +1549,38 @@ impl GpuRenderer {
         }
     }
 
+    fn alloc_fbo(gl: &Gl, w: u32, h: u32) -> (Gluint, Gluint) {
+        unsafe {
+            let mut tex = 0;
+            (gl.gen_textures)(1, &mut tex);
+            (gl.bind_texture)(GL_TEXTURE_2D, tex);
+            (gl.tex_image_2d)(
+                GL_TEXTURE_2D,
+                0,
+                GL_RGBA as i32,
+                w as i32,
+                h as i32,
+                0,
+                GL_RGBA,
+                GL_UNSIGNED_BYTE,
+                ptr::null(),
+            );
+            (gl.tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR as i32);
+            (gl.tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR as i32);
+            let mut fbo = 0;
+            (gl.gen_framebuffers)(1, &mut fbo);
+            (gl.bind_framebuffer)(GL_FRAMEBUFFER, fbo);
+            (gl.framebuffer_texture_2d)(
+                GL_FRAMEBUFFER,
+                GL_COLOR_ATTACHMENT0,
+                GL_TEXTURE_2D,
+                tex,
+                0,
+            );
+            (tex, fbo)
+        }
+    }
+
     fn create_targets(&mut self) {
         self.gl.bind();
         let (w, h) = (self.width, self.height);
@@ -1284,42 +1597,22 @@ impl GpuRenderer {
             if self.fbo2 != 0 {
                 (self.gl.delete_framebuffers)(1, &self.fbo2);
             }
-            let make = |gl: &Gl| -> (Gluint, Gluint) {
-                let mut tex = 0;
-                (gl.gen_textures)(1, &mut tex);
-                (gl.bind_texture)(GL_TEXTURE_2D, tex);
-                (gl.tex_image_2d)(
-                    GL_TEXTURE_2D,
-                    0,
-                    GL_RGBA as i32,
-                    w as i32,
-                    h as i32,
-                    0,
-                    GL_RGBA,
-                    GL_UNSIGNED_BYTE,
-                    ptr::null(),
-                );
-                (gl.tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR as i32);
-                (gl.tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR as i32);
-                let mut fbo = 0;
-                (gl.gen_framebuffers)(1, &mut fbo);
-                (gl.bind_framebuffer)(GL_FRAMEBUFFER, fbo);
-                (gl.framebuffer_texture_2d)(
-                    GL_FRAMEBUFFER,
-                    GL_COLOR_ATTACHMENT0,
-                    GL_TEXTURE_2D,
-                    tex,
-                    0,
-                );
-                (tex, fbo)
-            };
-            let (tex, fbo) = make(&self.gl);
-            let (tex2, fbo2) = make(&self.gl);
-            self.out_tex = tex;
-            self.fbo = fbo;
+        }
+        let (tex, fbo) = Self::alloc_fbo(&self.gl, w, h);
+        self.out_tex = tex;
+        self.fbo = fbo;
+        let mut ready = self.target_ok();
+        if self.scanout_only {
+            let (tex2, fbo2) = Self::alloc_fbo(&self.gl, w, h);
             self.out_tex2 = tex2;
             self.fbo2 = fbo2;
+            ready = ready && self.target_ok();
+        } else {
+            self.out_tex2 = 0;
+            self.fbo2 = 0;
         }
+        self.target_ready = ready;
+        self.has_frame = false;
         self.pixels = vec![0; (w * h * 4) as usize];
     }
 
@@ -1327,11 +1620,16 @@ impl GpuRenderer {
         unsafe { (self.gl.check_framebuffer_status)(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE }
     }
 
-    fn begin(&mut self, background: Color) {
+    fn begin(&mut self, background: Color, scissor: Option<(i32, i32, i32, i32)>) {
         unsafe {
             (self.gl.bind_framebuffer)(GL_FRAMEBUFFER, self.fbo);
             (self.gl.viewport)(0, 0, self.width as i32, self.height as i32);
-            (self.gl.disable)(0x0C11); // GL_SCISSOR_TEST
+            if let Some((x, y, w, h)) = scissor {
+                (self.gl.enable)(0x0C11); // GL_SCISSOR_TEST
+                (self.gl.scissor)(x, y, w, h);
+            } else {
+                (self.gl.disable)(0x0C11); // GL_SCISSOR_TEST
+            }
             let [r, g, b, a] = background.to_rgba8();
             let a = f32::from(a) / 255.0;
             (self.gl.clear_color)(
@@ -1358,7 +1656,8 @@ impl GpuRenderer {
             (self.gl.active_texture)(GL_TEXTURE0);
             (self.gl.bind_texture)(GL_TEXTURE_2D, tex);
             (self.gl.uniform_1i)(p.tex, 0);
-            (self.gl.uniform_2f)(p.screen, self.width as f32, self.height as f32);
+            let (sw, sh) = self.screen_uniform();
+            (self.gl.uniform_2f)(p.screen, sw, sh);
             (self.gl.uniform_4f)(
                 p.rect,
                 rect.x() as f32,
@@ -1409,6 +1708,36 @@ impl GpuRenderer {
         self.draw_shape_ext(rect, color, mode, radius, border, clip, round, [0.0; 4]);
     }
 
+    #[inline]
+    fn glyph_overlaps(&self, rect: Rect) -> bool {
+        let Some(union) = self.glyph_union else {
+            return false;
+        };
+        if !rects_overlap(rect, union) {
+            return false;
+        }
+        // When many text runs accumulate, fall back to the union check to stay O(1).
+        if self.glyph_run_bounds.len() > 256 {
+            return true;
+        }
+        self.glyph_run_bounds
+            .iter()
+            .any(|&b| rects_overlap(rect, b))
+    }
+
+    fn record_glyph_bounds(&mut self, bounds: Rect) {
+        if bounds.width() <= 0.0 || bounds.height() <= 0.0 {
+            return;
+        }
+        self.glyph_union = Some(match self.glyph_union {
+            Some(prev) => rect_union(prev, bounds),
+            None => bounds,
+        });
+        if self.glyph_run_bounds.len() <= 256 {
+            self.glyph_run_bounds.push(bounds);
+        }
+    }
+
     /// Appends a shape quad (6 vertices, constant attributes) to the batch.
     #[allow(clippy::too_many_arguments)]
     fn draw_shape_ext(
@@ -1422,6 +1751,16 @@ impl GpuRenderer {
         round: Option<(Rect, f64)>,
         line: [f32; 4],
     ) {
+        // Non-overlapping shapes batch into `shape_verts` (flushed before `glyph_verts`),
+        // avoiding a GL program switch + draw call on every interleaved list row / card.
+        // Only when a shape overlaps previously queued glyphs do we flush to keep exact z-order.
+        if !self.glyph_verts.is_empty() {
+            let visible = rect_intersect(rect, clip);
+            if self.glyph_overlaps(visible) {
+                self.flush_shapes();
+                self.flush_glyphs();
+            }
+        }
         const STRIDE: usize = 26;
         let [r, g, b, a] = color.to_rgba8();
         let af = f32::from(a) / 255.0;
@@ -1528,7 +1867,8 @@ impl GpuRenderer {
                     (offset * f) as *const c_void,
                 );
             }
-            (self.gl.uniform_2f)(p.screen, self.width as f32, self.height as f32);
+            let (sw, sh) = self.screen_uniform();
+            (self.gl.uniform_2f)(p.screen, sw, sh);
             (self.gl.draw_arrays)(GL_TRIANGLES, 0, (verts.len() / STRIDE) as i32);
         }
         self.shape_verts = verts;
@@ -1615,7 +1955,8 @@ impl GpuRenderer {
             (self.gl.vertex_attrib_pointer)(p.e2, 3, GL_FLOAT, 0, stride, (5 * f) as *const c_void);
             (self.gl.enable_vertex_attrib_array)(p.e3);
             (self.gl.vertex_attrib_pointer)(p.e3, 3, GL_FLOAT, 0, stride, (8 * f) as *const c_void);
-            (self.gl.uniform_2f)(p.screen, self.width as f32, self.height as f32);
+            let (sw, sh) = self.screen_uniform();
+            (self.gl.uniform_2f)(p.screen, sw, sh);
             (self.gl.uniform_4f)(
                 p.color,
                 f32::from(r) / 255.0 * af,
@@ -1651,17 +1992,32 @@ impl GpuRenderer {
         }
     }
 
+    fn destroy_tex_entry(&self, tex: Tex) {
+        unsafe {
+            (self.gl.delete_textures)(1, &tex.id);
+            if !tex.egl_image.is_null() {
+                if let Some(destroy) = self.gl.destroy_image {
+                    destroy(self.gl.dpy, tex.egl_image);
+                }
+            }
+        }
+    }
+
     fn image_texture(&mut self, data: &Arc<ImageData>) -> Gluint {
         let key = Arc::as_ptr(data) as usize;
         let frame = self.frame;
         if let Some(t) = self.textures.get_mut(&key) {
-            if t.w == data.width
+            if t.owner.matches_image(data)
+                && t.w == data.width
                 && t.h == data.height
                 && data.rgba.len() >= (t.w * t.h * 4) as usize
             {
                 t.used = frame;
                 return t.id;
             }
+        }
+        if let Some(old) = self.textures.remove(&key) {
+            self.destroy_tex_entry(old);
         }
         if data.width == 0
             || data.height == 0
@@ -1679,6 +2035,7 @@ impl GpuRenderer {
                 h: data.height,
                 used: frame,
                 egl_image: ptr::null_mut(),
+                owner: TexOwner::Image(Arc::downgrade(data)),
             },
         );
         id
@@ -1689,8 +2046,13 @@ impl GpuRenderer {
         let key = Arc::as_ptr(data) as usize;
         let frame = self.frame;
         if let Some(t) = self.textures.get_mut(&key) {
-            t.used = frame;
-            return t.id;
+            if t.owner.matches_dmabuf(data) {
+                t.used = frame;
+                return t.id;
+            }
+        }
+        if let Some(old) = self.textures.remove(&key) {
+            self.destroy_tex_entry(old);
         }
         let (Some(create), Some(target)) = (self.gl.create_image, self.gl.egl_image_texture) else {
             return 0;
@@ -1785,6 +2147,7 @@ impl GpuRenderer {
                 h: data.height,
                 used: frame,
                 egl_image,
+                owner: TexOwner::Dmabuf(Arc::downgrade(data)),
             },
         );
         if std::env::var("LUNA_GPU_STATS").is_ok() {
@@ -1851,23 +2214,19 @@ impl GpuRenderer {
 
     fn evict_textures(&mut self) {
         let frame = self.frame;
-        let mut dead: Vec<(usize, Gluint, *mut c_void)> = Vec::new();
-        for (key, t) in &self.textures {
-            // 120 klatek bez użycia = okno zamknięte/przewinięte.
-            if frame.saturating_sub(t.used) > 120 {
-                dead.push((*key, t.id, t.egl_image));
+        let dead_keys: Vec<usize> = self
+            .textures
+            .iter()
+            .filter_map(|(&key, t)| {
+                // Evict immediately once the `Arc<ImageData>`/`Arc<DmabufImage>` is dropped,
+                // or after 120 unused frames for long-lived offscreen images.
+                (!t.owner.alive() || frame.saturating_sub(t.used) > 120).then_some(key)
+            })
+            .collect();
+        for key in dead_keys {
+            if let Some(tex) = self.textures.remove(&key) {
+                self.destroy_tex_entry(tex);
             }
-        }
-        for (key, id, egl_image) in dead {
-            unsafe {
-                (self.gl.delete_textures)(1, &id);
-                if !egl_image.is_null() {
-                    if let Some(destroy) = self.gl.destroy_image {
-                        destroy(self.gl.dpy, egl_image);
-                    }
-                }
-            }
-            self.textures.remove(&key);
         }
     }
 
@@ -1899,10 +2258,14 @@ impl GpuRenderer {
         //
         // Shaping yields the same positions as `measure`; the atlas only
         // rasterises the resulting glyphs.
-        let shaped = self
+        let Some(shaped) = self
             .text
-            .shape_style(&run.text, px as f32, run.weight, run.italic);
-        for glyph in &shaped {
+            .shape_shared_style(&run.text, px as f32, run.weight, run.italic)
+        else {
+            return;
+        };
+        let mut run_bbox: Option<Rect> = None;
+        for glyph in shaped.iter() {
             let Some(g) =
                 self.glyph_indexed_style(glyph.face, glyph.id, px as f32, run.weight, run.italic)
             else {
@@ -1931,9 +2294,21 @@ impl GpuRenderer {
                 };
                 let page_tex = page.tex;
                 let single_channel = !g.color && self.gl.texture_rg;
-                self.push_glyph(g, rect, color, clip, round, page_tex, single_channel);
+                if self.push_glyph(g, rect, color, clip, round, page_tex, single_channel) {
+                    run_bbox = None;
+                }
+                let visible = rect_intersect(rect, clip);
+                if visible.width() > 0.0 && visible.height() > 0.0 {
+                    run_bbox = Some(match run_bbox {
+                        Some(prev) => rect_union(prev, visible),
+                        None => visible,
+                    });
+                }
             }
             pen += f64::from(glyph.advance);
+        }
+        if let Some(bbox) = run_bbox {
+            self.record_glyph_bounds(bbox);
         }
     }
 
@@ -2162,11 +2537,16 @@ impl GpuRenderer {
         round: Option<(Rect, f64)>,
         page_tex: Gluint,
         single_channel: bool,
-    ) {
+    ) -> bool {
         const STRIDE: usize = 17;
         let key = (page_tex, g.color, single_channel);
+        let mut flushed = false;
         if self.glyph_batch != Some(key) {
-            self.flush_glyphs();
+            if !self.glyph_verts.is_empty() {
+                self.flush_shapes();
+                self.flush_glyphs();
+                flushed = true;
+            }
             self.glyph_batch = Some(key);
         }
         let x0 = rect.x() as f32;
@@ -2208,11 +2588,14 @@ impl GpuRenderer {
             ]);
         }
         self.last_stats.glyphs += 1;
+        flushed
     }
 
     /// Uploads and draws all queued glyph quads sharing one atlas texture in one call.
     fn flush_glyphs(&mut self) {
         const STRIDE: usize = 17;
+        self.glyph_run_bounds.clear();
+        self.glyph_union = None;
         if self.glyph_verts.is_empty() {
             self.glyph_batch = None;
             return;
@@ -2253,7 +2636,8 @@ impl GpuRenderer {
             (self.gl.active_texture)(GL_TEXTURE0);
             (self.gl.bind_texture)(GL_TEXTURE_2D, tex);
             (self.gl.uniform_1i)(p.tex, 0);
-            (self.gl.uniform_2f)(p.screen, self.width as f32, self.height as f32);
+            let (sw, sh) = self.screen_uniform();
+            (self.gl.uniform_2f)(p.screen, sw, sh);
             (self.gl.uniform_1f)(p.color_glyph, if color { 1.0 } else { 0.0 });
             (self.gl.uniform_1f)(p.single_channel, if single_channel { 1.0 } else { 0.0 });
             (self.gl.draw_arrays)(GL_TRIANGLES, 0, (verts.len() / STRIDE) as i32);
@@ -2264,10 +2648,10 @@ impl GpuRenderer {
         self.last_stats.batches += 1;
     }
 
-    /// Flushes whichever batched geometry is pending (keeps painter order).
+    /// Flushes all pending batched geometry in painter order (shapes underneath glyphs).
     fn flush_pending(&mut self) {
-        self.flush_glyphs();
         self.flush_shapes();
+        self.flush_glyphs();
     }
 
     fn note_draw_call(&mut self) {
@@ -2306,9 +2690,17 @@ impl GpuRenderer {
         for cmd in commands {
             layer.push(translate(cmd, dx, dy));
         }
-        self.layer.resize(bw, bh);
-        self.layer.draw(&layer, k, Color::rgba(0.0, 0.0, 0.0, 0.0));
-        let tex = upload_texture(&self.gl, bw, bh, self.layer.data());
+        let mono = self.mono;
+        let cpu = self.layer.get_or_insert_with(|| {
+            if mono {
+                SoftwareRenderer::new_mono(bw, bh)
+            } else {
+                SoftwareRenderer::new(bw, bh)
+            }
+        });
+        cpu.resize(bw, bh);
+        cpu.draw(&layer, k, Color::rgba(0.0, 0.0, 0.0, 0.0));
+        let tex = upload_texture(&self.gl, bw, bh, cpu.data());
         self.last_stats.texture_uploads += 1;
         let rect = Rect::from_xywh(px0, py0, f64::from(bw), f64::from(bh));
         self.draw_texture(tex, rect, clip, round);
@@ -2437,7 +2829,9 @@ impl GpuRenderer {
         self.glyph_verts.clear();
         self.shape_verts.clear();
         self.glyph_batch = None;
-        self.layer.reload_fonts();
+        if let Some(layer) = &mut self.layer {
+            layer.reload_fonts();
+        }
     }
 }
 
@@ -2510,12 +2904,50 @@ impl Renderer for GpuRenderer {
         self.last_readback
     }
 
+    fn is_direct_present(&self) -> bool {
+        self.gl.is_window()
+    }
+
+    fn present_surface(&mut self, damage: Option<crate::DamageRect>) -> bool {
+        let Some(wl) = &self.gl.wayland else {
+            return false;
+        };
+        let (dpy, surface, swap, swap_dmg) = (
+            self.gl.dpy,
+            wl.surface,
+            wl.swap_buffers,
+            wl.swap_buffers_with_damage,
+        );
+        self.gl.bind();
+        unsafe {
+            if let (Some(d), Some(swap_dmg)) = (damage, swap_dmg) {
+                if d.width > 0 && d.height > 0 {
+                    // EGL damage rects use bottom-left origin; convert from top-left physical coords.
+                    let x = d.x as i32;
+                    let w = d.width as i32;
+                    let h = d.height as i32;
+                    let y = (self.height as i32 - (d.y as i32 + h)).max(0);
+                    let rect = [x, y, w, h];
+                    swap_dmg(dpy, surface, rect.as_ptr(), 1);
+                    return true;
+                }
+            }
+            swap(dpy, surface);
+        }
+        true
+    }
+
     fn resize(&mut self, width: u32, height: u32) {
         let (w, h) = (width.max(1), height.max(1));
         if (w, h) != (self.width, self.height) {
             self.width = w;
             self.height = h;
-            self.create_targets();
+            if let Some(wl) = &self.gl.wayland {
+                unsafe { (wl.resize)(wl.egl_window, w as i32, h as i32, 0, 0) };
+                self.has_frame = false;
+            } else {
+                self.create_targets();
+            }
         }
     }
 
@@ -2549,16 +2981,49 @@ impl Renderer for GpuRenderer {
             std::mem::swap(&mut self.fbo, &mut self.fbo2);
             std::mem::swap(&mut self.out_tex, &mut self.out_tex2);
         }
-        let fbo = self.fbo;
-        unsafe { (self.gl.bind_framebuffer)(GL_FRAMEBUFFER, fbo) };
-        if !self.target_ok() {
+        if !self.target_ready {
             return;
         }
-        self.frame = self.frame.wrapping_add(1);
-        self.begin(background);
-        let cpu_started = std::time::Instant::now();
-
         let k = scale.max(0.01);
+        let is_window = self.gl.is_window();
+        let scissor = if !is_window && !self.scanout_only && self.has_frame {
+            match damage {
+                Some(d) if d.width() <= 0.0 || d.height() <= 0.0 => {
+                    self.last_readback = Some(Rect::ZERO);
+                    self.readback_ms = 0.0;
+                    return;
+                }
+                Some(d) => {
+                    let full = Rect::from_xywh(0.0, 0.0, self.width as f64, self.height as f64);
+                    let Some(region) = phys_rect(&d, k).intersection(&full) else {
+                        self.last_readback = Some(Rect::ZERO);
+                        self.readback_ms = 0.0;
+                        return;
+                    };
+                    let x0 = (region.x().floor() as i32 - 1).clamp(0, self.width as i32);
+                    let y0 = (region.y().floor() as i32 - 1).clamp(0, self.height as i32);
+                    let x1 = (region.right().ceil() as i32 + 1).clamp(0, self.width as i32);
+                    let y1 = (region.bottom().ceil() as i32 + 1).clamp(0, self.height as i32);
+                    let (sw, sh) = (x1 - x0, y1 - y0);
+                    if sw <= 0 || sh <= 0 {
+                        self.last_readback = Some(Rect::ZERO);
+                        self.readback_ms = 0.0;
+                        return;
+                    }
+                    if sw < self.width as i32 || sh < self.height as i32 {
+                        Some((x0, y0, sw, sh))
+                    } else {
+                        None
+                    }
+                }
+                None => None,
+            }
+        } else {
+            None
+        };
+        self.frame = self.frame.wrapping_add(1);
+        self.begin(background, scissor);
+        let cpu_started = std::time::Instant::now();
         let screen = Rect::from_xywh(0.0, 0.0, self.width as f64, self.height as f64);
         let mut clip_stack: Vec<(Rect, f64)> = Vec::new();
         let mut run: Vec<DrawCommand> = Vec::new();
@@ -2604,8 +3069,9 @@ impl Renderer for GpuRenderer {
                 }
                 DrawCommand::Text(text_run) => {
                     // Tekst idzie glifami z atlasu — bez rasteryzacji warstwy CPU.
+                    // Kształty w `shape_verts` rysują się zawsze przed `glyph_verts`,
+                    // więc nie trzeba przerywać batcha kształtów.
                     self.flush_run(&mut run, &mut run_bounds, k, &clip_stack);
-                    self.flush_shapes();
                     self.draw_text(text_run, k, &clip_stack);
                 }
                 DrawCommand::StrokeLine {
@@ -2616,7 +3082,6 @@ impl Renderer for GpuRenderer {
                 } => {
                     if self.native_paths {
                         self.flush_run(&mut run, &mut run_bounds, k, &clip_stack);
-                        self.flush_glyphs();
                         let (clip, round) = clip_for(&clip_stack, screen, k);
                         self.draw_capsule(*from, *to, *width, *color, k, clip, round);
                     } else {
@@ -2632,7 +3097,6 @@ impl Renderer for GpuRenderer {
                 } => {
                     if self.native_paths && points.len() >= 2 {
                         self.flush_run(&mut run, &mut run_bounds, k, &clip_stack);
-                        self.flush_glyphs();
                         let (clip, round) = clip_for(&clip_stack, screen, k);
                         // Każdy segment jako kapsułka: zaokrąglone końce dają
                         // dokładnie round-join, tak jak `tiny-skia`.
@@ -2695,7 +3159,6 @@ impl Renderer for GpuRenderer {
                 }
                 DrawCommand::FillRect { rect, color } => {
                     self.flush_run(&mut run, &mut run_bounds, k, &clip_stack);
-                    self.flush_glyphs();
                     let (clip, round) = clip_for(&clip_stack, screen, k);
                     self.draw_shape(phys_rect_snapped(rect, k), *color, 0, 0.0, 0.0, clip, round);
                 }
@@ -2705,7 +3168,6 @@ impl Renderer for GpuRenderer {
                     color,
                 } => {
                     self.flush_run(&mut run, &mut run_bounds, k, &clip_stack);
-                    self.flush_glyphs();
                     let (clip, round) = clip_for(&clip_stack, screen, k);
                     let mode = if *radius <= 0.0 { 0 } else { 1 };
                     self.draw_shape(
@@ -2725,7 +3187,6 @@ impl Renderer for GpuRenderer {
                     color,
                 } => {
                     self.flush_run(&mut run, &mut run_bounds, k, &clip_stack);
-                    self.flush_glyphs();
                     let (clip, round) = clip_for(&clip_stack, screen, k);
                     // SDF rysuje obwódkę wokół ścieżki — poszerzamy prostokąt o pół
                     // grubości, żeby zewnętrzna krawędź wypadła jak w tiny-skia.
@@ -2752,7 +3213,6 @@ impl Renderer for GpuRenderer {
                     color,
                 } => {
                     self.flush_run(&mut run, &mut run_bounds, k, &clip_stack);
-                    self.flush_glyphs();
                     let (clip, round) = clip_for(&clip_stack, screen, k);
                     let r = radius * k;
                     let c = Point::new(center.x * k, center.y * k);
@@ -2773,7 +3233,6 @@ impl Renderer for GpuRenderer {
                     color,
                 } => {
                     self.flush_run(&mut run, &mut run_bounds, k, &clip_stack);
-                    self.flush_glyphs();
                     let (clip, round) = clip_for(&clip_stack, screen, k);
                     // SDF rysuje obwódkę wewnątrz podanego promienia, więc quad
                     // obejmuje promień ścieżki powiększony o pół grubości (jak
@@ -2800,7 +3259,7 @@ impl Renderer for GpuRenderer {
         self.flush_run(&mut run, &mut run_bounds, k, &clip_stack);
         self.flush_pending();
         self.last_stats.cpu_commands_ms = cpu_started.elapsed().as_secs_f32() * 1000.0;
-        if !self.scanout_only {
+        if !self.scanout_only && !is_window {
             let finish_started = std::time::Instant::now();
             self.finish(damage, k);
             self.last_stats.finish_ms = finish_started.elapsed().as_secs_f32() * 1000.0;
@@ -2809,7 +3268,8 @@ impl Renderer for GpuRenderer {
             (self.gray_atlas.pages.len() + self.color_atlas.pages.len()) as u32;
         self.last_stats.frames = 1;
         self.accumulate_stats();
-        if std::env::var("LUNA_GPU_STATS").is_ok() && self.total_stats.frames % 60 == 0 {
+        self.has_frame = true;
+        if self.gpu_stats_enabled && self.total_stats.frames % 60 == 0 {
             let s = self.last_stats;
             eprintln!(
                 "libluna-render: gpu frame={} cmd={} draws={} batches={} glyphs={} hits={} misses={} uploads={} atlas_pages={} cpu={:.2}ms finish={:.2}ms readback={:.2}ms",
@@ -2828,10 +3288,11 @@ impl Renderer for GpuRenderer {
             );
         }
         self.evict_textures();
-        if self.gl.error() != 0 {
-            // Błąd GL nie może zatrzymać sesji — raportujemy raz na klatkę w `LUNA_GPU_STATS`.
-            if std::env::var("LUNA_GPU_STATS").is_ok() {
-                eprintln!("libluna-render: GL error 0x{:x}", self.gl.error());
+        if self.gpu_stats_enabled {
+            let err = self.gl.error();
+            if err != 0 {
+                // Błąd GL nie może zatrzymać sesji — raportujemy raz na klatkę w `LUNA_GPU_STATS`.
+                eprintln!("libluna-render: GL error 0x{:x}", err);
             }
         }
         // Zamiana celów (ping-pong) dzieje się **na początku** `draw`, nie tutaj.
@@ -4637,5 +5098,89 @@ mod tests {
             let diff = (i16::from(gpu.data()[i + c]) - i16::from(cpu.data()[i + c])).abs();
             assert!(diff <= 8, "overlap kanał {c}: różnica {diff}");
         }
+    }
+
+    /// Interleaved non-overlapping shape + text rows must coalesce into 2 draw calls
+    /// (1 shape batch + 1 glyph batch) instead of 2*N draw calls, while an overlapping
+    /// shape drawn on top of text must flush and preserve exact painter's order.
+    #[test]
+    fn gpu_batches_interleaved_shapes_and_text_safely() {
+        if !available() {
+            eprintln!("pominięto: brak EGL/GPU");
+            return;
+        }
+        let mut gpu = match GpuRenderer::new(240, 320) {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("pominięto: {e}");
+                return;
+            }
+        };
+        let mut scene = Scene::new();
+        for row in 0..8 {
+            let y = row as f64 * 36.0 + 4.0;
+            scene.fill_rounded_rect(
+                Rect::from_xywh(8.0, y, 224.0, 30.0),
+                6.0,
+                Color::from_rgba8(0x22, 0x28, 0x34, 0xff),
+            );
+            scene.text(
+                TextRun::new(Point::new(16.0, y + 20.0), format!("Row {row}"), 14.0)
+                    .with_color(Color::WHITE),
+            );
+        }
+        gpu.draw(&scene, 1.0, Color::BLACK);
+        let stats = gpu.last_stats;
+        assert!(
+            stats.draw_calls <= 2,
+            "expected <= 2 draw calls for 8 non-overlapping shape+text rows, got {}",
+            stats.draw_calls
+        );
+
+        // Now place a solid red overlay ON TOP of Row 0's text — it must flush and paint over the text.
+        scene.fill_rect(
+            Rect::from_xywh(8.0, 4.0, 224.0, 30.0),
+            Color::from_rgba8(220, 20, 20, 255),
+        );
+        gpu.draw(&scene, 1.0, Color::BLACK);
+        let px = ((16 * 240 + 24) * 4) as usize;
+        let data = gpu.data();
+        assert!(
+            data[px] > 200 && data[px + 1] < 40 && data[px + 2] < 40,
+            "overlapping shape must draw above prior text, got rgba={:?}",
+            &data[px..px + 4]
+        );
+    }
+
+    /// Dropping an `Arc<ImageData>` must immediately evict its GPU texture on the next
+    /// frame instead of leaking VRAM for 120 frames.
+    #[test]
+    fn gpu_evicts_dropped_image_texture_immediately() {
+        if !available() {
+            eprintln!("pominięto: brak EGL/GPU");
+            return;
+        }
+        let mut gpu = match GpuRenderer::new(32, 32) {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("pominięto: {e}");
+                return;
+            }
+        };
+        {
+            let image = Arc::new(ImageData::new(4, 4, vec![255; 64]));
+            let mut scene = Scene::new();
+            scene.image(Rect::from_xywh(0.0, 0.0, 4.0, 4.0), image);
+            gpu.draw(&scene, 1.0, Color::BLACK);
+            assert_eq!(gpu.textures.len(), 1);
+        }
+        // `image` has been dropped; the very next frame must evict its GL texture.
+        let empty = Scene::new();
+        gpu.draw(&empty, 1.0, Color::BLACK);
+        assert_eq!(
+            gpu.textures.len(),
+            0,
+            "dropped Arc<ImageData> must be evicted on the next frame"
+        );
     }
 }
