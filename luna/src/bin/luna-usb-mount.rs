@@ -40,8 +40,12 @@ fn run() -> Result<(), String> {
     }
     match args.as_slice() {
         [command, device] if command == "attach" => {
-            let mount = luna::usb_key::DeviceScanner::auto_mount(device)?;
-            println!("{}", mount.display());
+            match luna::usb_key::DeviceScanner::auto_mount(device)? {
+                Some(mount) => println!("{}", mount.display()),
+                None => println!(
+                    "luna-usb-mount: {device} bez klucza Luny — montowanie zostawione użytkownikowi (udisks)"
+                ),
+            }
             Ok(())
         }
         [command, device] if command == "detach" => {

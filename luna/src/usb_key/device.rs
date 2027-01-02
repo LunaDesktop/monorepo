@@ -10,8 +10,9 @@
 //! a plik klucza jest tworzony przez `openat(O_CREAT|O_EXCL|O_NOFOLLOW)`.
 
 use std::fs;
+use std::io::Read;
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::FileTypeExt;
+use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
@@ -98,7 +99,17 @@ impl DeviceScanner {
     /// nie być zapisywalny dla grupy/innych. Sam `mount` jest wywoływany przez
     /// zaufaną ścieżkę (`libluna_services::trusted`), bez powłoki i bez `PATH`
     /// użytkownika, z opcjami `nosuid,nodev,noexec`.
-    pub fn auto_mount(device: &str) -> Result<PathBuf, String> {
+    ///
+    /// Nośnik **z kluczem Luny** (`luna-usb-key.key` z nagłówkiem
+    /// `LUNA-USB-KEY-`) zostaje zamontowany root-only — widzą go PAM, ekran
+    /// blokady i Ustawienia, a inne konta/procesy nie mają dostępu. Nośnik
+    /// **bez klucza** (zwykły pendrive, Ventoy) nie jest blokowany: pomocnik
+    /// odmontowuje go i — gdy trwa jedna sesja graficzna Luny — montuje
+    /// ponownie z właścicielem zalogowanego użytkownika (VFAT/exFAT/NTFS).
+    /// Pozostałe systemy plików zostają do zamontowania przez udisks
+    /// (`/run/media/<user>/...`). Zwraca `None`, gdy nośnik nie jest nośnikiem
+    /// klucza i nie został zamontowany przez tego pomocnika.
+    pub fn auto_mount(device: &str) -> Result<Option<PathBuf>, String> {
         if !valid_device_name(device) {
             return Err(format!("nieprawidłowa nazwa urządzenia: {device:?}"));
         }
@@ -118,7 +129,7 @@ impl DeviceScanner {
         // Jeśli urządzenie jest już gdzieś zamontowane, nie montujemy drugi raz.
         if let Ok(mounts) = fs::read_to_string("/proc/mounts") {
             if let Some(existing) = mount_for_source(&mounts, &format!("/dev/{device}")) {
-                return Ok(existing);
+                return Ok(Some(existing));
             }
         }
 
@@ -130,27 +141,33 @@ impl DeviceScanner {
 
         let mount = libluna_services::trusted::trusted_program("mount")
             .ok_or_else(|| "brak zaufanego programu mount".to_owned())?;
-        let output = Command::new(&mount)
-            .arg("-o")
-            .arg("nosuid,nodev,noexec")
-            .arg(&dev_path)
-            .arg(&mount_point)
-            .env_clear()
-            .env("PATH", libluna_services::trusted::SAFE_PATH)
-            .env("LC_ALL", "C")
-            .output()
-            .map_err(|err| format!("nie udało się uruchomić mount: {err}"))?;
-        if !output.status.success() {
+        if let Err(err) = run_mount(&mount, &dev_path, &mount_point, "nosuid,nodev,noexec") {
             let _ = fs::remove_dir(&mount_point);
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(format!(
-                "mount {} nie powiodło się ({}): {}",
-                dev_path.display(),
-                output.status,
-                stderr.trim()
-            ));
+            return Err(err);
         }
-        Ok(mount_point)
+
+        // Nośnik klucza: zostaje pod rootem (PAM/ekran blokady/Ustawienia).
+        if mount_has_luna_key(&mount_point) {
+            return Ok(Some(mount_point));
+        }
+
+        // Zwykły nośnik: bez klucza nie ma powodu trzymać go pod rootem.
+        // Jeśli trwa sesja graficzna Luny, montujemy od razu z właścicielem
+        // użytkownika (VFAT/exFAT/NTFS mają opcje uid/gid); w przeciwnym razie
+        // oddajemy nośnik udisks (`/run/media/<user>/...`).
+        let fstype = mount_fstype(&mount_point);
+        if let (Some((uid, gid)), Some(fstype)) = (active_desktop_user(), fstype.as_deref()) {
+            if let Some(options) = user_mount_options(fstype, uid, gid) {
+                if trusted_umount(&mount_point).is_ok()
+                    && run_mount(&mount, &dev_path, &mount_point, &options).is_ok()
+                {
+                    return Ok(Some(mount_point));
+                }
+            }
+        }
+        let _ = trusted_umount(&mount_point);
+        let _ = fs::remove_dir(&mount_point);
+        Ok(None)
     }
 
     /// Odmontowuje nośnik zamontowany automatycznie w [`AUTO_MOUNT_ROOT`].
@@ -312,6 +329,158 @@ fn ensure_root_directory(path: &Path) -> Result<(), String> {
                 return Err(format!("{}: {err}", path.display()));
             }
         }
+    }
+}
+
+/// Nagłówek pliku klucza Luny (V1/V2/V3 — wszystkie zaczynają się tak samo).
+const LUNA_KEY_MAGIC: &[u8] = b"LUNA-USB-KEY-";
+
+/// Montuje urządzenie z podanymi opcjami (bez powłoki, ze zaufanym `mount`).
+fn run_mount(
+    mount: &Path,
+    device: &Path,
+    mount_point: &Path,
+    options: &str,
+) -> Result<(), String> {
+    let output = Command::new(mount)
+        .arg("-o")
+        .arg(options)
+        .arg(device)
+        .arg(mount_point)
+        .env_clear()
+        .env("PATH", libluna_services::trusted::SAFE_PATH)
+        .env("LC_ALL", "C")
+        .output()
+        .map_err(|err| format!("nie udało się uruchomić mount: {err}"))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!(
+            "mount {} nie powiodło się ({}): {}",
+            device.display(),
+            output.status,
+            stderr.trim()
+        ));
+    }
+    Ok(())
+}
+
+/// Odmontowuje punkt montowania (zwykły `umount`, w razie potrzeby leniwy).
+fn trusted_umount(mount_point: &Path) -> Result<(), String> {
+    let umount = libluna_services::trusted::trusted_program("umount")
+        .ok_or_else(|| "brak zaufanego programu umount".to_owned())?;
+    let mut output = Command::new(&umount)
+        .arg(mount_point)
+        .env_clear()
+        .env("PATH", libluna_services::trusted::SAFE_PATH)
+        .env("LC_ALL", "C")
+        .output()
+        .map_err(|err| format!("nie udało się uruchomić umount: {err}"))?;
+    if !output.status.success() {
+        output = Command::new(&umount)
+            .arg("-l")
+            .arg(mount_point)
+            .env_clear()
+            .env("PATH", libluna_services::trusted::SAFE_PATH)
+            .env("LC_ALL", "C")
+            .output()
+            .map_err(|err| format!("nie udało się uruchomić umount: {err}"))?;
+    }
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!(
+            "umount {} nie powiodło się ({}): {}",
+            mount_point.display(),
+            output.status,
+            stderr.trim()
+        ));
+    }
+    Ok(())
+}
+
+/// Czy w katalogu głównym nośnika jest prawidłowo wyglądający plik klucza Luny.
+fn mount_has_luna_key(mount: &Path) -> bool {
+    let path = mount.join(KEY_FILE);
+    let Ok(meta) = path.symlink_metadata() else {
+        return false;
+    };
+    if !meta.file_type().is_file() || meta.len() > 8 * 1024 {
+        return false;
+    }
+    let Ok(mut file) = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(&path)
+    else {
+        return false;
+    };
+    let mut header = [0u8; 32];
+    let Ok(read) = file.read(&mut header) else {
+        return false;
+    };
+    looks_like_key_header(&header[..read])
+}
+
+fn looks_like_key_header(bytes: &[u8]) -> bool {
+    bytes.starts_with(LUNA_KEY_MAGIC)
+}
+
+/// Typ systemu plików zamontowanego w `mount_point` (z `/proc/mounts`).
+fn mount_fstype(mount_point: &Path) -> Option<String> {
+    let text = fs::read_to_string("/proc/mounts").ok()?;
+    for line in text.lines() {
+        let mut fields = line.split_whitespace();
+        let _source = fields.next()?;
+        let mount = fields.next()?;
+        let fstype = fields.next()?;
+        if unescape_mount(mount) == mount_point.to_string_lossy() {
+            return Some(fstype.to_owned());
+        }
+    }
+    None
+}
+
+/// UID/GID jedynej aktywnej sesji graficznej Luny (`/run/user/<uid>` z markerem
+/// `luna-wayland`). Przy braku sesji lub wielu sesjach zwraca `None` — wtedy
+/// nośnik zostaje dla udisks, żeby nie zgadnąć niewłaściwego właściciela.
+fn active_desktop_user() -> Option<(u32, u32)> {
+    let mut users = Vec::new();
+    for entry in fs::read_dir("/run/user").ok()?.flatten() {
+        let Ok(uid) = entry.file_name().to_string_lossy().parse::<u32>() else {
+            continue;
+        };
+        if uid == 0 {
+            continue;
+        }
+        let dir = entry.path();
+        if !dir.join("luna-wayland").exists() {
+            continue;
+        }
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        users.push((meta.uid(), meta.gid()));
+    }
+    if users.len() == 1 {
+        users.pop()
+    } else {
+        None
+    }
+}
+
+/// Opcje montowania zwykłego nośnika z właścicielem użytkownika.
+///
+/// Tylko systemy plików z opcjami `uid/gid` (VFAT, exFAT, NTFS); dla POSIX
+/// (ext4/btrfs/xfs) zwraca `None` — takie nośniki montuje udisks w
+/// `/run/media/<user>/...`.
+fn user_mount_options(fstype: &str, uid: u32, gid: u32) -> Option<String> {
+    match fstype {
+        "vfat" | "exfat" | "msdos" => Some(format!(
+            "nosuid,nodev,noexec,uid={uid},gid={gid},fmask=0022,dmask=0022"
+        )),
+        "ntfs" | "ntfs3" | "fuseblk" => Some(format!(
+            "nosuid,nodev,noexec,uid={uid},gid={gid},umask=0022"
+        )),
+        _ => None,
     }
 }
 
@@ -551,6 +720,26 @@ nonsense
         assert!(DeviceScanner::auto_mount("../sdb1").is_err());
         assert!(DeviceScanner::auto_mount("luna_definitely_missing").is_err());
         assert!(DeviceScanner::auto_detach("../sdb1").is_err());
+    }
+
+    #[test]
+    fn key_header_detection() {
+        assert!(looks_like_key_header(b"LUNA-USB-KEY-3\nlogin = ala\n"));
+        assert!(looks_like_key_header(b"LUNA-USB-KEY-1\n"));
+        assert!(!looks_like_key_header(b"\x00\x00"));
+        assert!(!looks_like_key_header(b""));
+    }
+
+    #[test]
+    fn user_mount_options_only_for_fat_family() {
+        let fat = user_mount_options("exfat", 1000, 1000).expect("exfat");
+        assert!(fat.contains("nosuid,nodev,noexec"));
+        assert!(fat.contains("uid=1000"));
+        assert!(fat.contains("gid=1000"));
+        assert!(user_mount_options("vfat", 1000, 1000).is_some());
+        assert!(user_mount_options("ntfs3", 1000, 1000).is_some());
+        assert!(user_mount_options("ext4", 1000, 1000).is_none());
+        assert!(user_mount_options("btrfs", 1000, 1000).is_none());
     }
 
     #[test]
